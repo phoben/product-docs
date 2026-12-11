@@ -5,7 +5,7 @@ import { stat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
 import { remotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
-import { plainMarkdown, publicationDirectory } from './common.ts';
+import { plainMarkdown, publicationDirectory, webVttText } from './common.ts';
 import { canonicalProjectPath } from '../../core/paths.ts';
 import type { Storyboard } from './video.ts';
 
@@ -91,11 +91,11 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   const metadata = JSON.parse(rendered.stdout.trim().split(/\r?\n/).at(-1)!);
   if (metadata.frames !== totalFrames || metadata.fps !== frameRate) throw new Error('Remotion 实际渲染时间轴与分镜不一致');
   let frame = 0;
-  const captions = scenes.map(scene => { const start = frame; frame += scene.frames; return `${vttTime(start)} --> ${vttTime(frame)}\n${scene.caption}\n`; });
+  const captions = scenes.map(scene => { const start = frame; frame += scene.frames; return `${vttTime(start)} --> ${vttTime(frame)}\n${webVttText(scene.caption)}\n`; });
   await writeFile(join(output, 'captions.vtt'), 'WEBVTT\n\n' + captions.join('\n'));
   await writeFile(join(output, 'storyboard.json'), JSON.stringify(storyboard, null, 2));
   const manifest = JSON.parse(await readFile(join(packageDirectory, 'manifest.json'), 'utf8'));
-  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.1',
+  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.2',
     documentation_version: manifest.documentation_version, input_ids: [...inputIds], input_files: [...inputFiles], input_hashes: inputHashes,
     output_files: ['training.mp4', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.mp4': hash(await readFile(join(output, 'training.mp4'))) },
     runtime_lock_sha256: prepared.package_lock_sha256, official_skill_commit: prepared.official_skill.commit, scenes: storyboard.scenes, audience: storyboard.audience,

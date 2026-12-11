@@ -22,7 +22,7 @@ test('用真实画面生成并播放视频，字幕隐藏素材地址且保留�
   try {
     const page = await browser.newPage();
     await page.goto(preview.url + '/publication.json');
-    await page.setContent(`<video muted src="${preview.url}/training.webm"></video>`);
+    await page.setContent(`<video muted src="${preview.url}/training.webm"><track default kind="subtitles" srclang="zh" src="${preview.url}/captions.vtt"></video>`);
     const played = await page.locator('video').evaluate(async (video: HTMLVideoElement) => {
       await video.play();
       await new Promise(resolve => setTimeout(resolve, 400));
@@ -31,6 +31,10 @@ test('用真实画面生成并播放视频，字幕隐藏素材地址且保留�
     assert.equal(played.width, 1280);
     assert.ok(played.time > 0);
     assert.equal(played.error, undefined);
+    await page.waitForFunction(() => (document.querySelector('video')!.textTracks[0].cues?.length ?? 0) > 0);
+    const cue = await page.locator('video').evaluate((video: HTMLVideoElement) => (video.textTracks[0].cues![0] as VTTCue).text);
+    assert.match(cue, /采购办公用品/);
+    assert.match(cue, /report__2026\.csv/);
     const captions = await readFile(result.output + '/captions.vtt', 'utf8');
     assert.match(captions, /WEBVTT/);
     assert.match(captions, /采购办公用品/);

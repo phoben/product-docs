@@ -16,6 +16,10 @@ export function plainMarkdown(text: string) {
   }
   return [...parts, clean(text.slice(offset))].join('').trim();
 }
+/** WebVTT 用空行分隔字幕条目，正文段落空行不能提前结束同一条讲解。 */
+export function webVttText(text: string) {
+  return text.replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n+/g, '\n').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
 
 /** 只允许访问项目 build/product-docs 下的真实目录，逐级拒绝符号链接。 */
 export async function safePublicationPath(project: string, candidate: string): Promise<string> {
