@@ -68,6 +68,15 @@ await writeFile(join(consumer, 'CLAUDE.md'), '# 原有规则\n保留已有业务
 await pdocs(['init', '.', '--host', 'codex']);
 await pdocs(['init', '.', '--host', 'claude']);
 await pdocs(['init', '.', '--host', 'codex']);
+// 仅验证安装包的配置事务，不启动原生宿主，不生成或修改任何真实信任记录。
+for (const host of ['codex', 'claude']) {
+  const sample = join(consumer, 'hook-fixture', host);
+  const hooks = await pdocs(['hooks', 'install', '--host', host, '--root', sample]);
+  assert.equal(hooks.native_verification, 'not_verified');
+  await pdocs(['hooks', 'install', '--host', host, '--root', sample]);
+  await pdocs(['hooks', 'remove', '--host', host, '--root', sample]);
+  await assert.rejects(access(join(sample, host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json')));
+}
 await cp(join(installed, 'examples/generated-web'), join(consumer, 'docs/product'), { recursive: true });
 await pdocs(['validate', 'docs/product']);
 await pdocs(['deps', 'prepare', 'site']);

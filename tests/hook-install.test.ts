@@ -5,9 +5,59 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks } from '../src/adapters/hosts/hook-install.ts';
+import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks, installClaudeHooks, uninstallClaudeHooks, recoverClaudeHooks } from '../src/adapters/hosts/hook-install.ts';
 
 const settings = { cli_entry: resolve('dist/index.js') };
+
+test('Claude exec参数保留原有设置及同为Node的用户Hook，重复安装不重复，移除只处理自身', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs Claude hook 中文 '));
+  try {
+    const original = { env: { TEAM: '保留' }, permissions: { allow: ['Bash(npm test)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: process.execPath, args: ['user-hook.mjs'] }] }] } };
+    await mkdir(join(root, '.claude'));
+    await writeFile(join(root, '.claude/settings.json'), JSON.stringify(original));
+    const installed = await installClaudeHooks(root, settings);
+    assert.equal(installed.requires_trust, true);
+    assert.equal(installed.native_verification, 'not_verified');
+    const current = await readFile(join(root, '.claude/settings.json'), 'utf8');
+    await installClaudeHooks(root, settings);
+    assert.equal(await readFile(join(root, '.claude/settings.json'), 'utf8'), current);
+    const config = JSON.parse(current);
+    assert.equal(config.hooks.Stop.length, 2);
+    const handler = config.hooks.Stop[1].hooks[0];
+    assert.equal(handler.command, process.execPath);
+    assert.deepEqual(handler.args, [settings.cli_entry, 'hook', '--root', root, '--owner', 'product-docs']);
+    assert.equal(handler.commandWindows, undefined);
+    assert.equal(handler.onFailure, 'continue');
+    await uninstallClaudeHooks(root);
+    assert.deepEqual(JSON.parse(await readFile(join(root, '.claude/settings.json'), 'utf8')), original);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Claude安装可回滚中断，保留新加设置和被接管的处理器，不改其他宿主', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs Claude recovery '));
+  try {
+    await mkdir(join(root, '.claude'));
+    await writeFile(join(root, '.claude/settings.json'), '{"env":{"KEEP":"true"}}');
+    await installClaudeHooks(root, settings);
+    const paths = ['.claude/settings.json', '.product-docs/claude-hooks.json'];
+    const changes = await Promise.all(paths.map(async path => { const text = await readFile(join(root, path), 'utf8'); return { path, original: text, intended: text + '\n' }; }));
+    await writeFile(join(root, '.product-docs/claude-hooks-journal.json'), JSON.stringify({ schema_version: '1.0', id: randomUUID(), operation: 'install', status: 'prepared', changes }));
+    await writeFile(join(root, paths[0]), changes[0].intended);
+    const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+    await writeFile(join(root, '.product-docs/claude-hooks.lock'), JSON.stringify({ pid: dead.pid }));
+    await recoverClaudeHooks(root);
+    assert.equal(await readFile(join(root, paths[0]), 'utf8'), changes[0].original);
+    await assert.rejects(readFile(join(root, '.codex/hooks.json')), /ENOENT/);
+    const config = JSON.parse(changes[0].original);
+    config.hooks.Stop[0].hooks[0].args.push('用户接管');
+    await writeFile(join(root, paths[0]), JSON.stringify(config));
+    await assert.rejects(installClaudeHooks(root, settings), /用户修改/);
+    await assert.rejects(uninstallClaudeHooks(root), /用户修改/);
+    await writeFile(join(root, paths[0]), changes[0].original);
+    await uninstallClaudeHooks(root);
+    assert.deepEqual(JSON.parse(await readFile(join(root, paths[0]), 'utf8')), { env: { KEEP: 'true' } });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 test('显式安装可与已有Hook和信任记录共存，重复安装及移除只处理自身', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs hook 空格 '));
   try {

@@ -27,7 +27,7 @@ import { buildRemotionVideo } from '../adapters/renderers/remotion.ts';
 import { recordPublication, packOffline, type RendererResult } from '../core/publications.ts';
 import { videoAffectedScenes } from '../core/video-impact.ts';
 import { fileURLToPath } from 'node:url';
-import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks } from '../adapters/hosts/hook-install.ts';
+import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks, installClaudeHooks, uninstallClaudeHooks, recoverClaudeHooks } from '../adapters/hosts/hook-install.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
 import { manageRuntimeCapability } from '../dependencies/runtime.ts';
@@ -44,7 +44,7 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n独立环境：deps inspect|upgrade|repair|rollback|uninstall|recover site|video\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录>，原生Hook信任由用户审核\n关键命令支持 --json。");
+    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n独立环境：deps inspect|upgrade|repair|rollback|uninstall|recover site|video\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录> --host codex|claude，原生Hook信任由用户审核\n关键命令支持 --json。");
     return;
   }
   try {
@@ -54,7 +54,7 @@ export async function run(args: string[]) {
       init: ['--host'], upgrade: ['--host'], doctor: ['--host'], recover: [], uninstall: [], validate: [],
       run: ['--source', '--remote', '--ref', '--package', '--intent'], deps: ['--python', '--license-use'],
       build: ['--format', '--package', '--course', '--storyboard', '--renderer', '--audience'], pack: ['--results', '--output'], serve: [], verify: ['--runner', '--output'],
-      impact: ['--from-run', '--to-run', '--source', '--source-id', '--package', '--repo', '--commit', '--from', '--to', '--pr', '--release-from', '--release-to'], update: ['--package'], progress: ['--package'], 'recover-update': ['--package'], status: ['--package'], audit: ['--package', '--expectations'], batch: [], event: [], 'video-impact': ['--changed'], hooks: ['--root'],
+      impact: ['--from-run', '--to-run', '--source', '--source-id', '--package', '--repo', '--commit', '--from', '--to', '--pr', '--release-from', '--release-to'], update: ['--package'], progress: ['--package'], 'recover-update': ['--package'], status: ['--package'], audit: ['--package', '--expectations'], batch: [], event: [], 'video-impact': ['--changed'], hooks: ['--root', '--host'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -77,7 +77,7 @@ export async function run(args: string[]) {
       'deps/inspect': { count: 2, flags: [] }, 'deps/upgrade': { count: 2, flags: ['--license-use'] },
       'deps/repair': { count: 2, flags: ['--license-use'] }, 'deps/rollback': { count: 2, flags: [] },
       'deps/uninstall': { count: 2, flags: [] }, 'deps/recover': { count: 2, flags: [] },
-      'hooks/install': { count: 1, flags: ['--root'] }, 'hooks/remove': { count: 1, flags: ['--root'] }, 'hooks/recover': { count: 1, flags: ['--root'] },
+      'hooks/install': { count: 1, flags: ['--root', '--host'] }, 'hooks/remove': { count: 1, flags: ['--root', '--host'] }, 'hooks/recover': { count: 1, flags: ['--root', '--host'] },
       'batch/create': { count: 2, flags: [] }, 'batch/resume': { count: 2, flags: [] }, 'batch/report': { count: 2, flags: [] },
       'batch/claim': { count: 3, flags: [] }, 'batch/finish': { count: 5, flags: [] }, 'batch/merge': { count: 3, flags: [] },
     };
@@ -241,10 +241,14 @@ export async function run(args: string[]) {
         break;
       case 'hooks': {
         const project = resolve(option('--root', '.')!);
-        if (rest[0] === 'install') result = await installCodexHooks(project, { cli_entry: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
-        else if (rest[0] === 'remove') result = await uninstallCodexHooks(project);
-        else if (rest[0] === 'recover') result = await recoverCodexHooks(project);
-        else throw new Error('显式 Hook 入口支持 install、remove、recover，信任须由用户在原生 /hooks 中审核');
+        const selected = option('--host', 'codex');
+        if (selected !== 'codex' && selected !== 'claude') throw new Error('Hook 宿主仅支持 codex 或 claude');
+        const adapter = selected === 'codex' ? { install: installCodexHooks, remove: uninstallCodexHooks, recover: recoverCodexHooks }
+          : { install: installClaudeHooks, remove: uninstallClaudeHooks, recover: recoverClaudeHooks };
+        if (rest[0] === 'install') result = await adapter.install(project, { cli_entry: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
+        else if (rest[0] === 'remove') result = await adapter.remove(project);
+        else if (rest[0] === 'recover') result = await adapter.recover(project);
+        else throw new Error('显式 Hook 入口支持 install、remove、recover，审核与生效按目标宿主的原生规则处理');
         break;
       }
       case 'video-impact':
