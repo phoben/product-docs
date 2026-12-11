@@ -345,15 +345,27 @@
     "原始宿主日志及本机安装路径留在忽略目录，公开记录只保留必要摘要和哈希"
   ],
   "ci": {
-    "commit": "e867c708ce243980ee43fe2df0f886820b61ff24",
-    "url": "https://github.com/phoben/product-docs/actions/runs/48805463262",
+    "commit": "6c06563751892d8013abf5173b1658cd563c4424",
+    "url": "https://github.com/phoben/product-docs/actions/runs/48815302859",
     "status": "completed",
     "conclusion": "success",
     "platforms": [
       "windows-latest",
       "ubuntu-latest"
     ],
-    "scope": "补齐Claude Hook配置事务之前的双平台候选门禁"
+    "native_models_executed": false,
+    "artifacts": [
+      {
+        "expired": false,
+        "name": "candidate-windows-latest",
+        "size_in_bytes": 1196134
+      },
+      {
+        "expired": false,
+        "name": "candidate-ubuntu-latest",
+        "size_in_bytes": 1207255
+      }
+    ]
   },
   "hook_configuration": {
     "code_commit": "180ff747e07b71844bc751e38407609a8638faa7",
@@ -371,5 +383,16 @@
     "uninstall_guard": true,
     "shared_project_mutex": true,
     "incomplete_hook_journal_preserved": true
+  },
+  "previous_ci": {
+    "commit": "e867c708ce243980ee43fe2df0f886820b61ff24",
+    "url": "https://github.com/phoben/product-docs/actions/runs/48805463262",
+    "status": "completed",
+    "conclusion": "success",
+    "platforms": [
+      "windows-latest",
+      "ubuntu-latest"
+    ],
+    "scope": "补齐Claude Hook配置事务之前的双平台候选门禁"
   }
 }
