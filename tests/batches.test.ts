@@ -87,6 +87,8 @@ test('真实 Git 工作树共享范围锁，进度合并前必须同步全局修
     assert.equal(command.status, 0, command.stderr);
   };
   try {
+    // 此场景复用原始证据字节，避免 Git 的平台换行转换改变哈希。
+    await writeFile(join(root, '.gitattributes'), '* -text\n');
     git('init', '-b', 'main'); git('add', '.'); git('-c', 'user.name=样例作者', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', '准备工作树');
     git('worktree', 'add', '-b', 'child', worktree);
     const first = await createBatch(root, options());

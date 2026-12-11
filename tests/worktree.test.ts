@@ -38,8 +38,8 @@ test('两个真实工作树保持同一来源身份和逻辑范围，临时任�
   const [first, second] = await Promise.all([createRun(root, '.'), createRun(worktree, '.')]);
   assert.equal(first.source.source_id, second.source.source_id);
   assert.equal(first.source.logical_source_key, second.source.logical_source_key);
-  assert.ok(first.task.allowed_output.startsWith(join(root, '.product-docs/runs')));
-  assert.ok(second.task.allowed_output.startsWith(join(worktree, '.product-docs/runs')));
+  assert.ok(first.task.allowed_output.startsWith(join(await realpath(root), '.product-docs/runs')));
+  assert.ok(second.task.allowed_output.startsWith(join(await realpath(worktree), '.product-docs/runs')));
   assert.notEqual(first.run_id, second.run_id);
   assert.equal(compareSnapshots(first.source, second.source).changes.length, 0);
   await writeFile(join(worktree, 'app.js'), '工作树中的业务变化');

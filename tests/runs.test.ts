@@ -195,7 +195,7 @@ test('提交资料必须完整匹配所有来源版本，不能仅提交主来�
 test('既有单来源任务补齐来源数组，缺省配置仍以项目根为来源', async () => {
   const root = await twoSources();
   try {
-    assert.deepEqual(await configuredSources(root), [root]);
+    assert.deepEqual(await configuredSources(root), [await realpath(root)]);
     const run = await createRun(root, 'sales');
     const path = join(root, '.product-docs/runs', run.run_id, 'run.json');
     const legacy = JSON.parse(await readFile(path, 'utf8'));
