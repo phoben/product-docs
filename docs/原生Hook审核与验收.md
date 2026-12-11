@@ -17,7 +17,13 @@ codex
 
 ## 再审核 Claude Code
 
-仍在同一验收目录运行 `claude`。先阅读 `.claude/settings.json` 的三个本地回调；若原生界面显示工作区信任提示，由用户确认此目录。`/hooks` 用于查看配置及来源，是只读浏览界面，并非 Codex 式的逐条信任开关，参见[Claude Hook 参考](https://code.claude.com/docs/en/hooks#the-hooks-menu)。
+每次启动前显式指定验收目录，避免从工程根或验收目录的外层启动：
+
+```powershell
+Set-Location -LiteralPath 'D:\Develop\wiki-docs\.product-docs\native-hook-acceptance\project'; claude
+```
+
+先阅读该项目 `.claude/settings.json` 的三个本地回调；若原生界面显示工作区信任提示，由用户确认此目录。`/hooks` 用于查看配置及来源，是只读浏览界面，并非 Codex 式的逐条信任开关，参见[Claude Hook 参考](https://code.claude.com/docs/en/hooks#the-hooks-menu)。如果菜单显示 0 条，先核对启动位置与配置来源，不要把子项目配置复制到上层来掩盖路径问题。
 
 协调者不会用 `claude -p` 自动信任目录的行为替代用户审核。用户完成原生检查后，再进行两轮短消息、正常退出和重启恢复；检查时保持同一项目、来源版本和去重指纹。
 

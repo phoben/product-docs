@@ -54,7 +54,7 @@ node dist/index.js doctor <目标项目> --json
 
 运行 `npm run candidate:check`，会在 `build/product-docs/candidate/` 生成携带传递依赖锁的本地 npm 包，并从中文、空格目录干净安装，检查两种宿主入口、共享锁保留及网页、PDF、PPTX、字幕视频生成。它不发布到 npm，也不代替宿主实际调用及成品播放、编辑检查。跨平台记录和已知限制见[候选发行与兼容矩阵](docs/候选发行与兼容矩阵.md)。
 
-自动 Hook 为显式选项：`hooks install|remove|recover --host codex|claude --root <目录>`。初始化不自动注册，也不修改原生信任记录；配置写入后的加载与执行按各宿主规则处理。本项目当前仍按约定保留显式检查，原生触发未签收。
+自动 Hook 为显式选项：`hooks install|remove|recover --host codex|claude --root <目录>`。初始化不自动注册，也不修改原生信任记录；配置写入后的加载与执行按各宿主规则处理。两宿主已在独立验收项目完成用户原生审核及真实触发，未向工程根或用户级自动注册，见[审核与验收指南](docs/原生Hook审核与验收.md)。
 
 若曾注册本工具的 Hook，卸载项目入口前先执行对应宿主的 `hooks remove`，再执行 `uninstall`。存在受管回调或未恢复事务时，工具保留项目配置并说明下一步，不留下指向已卸载项目的回调。
 
@@ -62,6 +62,7 @@ node dist/index.js doctor <目标项目> --json
 
 - [实施方案](product_docs_implementation_plan_v1.md)和[开发蓝图](docs/实施任务蓝图.md)
 - [GitHub 任务索引](docs/实施任务索引.md)
+- [候选交接与已知限制](docs/发行交接.md)和[逐项需求验收](docs/需求与验收对照.md)
 - [资料格式与示例](schemas/README.md)和[版本恢复契约](docs/资料版本与恢复契约.md)
 - [样例运行方法](docs/样例运行.md)和[真实演示记录](docs/演示验证.md)
 
