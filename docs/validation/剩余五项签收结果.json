@@ -1,0 +1,171 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-12",
+  "application_code": "180ff74",
+  "native_evidence": "原生Hook真实验收结果.json",
+  "checks": {
+    "targeted_regression": {
+      "tests": 23,
+      "passed": 23,
+      "failed": 0,
+      "skipped": 0,
+      "log_sha256": "65d4f1b9bf80dd2cedf59069ae2b3cc523def7b985b4676cfb678e2c715865a2"
+    },
+    "int06": {
+      "schema_version": "1.0",
+      "task": "INT-06",
+      "status": "passed",
+      "denominator": 3,
+      "documented": 1,
+      "verified": 1,
+      "missing_preserved": [
+        "主管审批",
+        "审批统计"
+      ],
+      "supplemental_tasks": [
+        {
+          "business": "主管审批",
+          "role": "manager-unmapped",
+          "run_id": "run_b0201340-054a-4616-8bad-e8cc7567e06a",
+          "status": "needs_agent",
+          "sources": {
+            "source_6cd24ecb-6a81-4c9b-808d-93a76852c3e2": "snapshot_3a8c636ffb38db28a8e64c04410ad9d8d938b2779b549d787f013efacb67100e"
+          },
+          "scope": [
+            "主管审批",
+            "manager-unmapped"
+          ]
+        },
+        {
+          "business": "审批统计",
+          "role": "manager-unmapped",
+          "run_id": "run_82d1ba8a-9f98-4dca-98b3-ada7270305e2",
+          "status": "needs_agent",
+          "sources": {
+            "source_6cd24ecb-6a81-4c9b-808d-93a76852c3e2": "snapshot_3a8c636ffb38db28a8e64c04410ad9d8d938b2779b549d787f013efacb67100e"
+          },
+          "scope": [
+            "审批统计",
+            "manager-unmapped"
+          ]
+        }
+      ],
+      "batch": {
+        "schema_version": "1.0",
+        "status": "passed",
+        "batch": {
+          "batch_id": "batch_bef042e2-9e6e-4545-ab1f-de6181f94347",
+          "total": 2,
+          "completed": 1,
+          "blocked": 1,
+          "budget_refused": true,
+          "resume_kept_completed": true,
+          "merged": [
+            "feature_00000000-0000-4000-8000-000000000001",
+            "journey_00000000-0000-4000-8000-000000000001"
+          ]
+        },
+        "explicit_events": {
+          "stop": "completed",
+          "second_stop": "deduplicated",
+          "restart_without_session_end_found_pending": true,
+          "reminders_once_per_session": true,
+          "native_hook_triggered": false
+        },
+        "package_valid": true
+      },
+      "notes": [
+        "补充任务只是样例资料内容任务，不计入工具的30项开发里程碑",
+        "没有把审计缺口写成已覆盖或已实测，未运行新的业务操作"
+      ]
+    },
+    "rel01": {
+      "task": "REL-01",
+      "reviewed_project_repeated_install": "passed",
+      "hook_definition_bytes_unchanged": true,
+      "user_trust_records_modified": false,
+      "notes": [
+        "中断恢复、接管、卸载与其他工作流共存由隔离样本回归覆盖，未在用户运行中的Claude会话中制造故障或移除回调"
+      ]
+    },
+    "rel02": {
+      "local_status": "passed",
+      "archive_sha256": "76bfec602136dfe7f32f8ba88ce539cc2b75026b59c975aca30315895adf4971",
+      "package": "product-docs-workspace",
+      "shrinkwrap_included": true,
+      "rounds": [
+        {
+          "round": 1,
+          "update_id": "update_50e5fa73-2884-4a06-ac9e-ef78cba61614",
+          "revision": 1,
+          "body_sha256": "8ced476f6532b5f1eff834d44d13e0fe6db4cf91125e36e5d4878b307533dce7",
+          "baseline_advanced": true,
+          "human_note_preserved": true,
+          "identities_and_assets_unchanged": true
+        },
+        {
+          "round": 2,
+          "update_id": "update_f556e30c-9ad2-471e-b9c4-8abd25403b54",
+          "revision": 2,
+          "body_sha256": "fb9104b14184c3f10c45ea2115281612af42a4c154944751775ab563c59abc61",
+          "baseline_advanced": true,
+          "human_note_preserved": true,
+          "identities_and_assets_unchanged": true
+        }
+      ],
+      "maintenance_scope": "固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖",
+      "formats": [
+        {
+          "format": "html",
+          "bytes": 7563,
+          "sha256": "7c956679f46d977200c002c0c21d44f60f1dc319d0a6e023acf8f859613fd313",
+          "renderer": "mkdocs-1.6.1"
+        },
+        {
+          "format": "pdf",
+          "bytes": 80837,
+          "sha256": "72d18b9b5621040b19ff48f8c9ad83e036cf8df2a606abd50e4a54df1e307109",
+          "renderer": "playwright-1.66.0"
+        },
+        {
+          "format": "pptx",
+          "bytes": 91531,
+          "sha256": "76d483bfcc0f4543b8febc7b29af69033abc35dff70499411c3df25935be4c0e",
+          "renderer": "pptxgenjs-4.0.1"
+        },
+        {
+          "format": "video",
+          "bytes": 92521,
+          "sha256": "2410826f80b753c00b171703003e3bfaab932aff6e17af0d687b90dc515af35c",
+          "renderer": "playwright-recording-1.66.0"
+        }
+      ],
+      "scope": "本机功能门禁记录，包含全部最终交接资料的发行包以最终CI产物为准",
+      "two_platform_ci": "pending"
+    }
+  },
+  "release_gate": {
+    "candidate": "pending_final_bundle",
+    "requirements_matrix": "../需求与验收对照.md",
+    "public_release": "not_requested"
+  },
+  "known_unverified": [
+    {
+      "item": "Office GUI逐页审阅",
+      "status": "not_verified",
+      "attempt": "Windows应用控制已尝试初始化并重试一次，均无法写入运行资源，未绕过改用其他UI自动化",
+      "error": "failed to write kernel assets: 系统找不到指定的路径。 (os error 3)"
+    },
+    {
+      "item": "Codex workspace-write Remotion",
+      "status": "failed",
+      "fallback": "default WebM passed",
+      "error": "FFmpeg首帧退出3221225477，根因未确定"
+    },
+    {
+      "item": "真实客户项目及所有复杂分页版式",
+      "status": "not_verified",
+      "scope": "本轮为可人工核对的代表性样例"
+    }
+  ]
+}

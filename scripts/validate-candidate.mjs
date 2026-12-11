@@ -79,6 +79,38 @@ for (const host of ['codex', 'claude']) {
 }
 await cp(join(installed, 'examples/generated-web'), join(consumer, 'docs/product'), { recursive: true });
 await pdocs(['validate', 'docs/product']);
+const docs = join(consumer, 'docs/product');
+const catalogBefore = await readFile(join(docs, 'catalog.json'));
+const assetsBefore = await readFile(join(docs, 'media/assets.json'));
+const assetIndex = JSON.parse(assetsBefore.toString('utf8')).items;
+const mediaBefore = Object.fromEntries(await Promise.all(assetIndex.map(async asset => [asset.file, hash(await readFile(join(docs, asset.file)))])));
+const manifest = JSON.parse(await readFile(join(docs, 'manifest.json'), 'utf8'));
+const target = Object.fromEntries(manifest.sources.map(source => [source.source_id, source.version]));
+const scopeId = JSON.parse(await readFile(join(docs, 'features/requests/feature.json'), 'utf8')).id;
+const baseline = join(docs, 'provenance/baselines', Buffer.from('README.md').toString('hex') + '.baseline');
+const humanNote = '\n人工补充（候选验收）：保留这段说明。\n';
+await writeFile(join(docs, 'README.md'), (await readFile(join(docs, 'README.md'), 'utf8')) + humanNote);
+const rounds = [];
+for (const [index, from, to] of [
+  [1, '员工填写申请并提交，成功后等待主管审批。', '员工填写申请并提交；提交成功后等待主管审批。'],
+  [2, '员工填写申请并提交；提交成功后等待主管审批。', '员工填写申请并提交；提交成功后，由主管处理审批。'],
+]) {
+  const state = JSON.parse(await readFile(join(docs, 'maintenance.json'), 'utf8'));
+  const base = await readFile(baseline, 'utf8');
+  assert.ok(base.includes(from), '候选维护样例缺少预期的原有说明');
+  const proposed = base.replace(from, to);
+  const request = join(consumer, `maintenance-${index}.json`);
+  await writeFile(request, JSON.stringify({ baseRevision: state.revision, scopeId, changeId: `candidate-copyedit-${index}`, target, files: [{ path: 'README.md', base, proposed }] }, null, 2));
+  const updated = await pdocs(['update', request, '--package', 'docs/product']);
+  await pdocs(['validate', 'docs/product']);
+  const current = await readFile(join(docs, 'README.md'), 'utf8');
+  assert.ok(current.includes(humanNote) && current.includes(to));
+  assert.equal(await readFile(baseline, 'utf8'), proposed);
+  assert.deepEqual(await readFile(join(docs, 'catalog.json')), catalogBefore);
+  assert.deepEqual(await readFile(join(docs, 'media/assets.json')), assetsBefore);
+  for (const [file, expected] of Object.entries(mediaBefore)) assert.equal(hash(await readFile(join(docs, file))), expected);
+  rounds.push({ round: index, update_id: updated.update_id, revision: updated.revision, body_sha256: hash(Buffer.from(current)), baseline_advanced: true, human_note_preserved: true, identities_and_assets_unchanged: true });
+}
 await pdocs(['deps', 'prepare', 'site']);
 const shared = await readFile(join(consumer, 'product-docs.lock.json'), 'utf8');
 await pdocs(['upgrade', '.']);
@@ -100,7 +132,7 @@ assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有�
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
 await access(join(consumer, 'docs/product/manifest.json'));
 const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, package: metadata.name,
-  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, example_storyboard_checked: true, records, products,
+  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
   limitations: ['本检查不在 CI 中调用模型或模拟宿主信任审核', 'Remotion 可选组合由单独的真实运行检查验收'] };
 await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));
