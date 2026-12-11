@@ -274,7 +274,14 @@ async function installWithDependencyLock<T>(directory: string, operation: () => 
 export async function initialize(directory: string, options: { host?: HostName } = {}) {
   return installWithDependencyLock(directory, () => initializeFiles(directory, options));
 }
-export async function uninstall(directory: string) { return installWithDependencyLock(directory, () => uninstallFiles(directory)); }
+export async function uninstall(directory: string) {
+  return installWithDependencyLock(directory, async () => {
+    // 先解除显式注册的回调，再删除项目配置，避免退出时遗留回调指向已卸载的资料位置。
+    for (const host of ['codex', 'claude']) if (await optionalDependencyFile(directory, `.product-docs/${host}-hooks.json`) !== null)
+      throw new Error(`仍有本工具的 ${host} Hook 归属，请先执行 hooks remove --host ${host} --root <项目目录>，当前配置保持不变`);
+    return uninstallFiles(directory);
+  });
+}
 export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
 
 /** 项目入口升级沿用同一受管归属、备份和恢复事务，不接管外部运行环境。 */
