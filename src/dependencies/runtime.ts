@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 import { sitePython, prepareSiteInProject, probeInstalledSiteEnvironment } from './site.ts';
-import { REMOTION_VERSION, REMOTION_SKILL_COMMIT, prepareRemotionInProject, probeRemotionEnvironment, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
+import { REMOTION_VERSION, REMOTION_SKILL_COMMIT, prepareRemotionInProject, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
 import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, recoverEnvironment, type EnvironmentCapability, type ProbeEnvironment } from './environments.ts';
 import { assertRuntimePin, dependencyHash, dependencyFile, optionalDependencyFile, portableRuntimeLock, readProjectDependencyLock, withProjectDependencyLock, writeDependencyFile, type RuntimePin } from './project-lock.ts';
 
@@ -89,15 +89,34 @@ async function manageRuntime(project: string, capability: EnvironmentCapability,
 }
 
 const runtimeJournal = '.product-docs/dependencies/runtime-journal.json';
-interface RuntimeJournal { schema_version: '1.0'; capability: EnvironmentCapability; before_lock: string | null; after_lock?: string }
+interface RuntimeJournal { schema_version: '1.0'; capability: EnvironmentCapability; before_lock: string | null; before_pointer: string | null; after_lock?: string }
 async function nextSharedLock(project: string, capability: EnvironmentCapability, before: string | null) {
   const { parseProjectDependencyLock } = await import('./project-lock.ts');
   const value = parseProjectDependencyLock(before), selected = await inspectEnvironment(project, capability, { probe: probeFor(capability) });
   if (!selected.current) return before;
     if (selected.status !== 'ready' || 'transaction_pending' in selected && selected.transaction_pending) throw new Error('环境尚未可靠提交，不能更新共享锁');
   const pin = await runtimePin(selected.current.project_root, capability);
+  const details = 'probe_result' in selected ? selected.probe_result?.details as { python?: string; license_use?: string } : undefined;
+  pin.verification = { adapter: 'product-docs-runtime-v1', method: 'installed-package-probe', result: 'passed',
+    runtimes: capability === 'site' ? { mkdocs: pin.version, python: details?.python ?? 'unknown' } : { remotion: pin.version, react: '19.0.0', node: process.versions.node },
+    rendering: 'not_run', host_loading: 'not_verified' };
   const name = capability === 'remotion' ? 'video-remotion' : 'site';
-  const next = { ...value, capabilities: [...new Set([...value.capabilities, name])], runtime_locks: { ...value.runtime_locks, [capability]: pin } };
+  const previous = value.runtime_locks?.[capability];
+  // 另一台机器复用同一组合时不把其本机探测版本覆盖进共享历史。
+  if (previous?.version === pin.version && previous.sha256 === pin.sha256 && previous.verification) pin.verification = previous.verification;
+  const entries = capability === 'site' ? [{ id: 'mkdocs', kind: 'runtime', source: pin.source, resolved_version: pin.version, integrity: pin.sha256, license: 'BSD-2-Clause' }]
+    : [{ id: 'remotion-runtime', kind: 'runtime', source: pin.source, resolved_version: pin.version, integrity: pin.sha256, license: 'Remotion 许可' },
+      { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', resolved_version: REMOTION_SKILL_COMMIT, integrity: null, license: '上游未提供明确再分发许可，不随包分发' }];
+  const ids = new Set(entries.map(entry => entry.id));
+  const recorded = new Set<string>();
+  const dependencies = value.dependencies.map(entry => {
+    const id = entry && typeof entry === 'object' ? String((entry as { id?: string }).id) : '';
+    if (!ids.has(id)) return entry;
+    recorded.add(id);
+    return { ...entry as object, ...entries.find(item => item.id === id)! };
+  });
+  dependencies.push(...entries.filter(entry => !recorded.has(entry.id)));
+  const next = { ...value, capabilities: [...new Set([...value.capabilities, name])], dependencies, runtime_locks: { ...value.runtime_locks, [capability]: pin } };
   // 字段顺序和其他能力保持原样；幂等调用不改动共享文件字节。
   return JSON.stringify(value) === JSON.stringify(next) ? before : JSON.stringify(next, null, 2) + '\n';
 }
@@ -117,13 +136,19 @@ export async function manageRuntimeCapability(project: string, capability: Envir
     if (action === 'recover') {
       const journal = pending === null ? undefined : JSON.parse(pending) as RuntimeJournal;
       if (journal && (journal.schema_version !== '1.0' || journal.capability !== capability || !(journal.before_lock === null || typeof journal.before_lock === 'string')
+        || !(journal.before_pointer === null || typeof journal.before_pointer === 'string')
         || journal.after_lock !== undefined && typeof journal.after_lock !== 'string')) throw new Error('共享依赖恢复记录无效或属于其他能力');
       const current = await readProjectDependencyLock(project);
       if (journal && current.raw !== journal.before_lock && current.raw !== journal.after_lock) throw new Error('共享锁已有人工修改，保留当前稿和恢复现场');
       const result = await recoverEnvironment(project, capability);
       if (journal) {
-        const next = await nextSharedLock(project, capability, journal.before_lock);
+        const pointer = await optionalDependencyFile(project, `.product-docs/dependencies/environments/${capability}/current.json`);
+        const next = pointer === journal.before_pointer ? journal.before_lock : await nextSharedLock(project, capability, journal.before_lock);
         if (next !== null && next !== current.raw) await writeDependencyFile(project, 'product-docs.lock.json', next, current.raw);
+        if (next === null && current.raw !== null) {
+          if (await optionalDependencyFile(project, 'product-docs.lock.json') !== current.raw) throw new Error('共享锁在恢复前变化，停止删除');
+          await rm(await dependencyFile(project, 'product-docs.lock.json'));
+        }
         await rm(await dependencyFile(project, runtimeJournal));
       }
       return result;
@@ -134,13 +159,13 @@ export async function manageRuntimeCapability(project: string, capability: Envir
     const before = await readProjectDependencyLock(project);
     const pointer = `.product-docs/dependencies/environments/${capability}/current.json`;
     const originalPointer = await optionalDependencyFile(project, pointer);
-    pending = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw } satisfies RuntimeJournal);
+    pending = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw, before_pointer: originalPointer } satisfies RuntimeJournal);
     await writeDependencyFile(project, runtimeJournal, pending, null);
     try {
       const result = await manageRuntime(project, capability, action, options);
       const next = await nextSharedLock(project, capability, before.raw);
       if (next !== null && next !== before.raw) {
-        const intended = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw, after_lock: next } satisfies RuntimeJournal);
+        const intended = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw, before_pointer: originalPointer, after_lock: next } satisfies RuntimeJournal);
         await writeDependencyFile(project, runtimeJournal, intended, pending);
         pending = intended;
         await writeDependencyFile(project, 'product-docs.lock.json', next, before.raw);

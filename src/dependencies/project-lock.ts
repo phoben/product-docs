@@ -10,6 +10,7 @@ export interface RuntimePin {
   lock_text: string;
   sha256: string;
   official_skill_commit?: string;
+  verification?: { adapter: 'product-docs-runtime-v1'; method: 'installed-package-probe'; result: 'passed'; runtimes: Record<string, string>; rendering: 'not_run'; host_loading: 'not_verified' };
 }
 export interface ProjectDependencyLock {
   schema_version: '1.0';
@@ -83,7 +84,7 @@ async function writeFileExclusive(path: string, text: string) {
   try { await file.writeFile(text); } finally { await file.close(); }
 }
 /** 项目安装器与所有运行能力共用写锁；只有显式恢复可以核实并清理已退出进程的锁。 */
-export async function withProjectDependencyLock<T>(project: string, operation: () => Promise<T>, recover = false): Promise<T> {
+async function withDependencyWriteLock<T>(project: string, operation: () => Promise<T>, recover: boolean): Promise<T> {
   const root = await canonicalPath(project);
   await mkdir(root, { recursive: true });
   const file = await dependencyFile(root, '.product-docs/dependencies/project-write.lock');
@@ -102,9 +103,32 @@ export async function withProjectDependencyLock<T>(project: string, operation: (
   try { lock = await open(await dependencyFile(root, '.product-docs/dependencies/project-write.lock'), 'wx'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('项目依赖正在写入，或存在需显式恢复的写锁'); throw error; }
   const owner = JSON.stringify({ pid: process.pid, writer_id: randomUUID() });
-  try { await lock.writeFile(owner); return await operation(); }
+  try {
+    await lock.writeFile(owner);
+    if (!recover && await optionalDependencyFile(root, '.product-docs/dependencies/project-recovery.lock') !== null) throw new Error('项目依赖正在恢复');
+    return await operation();
+  }
   finally {
     await lock.close();
     if (await optionalDependencyFile(root, '.product-docs/dependencies/project-write.lock') === owner) await rm(await dependencyFile(root, '.product-docs/dependencies/project-write.lock'));
+  }
+}
+export async function withProjectDependencyLock<T>(project: string, operation: () => Promise<T>, recover = false): Promise<T> {
+  const root = await canonicalPath(project);
+  const gate = '.product-docs/dependencies/project-recovery.lock';
+  if (!recover) {
+    if (await optionalDependencyFile(root, gate) !== null) throw new Error('项目依赖正在恢复，或恢复锁尚待核实');
+    return withDependencyWriteLock(root, operation, false);
+  }
+  const file = await dependencyFile(root, gate);
+  await mkdir(dirname(file), { recursive: true });
+  let recovery;
+  try { recovery = await open(file, 'wx'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('项目依赖恢复锁已存在，请等待或核实中断现场'); throw error; }
+  const owner = JSON.stringify({ pid: process.pid, writer_id: randomUUID() });
+  try { await recovery.writeFile(owner); return await withDependencyWriteLock(root, operation, true); }
+  finally {
+    await recovery.close();
+    if (await optionalDependencyFile(root, gate) === owner) await rm(await dependencyFile(root, gate));
   }
 }

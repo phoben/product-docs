@@ -32,3 +32,4 @@ jobs:
           RUN_RUNTIME_LIFECYCLE_TEST: '1'
       - run: node scripts/demo.mjs
       - run: node dist/index.js build --package examples/generated-web --format html
+      - run: node scripts/validate-candidate.mjs

@@ -1,17 +1,11 @@
 import { mkdir, readFile, writeFile, cp, readdir, realpath, lstat } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, basename } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validatePackage } from '../../schema/index.ts';
 import { activeRuntimeProject, prepareRuntimeCapability } from '../../dependencies/runtime.ts';
-import { sitePython, probeInstalledSiteEnvironment } from '../../dependencies/site.ts';
+import { runSitePython, siteFilesystemPath, probeInstalledSiteEnvironment } from '../../dependencies/site.ts';
 
-function execute(command: string, args: string[]) {
-  const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 180000 });
-  if (result.error || result.status !== 0) throw new Error(`${command} 执行失败 ${result.error?.message ?? result.stderr}`);
-  return result.stdout.trim();
-}
 async function exists(path: string) {
   try { await lstat(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
 }
@@ -116,14 +110,13 @@ export async function buildSite(project: string, packageDirectory: string, forma
     const title = body.match(/^#{1,6}\s+(.+)$/m)?.[1].trim() ?? basename(path, '.md');
     navigation.push({ [title]: path });
   }
-  const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
+  const config = { site_name: manifest.name, docs_dir: siteFilesystemPath(docs), site_dir: siteFilesystemPath(join(work, 'html')), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
   const runtimeProject = await activeRuntimeProject(project, 'site');
   const selectedRuntime = await probeInstalledSiteEnvironment(runtimeProject);
   if (selectedRuntime.status !== 'ready') throw new Error(`网页运行环境未通过探测：${JSON.stringify(selectedRuntime.details)}`);
-  const python = sitePython(runtimeProject);
-  execute(python, ['-B', '-m', 'mkdocs', 'build', '--strict', '--config-file', configFile]);
+  runSitePython(runtimeProject, ['build', '--strict', '--config-file', siteFilesystemPath(configFile)]);
   const output = await outputPath(project, 'build/product-docs/html/' + work.split(sep).at(-1)!);
   await mkdir(resolve(output, '..'), { recursive: true });
   await cp(join(work, 'html'), output, { recursive: true });

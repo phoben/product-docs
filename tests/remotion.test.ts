@@ -62,7 +62,10 @@ test('实际Remotion按30帧生成一秒MP4并加载播放，同步字幕来自�
   const bytes = await readFile(join(result.output, 'training.mp4'));
   assert.ok(bytes.length > 1000);
   assert.match(bytes.subarray(0, 48).toString('ascii'), /ftyp/);
-  assert.match(await readFile(join(result.output, 'captions.vtt'), 'utf8'), /00:00:00.000 --> 00:00:01.000/);
+  const captions = await readFile(join(result.output, 'captions.vtt'), 'utf8');
+  assert.match(captions, /00:00:00.000 --> 00:00:01.000/);
+  assert.match(captions, /采购办公用品/);
+  assert.doesNotMatch(captions, /!\[|media\/asset_|\.png/);
   const preview = await serveSite(result.output);
   const browser = await chromium.launch();
   try {

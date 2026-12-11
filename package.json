@@ -11,6 +11,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc",
+    "candidate:check": "npm run build && node scripts/validate-candidate.mjs",
     "test": "node --test tests/*.test.ts"
   },
   "devDependencies": {
@@ -31,7 +32,6 @@
     "schemas",
     "skills",
     "agents",
-    "templates",
     "README.md",
     "LICENSE",
     "third-party",

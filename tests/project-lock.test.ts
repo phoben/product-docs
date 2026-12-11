@@ -50,7 +50,7 @@ test('项目安装与依赖能力共享写锁，未知锁不抢占，显式恢�
     await assert.rejects(manageRuntimeCapability(root, 'site', 'recover'), /归属未知/);
     await rm(join(local, 'project-write.lock'));
     const before = (await readProjectDependencyLock(root)).raw;
-    await writeFile(join(local, 'runtime-journal.json'), JSON.stringify({ schema_version: '1.0', capability: 'site', before_lock: before }));
+    await writeFile(join(local, 'runtime-journal.json'), JSON.stringify({ schema_version: '1.0', capability: 'site', before_lock: before, before_pointer: null }));
     const edited = JSON.stringify({ schema_version: '1.0', capabilities: [], dependencies: [], 人工说明: '保留' });
     await writeFile(join(root, 'product-docs.lock.json'), edited);
     await assert.rejects(manageRuntimeCapability(root, 'site', 'recover'), /人工修改/);
@@ -65,8 +65,8 @@ test('进程硬退出后只能显式恢复共享事务，链接路径不向外�
   try {
     await initialize(root);
     const base = (await readProjectDependencyLock(root)).raw;
-    const script = `import {withProjectDependencyLock,writeDependencyFile} from ${JSON.stringify(new URL('../src/dependencies/project-lock.ts', import.meta.url).href)};
-await withProjectDependencyLock(${JSON.stringify(root)},async()=>{await writeDependencyFile(${JSON.stringify(root)},'.product-docs/dependencies/runtime-journal.json',${JSON.stringify(JSON.stringify({ schema_version: '1.0', capability: 'site', before_lock: base }))},null);process.exit(29)});`;
+const script = `import {withProjectDependencyLock,writeDependencyFile} from ${JSON.stringify(new URL('../src/dependencies/project-lock.ts', import.meta.url).href)};
+await withProjectDependencyLock(${JSON.stringify(root)},async()=>{await writeDependencyFile(${JSON.stringify(root)},'.product-docs/dependencies/runtime-journal.json',${JSON.stringify(JSON.stringify({ schema_version: '1.0', capability: 'site', before_lock: base, before_pointer: null }))},null);process.exit(29)});`;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: resolve('.'), encoding: 'utf8' });
     assert.equal(child.status, 29, child.stderr);
     await assert.rejects(initialize(root), /写锁/);
@@ -79,4 +79,19 @@ await withProjectDependencyLock(${JSON.stringify(root)},async()=>{await writeDep
     await assert.rejects(manageRuntimeCapability(root, 'site', 'uninstall'), /符号链接/);
     assert.equal(await readFile(join(outside, 'lock.json'), 'utf8'), base);
   } finally { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+});
+
+test('恢复互斥阻止第二个恢复者和普通安装进入同一清理窗口', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs shared mutex '));
+  try {
+    await initialize(root);
+    await withProjectDependencyLock(root, async () => {
+      await assert.rejects(manageRuntimeCapability(root, 'site', 'recover'), /恢复锁/);
+      await assert.rejects(initialize(root), /正在恢复/);
+    }, true);
+    const results = await Promise.allSettled([manageRuntimeCapability(root, 'site', 'recover'), manageRuntimeCapability(root, 'site', 'recover')]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.filter(result => result.status === 'rejected').length, 1);
+    await initialize(root);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

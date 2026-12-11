@@ -24,7 +24,10 @@ test('用真实已核验画面生成字幕视频，并实际加载播放', async
     assert.equal(played.width, 1280);
     assert.ok(played.time > 0);
     assert.equal(played.error, undefined);
-    assert.match(await readFile(result.output + '/captions.vtt', 'utf8'), /WEBVTT/);
+    const captions = await readFile(result.output + '/captions.vtt', 'utf8');
+    assert.match(captions, /WEBVTT/);
+    assert.match(captions, /采购办公用品/);
+    assert.doesNotMatch(captions, /!\[|media\/asset_|\.png/);
     assert.ok(result.publication.input_ids.includes(input.scenes[0].asset_id));
   } finally { await browser.close(); await new Promise<void>(resolve => preview.server.close(() => resolve())); }
 });

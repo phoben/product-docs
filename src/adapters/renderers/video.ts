@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { validatePackage } from '../../schema/index.ts';
-import { publicationDirectory } from './common.ts';
+import { plainMarkdown, publicationDirectory } from './common.ts';
 
 export interface VideoScene { step_id: string; text_ref: { file: string; block_id: string }; asset_id: string; duration_seconds: number }
 export interface Storyboard { schema_version: '1.0'; title: string; audience: string[]; scenes: VideoScene[] }
@@ -33,7 +33,7 @@ export async function buildVideo(project: string, packageDirectory: string, stor
     if (!/\.(png|jpe?g)$/i.test(filename)) throw new Error('视频素材当前支持PNG和JPEG');
     const bytes = await readFile(join(packageDirectory, filename));
     const image = `data:image/${filename.endsWith('.png') ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`;
-    const caption = text.text.replace(/<!--.*?-->/gs, '').replace(/^#{1,6}\s*/gm, '').trim();
+    const caption = plainMarkdown(text.text);
     scenes.push({ caption, image, duration: scene.duration_seconds });
     inputs.add(step.id).add(asset.id).add(text.id);
     files.add(filename).add(text.file);
@@ -62,7 +62,7 @@ export async function buildVideo(project: string, packageDirectory: string, stor
   const manifest = JSON.parse(await readFile(join(packageDirectory, 'manifest.json'), 'utf8'));
   const input_hashes: Record<string, string> = {};
   for (const file of files) input_hashes[file] = hash(await readFile(join(packageDirectory, file)));
-  const publication = { schema_version: '1.0', format: 'video', renderer: 'playwright-recording-1.66.0', template_version: 'subtitle-1.0',
+  const publication = { schema_version: '1.0', format: 'video', renderer: 'playwright-recording-1.66.0', template_version: 'subtitle-1.1',
     documentation_version: manifest.documentation_version, input_ids: [...inputs], input_files: [...files], input_hashes,
     output_files: ['training.webm', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.webm': hash(await readFile(join(output, 'training.webm'))) },
     scenes: storyboard.scenes, audience: storyboard.audience, mode: 'subtitles', nominal_duration_seconds: elapsed, alignment: '录制启动和切换存在额外帧，外部字幕时间轴需要成品复核' };

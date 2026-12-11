@@ -5,7 +5,7 @@ import { stat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
 import { remotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
-import { publicationDirectory } from './common.ts';
+import { plainMarkdown, publicationDirectory } from './common.ts';
 import { canonicalProjectPath } from '../../core/paths.ts';
 import type { Storyboard } from './video.ts';
 
@@ -71,7 +71,7 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
     const filename = String(asset.value.file);
     if (!/\.(png|jpe?g)$/i.test(filename)) throw new Error('Remotion 场景素材支持 PNG 和 JPEG');
     const bytes = await readFile(join(packageDirectory, filename));
-    scenes.push({ caption: text.text.replace(/<!--.*?-->/gs, '').replace(/^#{1,6}\s*/gm, '').trim(), image: `data:image/${/\.png$/i.test(filename) ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`, frames: Math.round(scene.duration_seconds * frameRate) });
+    scenes.push({ caption: plainMarkdown(text.text), image: `data:image/${/\.png$/i.test(filename) ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`, frames: Math.round(scene.duration_seconds * frameRate) });
     inputIds.add(step.id).add(asset.id).add(text.id);
     inputFiles.add(filename).add(text.file);
     inputHashes[filename] = hash(bytes);
@@ -95,7 +95,7 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   await writeFile(join(output, 'captions.vtt'), 'WEBVTT\n\n' + captions.join('\n'));
   await writeFile(join(output, 'storyboard.json'), JSON.stringify(storyboard, null, 2));
   const manifest = JSON.parse(await readFile(join(packageDirectory, 'manifest.json'), 'utf8'));
-  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.0',
+  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.1',
     documentation_version: manifest.documentation_version, input_ids: [...inputIds], input_files: [...inputFiles], input_hashes: inputHashes,
     output_files: ['training.mp4', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.mp4': hash(await readFile(join(output, 'training.mp4'))) },
     runtime_lock_sha256: prepared.package_lock_sha256, official_skill_commit: prepared.official_skill.commit, scenes: storyboard.scenes, audience: storyboard.audience,

@@ -11,7 +11,7 @@ export async function serveSite(directory: string, port = 0) {
       const target = await realpath(resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname)));
       const rel = relative(root, target);
       if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) { response.writeHead(403).end(); return; }
-      const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.webm': 'video/webm', '.vtt': 'text/vtt; charset=utf-8' };
+      const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.webm': 'video/webm', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.vtt': 'text/vtt; charset=utf-8' };
       const content = await readFile(target);
       response.writeHead(200, { 'content-type': types[extname(target)] ?? 'application/octet-stream' });
       response.end(request.method === 'HEAD' ? undefined : content);

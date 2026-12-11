@@ -3,7 +3,7 @@ import { readFile, writeFile, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
-import { publicationDirectory } from './common.ts';
+import { plainMarkdown, publicationDirectory } from './common.ts';
 
 export interface CourseInput {
   title: string;
@@ -11,10 +11,6 @@ export interface CourseInput {
   duration_minutes: number;
   feature_ids: string[];
   learning_goals: string[];
-}
-function plainMarkdown(text: string) {
-  return text.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '').replace(/\*\*|__|`/g, '').trim();
 }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
