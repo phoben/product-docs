@@ -69,5 +69,35 @@
     "raw_sha256": "94330ee7d062951b3b0c3a600f7b83a268240a134a5a10b567dba46901d0cb97"
   },
   "scope": "生成独立最小资料草稿并提交校验；不宣称业务操作已核验或资料已发布",
-  "claude": "沿用用户已完成的原生触发验收；本次未启动或控制用户Claude窗口"
+  "claude": "沿用用户已完成的原生触发验收；本次未启动或控制用户Claude窗口",
+  "post_event_lock_fix_native": {
+    "application_code": "b71d8ab8bcfdfdb237f4e932d2342083860870ce",
+    "session_id": "01a26652-f3a7-7331-bde3-52c2f6ba7c12",
+    "reply": "启动上下文显示，当前有 **1 项产品资料任务待处理**，建议接续已有任务，不重复创建。\n\nEVENT_RECOVERY_NATIVE_OK",
+    "receipts": [
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "01a26652-f3a7-7331-bde3-52c2f6ba7c12",
+        "received_at": "2026-12-11T18:17:29.565Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "01a26652-f3a7-7331-bde3-52c2f6ba7c12",
+        "received_at": "2026-12-11T18:17:32.500Z",
+        "status": "deduplicated"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "01a26652-f3a7-7331-bde3-52c2f6ba7c12",
+        "received_at": "2026-12-11T18:17:33.093Z",
+        "status": "completed"
+      }
+    ],
+    "raw_sha256": "e02c746cef58ccee70cc2f54aeb6c308c9c7a3fdc5f666b06c2196113e987d88",
+    "scope": "事件恢复增量后真实原生回调与原待办恢复复验；硬退出持锁窗口另由自建子进程故障注入检查覆盖"
+  }
 }

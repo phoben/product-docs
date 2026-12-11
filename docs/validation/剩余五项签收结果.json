@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "date": "2026-12-12",
-  "application_code": "7baa827c0d75d7a04751174ccba325a8340ff48f",
+  "application_code": "b71d8ab8bcfdfdb237f4e932d2342083860870ce",
   "native_evidence": "原生Hook真实验收结果.json",
   "checks": {
     "targeted_regression": {
@@ -148,11 +148,11 @@
       "native_review_and_recovery": "原生Hook真实验收结果.json",
       "task_bridge": "任务检查点原生闭环结果.json",
       "full_regression": {
-        "tests": 208,
-        "passed": 208,
+        "tests": 210,
+        "passed": 210,
         "failed": 0,
         "skipped": 0,
-        "log_sha256": "4156a4953d538b7634a38415aa4a30ca85d52a3a84b1abfc138cf371f3f3cfe4",
+        "log_sha256": "c001374cf81de6b756a8d7b4283381a9bcf7e16bf8791c4deb8fe937d3911520",
         "enabled": [
           "RUN_REMOTION_TEST",
           "RUN_RUNTIME_LIFECYCLE_TEST",
@@ -170,7 +170,31 @@
         "自身资料变化保留原业务建议",
         "恢复不覆盖人工变化",
         "资料目录可为项目根"
-      ]
+      ],
+      "previous_full_regression": {
+        "tests": 208,
+        "passed": 208,
+        "failed": 0,
+        "skipped": 0,
+        "log_sha256": "4156a4953d538b7634a38415aa4a30ca85d52a3a84b1abfc138cf371f3f3cfe4",
+        "enabled": [
+          "RUN_REMOTION_TEST",
+          "RUN_RUNTIME_LIFECYCLE_TEST",
+          "RUN_HISTORICAL_RUNTIME_TEST"
+        ]
+      },
+      "event_lock_recovery": {
+        "status": "passed",
+        "method": "owned-child-process-fault-injection",
+        "alive_owner_preserved": true,
+        "dead_owner_recovered": true,
+        "unknown_owner_preserved": true,
+        "event_state_bytes_preserved": true,
+        "recovery_gate_blocks_writes": true,
+        "pending_task_and_advice_restored": true,
+        "cli": "pdocs checkpoint recover --json",
+        "note": "该持锁中断窗口为自建进程故障注入；原生三事件在增量后另有真实复验，不混同两种验收"
+      }
     },
     "rel02_checkpoint_candidate": {
       "status": "passed",
@@ -195,8 +219,8 @@
   },
   "release_gate": {
     "candidate": "pending_two_platform_ci",
-    "source": "7baa827c0d75d7a04751174ccba325a8340ff48f",
-    "ci": "https://github.com/phoben/product-docs/actions/runs/48843140847",
+    "source": "b71d8ab8bcfdfdb237f4e932d2342083860870ce",
+    "ci": "https://github.com/phoben/product-docs/actions/runs/48845509018",
     "requirements_matrix": "../需求与验收对照.md",
     "public_release": "not_requested"
   },
