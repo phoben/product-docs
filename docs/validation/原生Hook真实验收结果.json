@@ -1,0 +1,181 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-12",
+  "source_commit": "dfbbb97",
+  "scope": "用户原生审核后的本机真实生命周期验收",
+  "project": "独立验收项目，未向工程根或用户级注册本工具Hook",
+  "codex": {
+    "version": "0.175.0",
+    "review": "user_confirmed",
+    "normal": [
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:03:49.123Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:03:52.276Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:03:52.774Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:06:52.445Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:06:55.414Z",
+        "status": "deduplicated"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "01a265d8-9181-7153-b163-37d8d6cd906a",
+        "received_at": "2026-12-11T16:06:55.954Z",
+        "status": "completed"
+      }
+    ],
+    "resume_restored_one_real_task": true,
+    "forced_exit": {
+      "session_id": "01a265f8-766d-7141-97d5-b48c3507abc2",
+      "owned_test_process": true,
+      "session_end_absent_at_recovery": true,
+      "model_tools_executed": false
+    },
+    "recovery": {
+      "session_id": "01a265fa-3699-7a92-bb38-d5fed2c435f3",
+      "receipts": [
+        {
+          "schema_version": "1.0",
+          "event": "SessionStart",
+          "session_id": "01a265fa-3699-7a92-bb38-d5fed2c435f3",
+          "received_at": "2026-12-11T16:40:30.940Z",
+          "status": "completed"
+        },
+        {
+          "schema_version": "1.0",
+          "event": "Stop",
+          "session_id": "01a265fa-3699-7a92-bb38-d5fed2c435f3",
+          "received_at": "2026-12-11T16:40:34.406Z",
+          "status": "deduplicated"
+        },
+        {
+          "schema_version": "1.0",
+          "event": "SessionEnd",
+          "session_id": "01a265fa-3699-7a92-bb38-d5fed2c435f3",
+          "received_at": "2026-12-11T16:40:34.931Z",
+          "status": "completed"
+        }
+      ],
+      "real_task_restored": true,
+      "log_sha256": "355420416a3698adf33e9de488be19363f2177fcbcf5665e33881fd339f92919"
+    }
+  },
+  "claude": {
+    "version": "2.1.345",
+    "operator": "用户手动测试，未用非交互模式代替用户审核",
+    "working_directory_confirmed": true,
+    "visible_project_events": 3,
+    "model_session_id": "b171d4b3-4041-4a33-a381-47cc44ea261a",
+    "test_prompts_at": [
+      "2026-12-11T16:31:42.424Z",
+      "2026-12-11T16:31:50.395Z"
+    ],
+    "successful_hook_callbacks": [
+      {
+        "event": "SessionStart",
+        "at": "2026-12-11T16:29:05.586Z",
+        "exit_code": 0,
+        "duration_ms": 135
+      },
+      {
+        "event": "Stop",
+        "at": "2026-12-11T16:29:14.154Z",
+        "exit_code": 0,
+        "duration_ms": 99
+      },
+      {
+        "event": "Stop",
+        "at": "2026-12-11T16:31:43.837Z",
+        "exit_code": 0,
+        "duration_ms": 84
+      },
+      {
+        "event": "Stop",
+        "at": "2026-12-11T16:31:50.859Z",
+        "exit_code": 0,
+        "duration_ms": 89
+      }
+    ],
+    "consecutive_stops": [
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "b171d4b3-4041-4a33-a381-47cc44ea261a",
+        "received_at": "2026-12-11T16:31:43.828Z",
+        "status": "deduplicated"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "b171d4b3-4041-4a33-a381-47cc44ea261a",
+        "received_at": "2026-12-11T16:31:50.849Z",
+        "status": "deduplicated"
+      }
+    ],
+    "normal_client_lifecycle": [
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "633f0199-e4c9-40b5-818b-a8ce6c742500",
+        "received_at": "2026-12-11T16:31:32.820Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "633f0199-e4c9-40b5-818b-a8ce6c742500",
+        "received_at": "2026-12-11T16:32:18.637Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "b4f6f38b-2be4-4924-acc8-458c51f05214",
+        "received_at": "2026-12-11T16:32:21.731Z",
+        "status": "completed"
+      }
+    ],
+    "session_note": "本次原生客户端的启动/退出编号与后台模型编号不同，按项目目录、原生会话元数据及用户操作时序关联；原始编号未改写。",
+    "restart_pending_task_observed_by_user": 1,
+    "transcript_sha256": "77c869f491c366a2930dc20976206d7679e8ca7286c3401f168261d12372f431"
+  },
+  "state": {
+    "real_run_id": "run_d9c82fd7-62e7-482d-b016-569b1f0bd778",
+    "run_status": "needs_agent",
+    "pending_count": 1,
+    "reminder_count": 1,
+    "sources": {
+      "source_7a779172-f979-412e-a30a-d291e7fe4a3f": "snapshot_2e5bb9bae8544436a625d7a4b302c8193c5977fb225edae45630045833402b90"
+    }
+  },
+  "trust_bypass": false,
+  "trust_records_written_by_agent": false,
+  "raw_logs_published": false
+}
