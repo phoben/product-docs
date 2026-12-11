@@ -33,3 +33,11 @@ jobs:
       - run: node scripts/demo.mjs
       - run: node dist/index.js build --package examples/generated-web --format html
       - run: node scripts/validate-candidate.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-${{ matrix.os }}
+          path: |
+            build/product-docs/candidate/*/result.json
+            build/product-docs/candidate/*/*.tgz
+          if-no-files-found: ignore

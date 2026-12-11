@@ -31,6 +31,18 @@ async function run(command, args, cwd) { return execute(command, args, { ...opti
 await mkdir(stage, { recursive: true });
 await mkdir(consumer, { recursive: true });
 for (const file of ['package.json', ...metadata.files]) await cp(join(repository, file), join(stage, file), { recursive: true, errorOnExist: true, force: false });
+// CI 会在打包前重拍真实截图，示例分镜需引用该步骤当前的已核验素材，而非旧截图编号。
+const storyboardPath = join(stage, 'examples/storyboard.json');
+const storyboard = JSON.parse(await readFile(storyboardPath, 'utf8'));
+const journey = JSON.parse(await readFile(join(stage, 'examples/generated-web/features/requests/journeys/submit.json'), 'utf8'));
+const assets = JSON.parse(await readFile(join(stage, 'examples/generated-web/media/assets.json'), 'utf8')).items;
+for (const scene of storyboard.scenes) {
+  const step = journey.steps.find(step => step.id === scene.step_id);
+  const candidates = assets.filter(asset => asset.verification === 'passed' && step?.asset_refs?.includes(asset.id) && asset.step_ids?.includes(scene.step_id));
+  assert.equal(candidates.length, 1, '发行样例分镜必须能唯一映射到该步骤的已核验画面');
+  scene.asset_id = candidates[0].id;
+}
+await writeFile(storyboardPath, JSON.stringify(storyboard, null, 2) + '\n');
 // 随候选保存主程序的传递版本，避免 npm 安装 tar 包时重新解析出另一套组合。
 await cp(join(repository, 'package-lock.json'), join(stage, 'npm-shrinkwrap.json'));
 await writeFile(join(stage, 'package.json'), JSON.stringify({ ...metadata, files: [...metadata.files, 'npm-shrinkwrap.json'] }, null, 2) + '\n');
@@ -79,7 +91,7 @@ assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有�
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
 await access(join(consumer, 'docs/product/manifest.json'));
 const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, package: metadata.name,
-  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, records, products,
+  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, example_storyboard_checked: true, records, products,
   limitations: ['本检查不在 CI 中调用模型或模拟宿主信任审核', 'Remotion 可选组合由单独的真实运行检查验收'] };
 await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));
