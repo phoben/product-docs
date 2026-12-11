@@ -1,0 +1,375 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-11",
+  "code_commit": "180ff747e07b71844bc751e38407609a8638faa7",
+  "candidate": {
+    "archive_sha256": "b86d6c2902bc823c9fb8715183d7cfceb3ea4f2d2826be132189f0f589617875",
+    "package": "product-docs-workspace",
+    "shrinkwrap_included": true,
+    "example_storyboard_checked": true,
+    "windows_four_formats_passed": true,
+    "scope": "模板1.2视频复验所用候选；后续Hook配置事务的包级检查另列"
+  },
+  "tests": {
+    "total": 204,
+    "passed": 204,
+    "failed": 0,
+    "skipped": 0,
+    "real_flags": [
+      "RUN_REMOTION_TEST",
+      "RUN_RUNTIME_LIFECYCLE_TEST",
+      "RUN_HISTORICAL_RUNTIME_TEST"
+    ],
+    "log_sha256": "408e1ca58ceffc10f84f64994d1d34399d7c00f4a9b20acb8840dc548025f916"
+  },
+  "hosts": [
+    {
+      "host": "claude",
+      "seven_skills_loaded": [
+        "manual-audit",
+        "manual-generate",
+        "manual-pdf",
+        "manual-site",
+        "manual-slides",
+        "manual-update",
+        "manual-video"
+      ],
+      "skill_results": [
+        {
+          "skill": "manual-audit",
+          "status": "completed_with_reported_gaps"
+        },
+        {
+          "skill": "manual-generate",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-pdf",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-site",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-slides",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-update",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-video",
+          "status": "completed"
+        }
+      ],
+      "native_log_sha256": "6b10203ea089fabc965c5e011c1a1ce711fa292d73f25740dbaceed4b0313483",
+      "final_video_log_sha256": "81a73ae327f7c8da683dfb376c62c24642e484565a4aaf97c791c2b430528326",
+      "source_draft_verification": "not_run",
+      "update": {
+        "human_note_preserved": true,
+        "identities_preserved": true,
+        "same_source_copyedit": true
+      },
+      "audit": {
+        "denominator": 3,
+        "documented": 1,
+        "verified": 1,
+        "unmapped": [
+          "主管审批",
+          "审批统计"
+        ]
+      },
+      "site": {
+        "title": "申请管理实测手册",
+        "chinese": true,
+        "human_note": true,
+        "images": [
+          {
+            "width": 1280,
+            "height": 800
+          }
+        ],
+        "external_resources": []
+      },
+      "pdf": {
+        "chinese_selectable": true,
+        "pages": 1,
+        "sha256": "cc8ef26f8cf21759653efcdca3c8c35166baa81fed4460698c59a9675a31535d",
+        "visual_review": "single_page_no_clipping"
+      },
+      "pptx": {
+        "slides": 6,
+        "notes": 6,
+        "editable_text_reopened": true,
+        "original_unchanged": true,
+        "office_gui_opened": false
+      },
+      "video": {
+        "file": "remaining/claude-training.mp4",
+        "sha256": "eee8564530cb79723010e07fd0f4f9920c810a778b60ca57c2d200dc4c20c995",
+        "template": "frame-caption-1.2",
+        "host": "claude",
+        "duration": 3,
+        "width": 1280,
+        "height": 720,
+        "time": 0.8139,
+        "error": null,
+        "cues": [
+          {
+            "start": 0,
+            "end": 3,
+            "text": "提交申请\n在“申请内容”填写“采购办公用品”，选择“提交申请”。"
+          }
+        ]
+      },
+      "shared_lock": {
+        "site": {
+          "version": "1.6.1",
+          "sha256": "5f05ed3f893d24040e73eebc4efbac0bdc735d2f0ce46ee490066837603d777b",
+          "verification": {
+            "adapter": "product-docs-runtime-v1",
+            "method": "installed-package-probe",
+            "result": "passed",
+            "runtimes": {
+              "mkdocs": "1.6.1",
+              "python": "3.12.8"
+            },
+            "rendering": "not_run",
+            "host_loading": "not_verified"
+          }
+        },
+        "remotion": {
+          "version": "4.0.549",
+          "sha256": "8a262c94659568e88cc9116fe2daa8fb842cd728b7cc67486769504959f7c24c",
+          "official_skill_commit": "95b307d6c8b2de01548b5c8f8a1e396c18c83bbd",
+          "verification": {
+            "adapter": "product-docs-runtime-v1",
+            "method": "installed-package-probe",
+            "result": "passed",
+            "runtimes": {
+              "remotion": "4.0.549",
+              "react": "19.0.0",
+              "node": "24.19.0"
+            },
+            "rendering": "not_run",
+            "host_loading": "not_verified"
+          }
+        }
+      },
+      "initial_candidate_sha256": "e94a45dd2895fb3c997b8454281360af335f8bfebf8736378e21b1be5da311b2",
+      "final_video_candidate_sha256": "b86d6c2902bc823c9fb8715183d7cfceb3ea4f2d2826be132189f0f589617875"
+    },
+    {
+      "host": "codex",
+      "seven_skills_loaded": [
+        "manual-audit",
+        "manual-generate",
+        "manual-pdf",
+        "manual-site",
+        "manual-slides",
+        "manual-update",
+        "manual-video"
+      ],
+      "skill_results": [
+        {
+          "skill": "manual-audit",
+          "status": "completed_with_reported_gaps"
+        },
+        {
+          "skill": "manual-generate",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-pdf",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-site",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-slides",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-update",
+          "status": "completed"
+        },
+        {
+          "skill": "manual-video",
+          "status": "completed"
+        }
+      ],
+      "native_log_sha256": "a31cd591511de08abc7bbe057f592a196f6a5ce01292c41e218c04096004e4b3",
+      "final_video_log_sha256": "2dfd5b232cb2dbeeea36b6e1bb84f84559e7910374c5f58973ea61624cf9cabc",
+      "source_draft_verification": "not_run",
+      "update": {
+        "human_note_preserved": true,
+        "identities_preserved": true,
+        "same_source_copyedit": true
+      },
+      "audit": {
+        "denominator": 3,
+        "documented": 1,
+        "verified": 1,
+        "unmapped": [
+          "主管审批",
+          "审批统计"
+        ]
+      },
+      "site": {
+        "title": "申请管理实测手册",
+        "chinese": true,
+        "human_note": true,
+        "images": [
+          {
+            "width": 1280,
+            "height": 800
+          }
+        ],
+        "external_resources": []
+      },
+      "pdf": {
+        "chinese_selectable": true,
+        "pages": 1,
+        "sha256": "25a2e5ba8d11972e80131202d66f6337363fe325557eff9e6efbad5aa6dc35d3",
+        "visual_review": "single_page_no_clipping"
+      },
+      "pptx": {
+        "slides": 6,
+        "notes": 6,
+        "editable_text_reopened": true,
+        "original_unchanged": true,
+        "office_gui_opened": false
+      },
+      "video": {
+        "file": "remaining/codex-training.webm",
+        "sha256": "9c2d815a148c2a604234a57b191310b79cb828f33ccbf29d81d16c2dc80bc46b",
+        "template": "subtitle-1.2",
+        "host": "codex",
+        "duration": 2.96,
+        "width": 1280,
+        "height": 720,
+        "time": 0.8149,
+        "error": null,
+        "cues": [
+          {
+            "start": 0,
+            "end": 3,
+            "text": "提交申请\n在“申请内容”填写“采购办公用品”，选择“提交申请”。"
+          }
+        ]
+      },
+      "shared_lock": {
+        "site": {
+          "version": "1.6.1",
+          "sha256": "5f05ed3f893d24040e73eebc4efbac0bdc735d2f0ce46ee490066837603d777b",
+          "verification": {
+            "adapter": "product-docs-runtime-v1",
+            "method": "installed-package-probe",
+            "result": "passed",
+            "runtimes": {
+              "mkdocs": "1.6.1",
+              "python": "3.12.8"
+            },
+            "rendering": "not_run",
+            "host_loading": "not_verified"
+          }
+        },
+        "remotion": {
+          "version": "4.0.549",
+          "sha256": "8a262c94659568e88cc9116fe2daa8fb842cd728b7cc67486769504959f7c24c",
+          "official_skill_commit": "95b307d6c8b2de01548b5c8f8a1e396c18c83bbd",
+          "verification": {
+            "adapter": "product-docs-runtime-v1",
+            "method": "installed-package-probe",
+            "result": "passed",
+            "runtimes": {
+              "remotion": "4.0.549",
+              "react": "19.0.0",
+              "node": "24.19.0"
+            },
+            "rendering": "not_run",
+            "host_loading": "not_verified"
+          }
+        }
+      },
+      "initial_candidate_sha256": "e94a45dd2895fb3c997b8454281360af335f8bfebf8736378e21b1be5da311b2",
+      "final_video_candidate_sha256": "b86d6c2902bc823c9fb8715183d7cfceb3ea4f2d2826be132189f0f589617875"
+    }
+  ],
+  "ego": {
+    "skill_status": "installed",
+    "skill_version": "2.2.1",
+    "skill_sha256": "45784c308641ee6eedd1f853baf8041259f2474481d2ee18c5f8d649fcd7f7d4",
+    "guide_version": "2.2.1",
+    "application_operation": "passed",
+    "ownership": "external",
+    "real_roles": [
+      "employee",
+      "manager"
+    ],
+    "source": "https://github.com/citrolabs/ego-lite"
+  },
+  "batch_explicit": {
+    "schema_version": "1.0",
+    "status": "passed",
+    "batch": {
+      "batch_id": "batch_bef042e2-9e6e-4545-ab1f-de6181f94347",
+      "total": 2,
+      "completed": 1,
+      "blocked": 1,
+      "budget_refused": true,
+      "resume_kept_completed": true,
+      "merged": [
+        "feature_00000000-0000-4000-8000-000000000001",
+        "journey_00000000-0000-4000-8000-000000000001"
+      ]
+    },
+    "explicit_events": {
+      "stop": "completed",
+      "second_stop": "deduplicated",
+      "restart_without_session_end_found_pending": true,
+      "reminders_once_per_session": true,
+      "native_hook_triggered": false
+    },
+    "package_valid": true
+  },
+  "known_limits": [
+    "原生 Hook 信任审核与自动触发收据仍延期；INT-03 及依赖任务保持开放",
+    "Codex workspace-write 环境的 Remotion 首帧 FFmpeg 退出3221225477，根因未知；默认WebM实际通过，不扩大权限",
+    "两宿主的审计故意保留主管说明缺口，不把1/3写成全覆盖",
+    "PPTX可编辑通过文件级实际改写和重读核对，未用Office GUI逐页打开",
+    "原始宿主日志及本机安装路径留在忽略目录，公开记录只保留必要摘要和哈希"
+  ],
+  "ci": {
+    "commit": "e867c708ce243980ee43fe2df0f886820b61ff24",
+    "url": "https://github.com/phoben/product-docs/actions/runs/48805463262",
+    "status": "completed",
+    "conclusion": "success",
+    "platforms": [
+      "windows-latest",
+      "ubuntu-latest"
+    ],
+    "scope": "补齐Claude Hook配置事务之前的双平台候选门禁"
+  },
+  "hook_configuration": {
+    "code_commit": "180ff747e07b71844bc751e38407609a8638faa7",
+    "fixture_tests_passed": 6,
+    "packaged_configuration_lifecycle": "passed",
+    "archive_sha256": "d4386af69ae4fca284a6f0e027524395c3f0203572c94f0406f73f0776ffa105",
+    "hosts": [
+      "codex",
+      "claude"
+    ],
+    "native_host_started": false,
+    "trust_records_changed": false,
+    "native_verification": "not_verified",
+    "reference": "https://code.claude.com/docs/en/hooks#command-hook-fields",
+    "uninstall_guard": true,
+    "shared_project_mutex": true,
+    "incomplete_hook_journal_preserved": true
+  }
+}

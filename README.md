@@ -34,6 +34,8 @@ node dist/index.js doctor <目标项目> --json
 
 资料位置通过配置的 `docs_dir` 调整。正文、证据和生成基线跟随资料包保存。临时任务和独立工具环境放在 `.product-docs/`。实际运行版本不明或与目标不一致时，核验保留为受阻。
 
+建站或视频环境准备成功后，`product-docs.lock.json` 保存可移交的固定版本、完整性和包探测记录，可提交给团队共用；实际安装位置、归属和 Remotion 使用声明保存在本机。普通准备与修复遵循共享锁，升级才切到本工具当前锁定的组合，回退会同步选中的历史组合。卸载保留共享锁及产品资料。共享事务中断时执行 `deps recover site` 或 `deps recover video`，发现人工改动后停止覆盖。
+
 ## 维护和培训输出
 
 - `run create`、`run submit` 管理固定输入和宿主提交结果。
@@ -47,6 +49,14 @@ node dist/index.js doctor <目标项目> --json
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
 构建命令需指定 `--package examples/generated-web`，或在目标项目中使用配置好的资料包。完整命令见 `node dist/index.js --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
+
+## 候选包检查
+
+运行 `npm run candidate:check`，会在 `build/product-docs/candidate/` 生成携带传递依赖锁的本地 npm 包，并从中文、空格目录干净安装，检查两种宿主入口、共享锁保留及网页、PDF、PPTX、字幕视频生成。它不发布到 npm，也不代替宿主实际调用及成品播放、编辑检查。跨平台记录和已知限制见[候选发行与兼容矩阵](docs/候选发行与兼容矩阵.md)。
+
+自动 Hook 为显式选项：`hooks install|remove|recover --host codex|claude --root <目录>`。初始化不自动注册，也不修改原生信任记录；配置写入后的加载与执行按各宿主规则处理。本项目当前仍按约定保留显式检查，原生触发未签收。
+
+若曾注册本工具的 Hook，卸载项目入口前先执行对应宿主的 `hooks remove`，再执行 `uninstall`。存在受管回调或未恢复事务时，工具保留项目配置并说明下一步，不留下指向已卸载项目的回调。
 
 ## 项目资料
 
