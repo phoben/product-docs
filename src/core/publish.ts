@@ -5,7 +5,7 @@ import { documentationDirectory } from './config.ts';
 import { hashRunCandidate, readRun } from './runs.ts';
 import { validatePackage } from '../schema/index.ts';
 import { recordGeneratedBaselines } from './update.ts';
-import { sameSources } from './state.ts';
+import { createMaintenance, sameSources } from './state.ts';
 
 interface PublishJournal { schema_version: '1.0'; run_id: string; status: 'prepared' | 'committed' | 'rolled_back'; target: string; stage: string; backup: string; before_hash: string; after_hash: string }
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -119,6 +119,11 @@ export async function publishRun(project: string, id: string) {
     await mkdir(paths.transaction, { recursive: true });
     const before_hash = (await fingerprint(paths.target))!;
     await cp(candidate, paths.stage, { recursive: true });
+    // 最小合法候选可以没有维护记录；只建立接续范围，不从结构通过推断分析、正文或实测进度。
+    if (!await exists(join(paths.stage, 'maintenance.json'))) {
+      const scopes = [...checked.entities.values()].filter(entity => entity.kind === 'feature' || entity.kind === 'journey').map(entity => entity.id);
+      await writeFile(join(paths.stage, 'maintenance.json'), JSON.stringify(createMaintenance(scopes), null, 2) + '\n', { flag: 'wx' });
+    }
     // 保留全部已有维护历史，候选档案不携带来源外的原始数据。
     if (await exists(join(paths.target, 'provenance'))) await cp(join(paths.target, 'provenance'), join(paths.stage, 'provenance'), { recursive: true });
     const markdown: Array<{ path: string; text: string }> = [];

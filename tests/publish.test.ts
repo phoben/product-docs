@@ -8,8 +8,9 @@ import { publishRun, recoverPublish } from '../src/core/publish.ts';
 import { createImpact } from '../src/core/impact.ts';
 import { readGenerationBaseline } from '../src/core/update.ts';
 import { validatePackage } from '../src/schema/index.ts';
+import { readMaintenance } from '../src/core/state.ts';
 
-async function prepared(docsDirectory = 'docs/product') {
+async function prepared(docsDirectory = 'docs/product', omitMaintenance = false) {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-publish-'));
   if (docsDirectory !== 'docs/product') await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: docsDirectory }));
   await mkdir(join(root, 'source'));
@@ -25,6 +26,7 @@ async function prepared(docsDirectory = 'docs/product') {
     }
   }
   await fix(run.task.allowed_output);
+  if (omitMaintenance) await rm(join(run.task.allowed_output, 'maintenance.json'));
   await writeFile(join(run.task.allowed_output, '.env'), '不应归档的凭据');
   await writeFile(join(run.task.allowed_output, 'provenance/chat.txt'), '不应归档的聊天');
   await writeFile(join(run.task.allowed_output, 'supplement.md'), '# 未引用的人工补充说明');
@@ -42,6 +44,7 @@ test('首次发布保留历史、正文基线及持久来源，不复制候选�
     assert.equal((await validatePackage(result.output)).valid, true);
     const text = await readFile(join(result.output, 'README.md'), 'utf8');
     assert.equal(await readGenerationBaseline(result.output, 'README.md'), text);
+    assert.equal(await readFile(join(result.output, 'maintenance.json'), 'utf8'), await readFile(join(run.durable_result!, 'maintenance.json'), 'utf8'));
     assert.equal(await readFile(join(result.output, 'provenance/prior.json'), 'utf8'), '{"旧待办":"保留"}');
     await assert.rejects(readFile(join(run.durable_result!, '.env')));
     await assert.rejects(readFile(join(result.output, '.env')));
@@ -49,6 +52,23 @@ test('首次发布保留历史、正文基线及持久来源，不复制候选�
     assert.equal(await readFile(join(result.output, 'supplement.md'), 'utf8'), '# 未引用的人工补充说明');
     assert.equal((await recoverPublish(root, run.run_id)).status, 'committed');
     await assert.rejects(publishRun(root, run.run_id), /已有现行资料/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('最小候选缺少维护记录时首次发布建立可接续范围，不推断业务核验进度', async () => {
+  const { root, run } = await prepared('docs/product', true);
+  try {
+    const result = await publishRun(root, run.run_id);
+    const state = await readMaintenance(join(result.output, 'maintenance.json'));
+    const checked = await validatePackage(result.output);
+    assert.equal(checked.valid, true);
+    assert.deepEqual(state.scopes.map(scope => scope.scope_id).sort(), [...checked.entities.values()]
+      .filter(entity => entity.kind === 'feature' || entity.kind === 'journey').map(entity => entity.id).sort());
+    assert.ok(state.scopes.length > 0);
+    assert.ok(state.scopes.every(scope => scope.analyzed_through === null && scope.documented_through === null
+      && scope.verified_through === null && scope.pending_changes.length === 0));
+    await assert.rejects(readFile(join(run.durable_result!, 'maintenance.json')));
+    assert.equal((await recoverPublish(root, run.run_id)).status, 'committed');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

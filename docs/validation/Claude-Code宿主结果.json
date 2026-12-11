@@ -1,0 +1,356 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-11",
+  "source_base_commit": "0f2ff362f2a80b2c91de39198668f64672be24cc",
+  "scope": "INT-02 宿主适配与最小首次发布修复",
+  "native": {
+    "generation": {
+      "host_version": "2.1.340",
+      "available_skills": [
+        "manual-audit",
+        "manual-generate",
+        "manual-pdf",
+        "manual-site",
+        "manual-slides",
+        "manual-update",
+        "manual-video"
+      ],
+      "agent_tool_available": true,
+      "role_available": true,
+      "skill_calls": [
+        {
+          "tool_use_id": "call_00_swQnX9RpOOQrAR4pSaFG5133",
+          "skill": "manual-generate"
+        }
+      ],
+      "role_calls": [
+        {
+          "tool_use_id": "call_00_3im5uEB4M3PsavHcMQx75526",
+          "role": "feature-discovery"
+        }
+      ],
+      "result": {
+        "subtype": "success",
+        "is_error": false,
+        "num_turns": 45,
+        "permission_denials": [
+          {
+            "tool_name": "PowerShell",
+            "tool_use_id": "call_01_PKniZxdz9Oxk42e9hWHl0603"
+          }
+        ]
+      },
+      "raw_sha256": "2c70286feac2a65614e8c62c897e25366604f2624fcf2522db9d0c9880aed662"
+    },
+    "serial": {
+      "host_version": "2.1.340",
+      "available_skills": [
+        "manual-audit",
+        "manual-generate",
+        "manual-pdf",
+        "manual-site",
+        "manual-slides",
+        "manual-update",
+        "manual-video"
+      ],
+      "agent_tool_available": false,
+      "role_available": true,
+      "skill_calls": [
+        {
+          "tool_use_id": "call_00_EBvN9tZ1IsUsbcuohF6g3607",
+          "skill": "manual-generate"
+        }
+      ],
+      "role_calls": [],
+      "result": {
+        "subtype": "success",
+        "is_error": false,
+        "num_turns": 25,
+        "permission_denials": []
+      },
+      "raw_sha256": "46453ae6c9a4b35bd1c480d475a6453635c21735884d0df2c1a3a2b4b643fb74"
+    },
+    "resume": {
+      "host_version": "2.1.340",
+      "available_skills": [
+        "manual-audit",
+        "manual-generate",
+        "manual-pdf",
+        "manual-site",
+        "manual-slides",
+        "manual-update",
+        "manual-video"
+      ],
+      "agent_tool_available": false,
+      "role_available": true,
+      "skill_calls": [
+        {
+          "tool_use_id": "call_00_Ov6bllteRD6OPafJX6QA0088",
+          "skill": "manual-generate"
+        }
+      ],
+      "role_calls": [],
+      "result": {
+        "subtype": "success",
+        "is_error": false,
+        "num_turns": 11,
+        "permission_denials": []
+      },
+      "raw_sha256": "f067ebb2e890786010d2f73be58410ddb8810ec4ed80cb65852392c848d1ce72"
+    }
+  },
+  "packages": [
+    {
+      "project": "project",
+      "run_id": "run_789bf930-71fe-42bd-976c-f605fe761b90",
+      "sources": {
+        "source_7f82854f-0554-4db5-9b72-f7ab07f0b3dd": "snapshot_1349b2be284e385c4277ce6dcb71c7000c6595cdea6928a91a27566c50c008e0"
+      },
+      "validation": {
+        "valid": true,
+        "entities": 8,
+        "blocks": 15
+      },
+      "feature_ids": [
+        "feature_ceaf9501-521f-4ecf-9af8-bca2d90e8e36"
+      ],
+      "journey_ids": [
+        "journey_ea86795d-f31b-4d22-bbe9-8c8a33db72ae",
+        "journey_6505e324-52c0-48fa-97f8-494dde265e81"
+      ],
+      "business_verification": "not_run",
+      "files": [
+        {
+          "file": "catalog.json",
+          "sha256": "725b33f88f2b236c1f88b3abfe0ecf3e026c59e03234b6b8dc34c7964df3b517"
+        },
+        {
+          "file": "features/requests/evidence.json",
+          "sha256": "5eabdb936fc50e12884532f63eceea6cfdb4af397c7934518d93e48ec7f0a029"
+        },
+        {
+          "file": "features/requests/feature.json",
+          "sha256": "1973950a71632d469992109ff626f53d635a55af0a2090e727be738e245d8fcc"
+        },
+        {
+          "file": "features/requests/journeys/approve.json",
+          "sha256": "7ad3be71a51a04842f1554794346c0f6cae7f61865bbc64543ecdd38a84510d2"
+        },
+        {
+          "file": "features/requests/journeys/submit.json",
+          "sha256": "7373edff5e3cbb1f5085fb46d31a685e7ceb73ed54d102c5ce80882acc8f59a3"
+        },
+        {
+          "file": "features/requests/runbooks/requests.json",
+          "sha256": "dd09c8d772aa37a8896d8f07128ab2f75b8ca5c5868b7d034b1ec82a4f36bd93"
+        },
+        {
+          "file": "manifest.json",
+          "sha256": "af6f283d2a09eac6b300088086bcc7223328d84ec8d39ee90c7e427c95ba84a2"
+        },
+        {
+          "file": "provenance/baselines/524541444d452e6d64.baseline",
+          "sha256": "9d5f19315913da717b8786a4fe583ec3a3a095ceb563d18432095f7509a83452"
+        },
+        {
+          "file": "provenance/publish/run_789bf930-71fe-42bd-976c-f605fe761b90.json",
+          "sha256": "cf49f31ae65ca2374e16e80b82f86c9667c36d5518c755deba59f8b6c5c38536"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/catalog.json",
+          "sha256": "725b33f88f2b236c1f88b3abfe0ecf3e026c59e03234b6b8dc34c7964df3b517"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/features/requests/evidence.json",
+          "sha256": "5eabdb936fc50e12884532f63eceea6cfdb4af397c7934518d93e48ec7f0a029"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/features/requests/feature.json",
+          "sha256": "1973950a71632d469992109ff626f53d635a55af0a2090e727be738e245d8fcc"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/features/requests/journeys/approve.json",
+          "sha256": "7ad3be71a51a04842f1554794346c0f6cae7f61865bbc64543ecdd38a84510d2"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/features/requests/journeys/submit.json",
+          "sha256": "7373edff5e3cbb1f5085fb46d31a685e7ceb73ed54d102c5ce80882acc8f59a3"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/features/requests/runbooks/requests.json",
+          "sha256": "dd09c8d772aa37a8896d8f07128ab2f75b8ca5c5868b7d034b1ec82a4f36bd93"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/manifest.json",
+          "sha256": "af6f283d2a09eac6b300088086bcc7223328d84ec8d39ee90c7e427c95ba84a2"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90/candidate/README.md",
+          "sha256": "9d5f19315913da717b8786a4fe583ec3a3a095ceb563d18432095f7509a83452"
+        },
+        {
+          "file": "provenance/runs/run_789bf930-71fe-42bd-976c-f605fe761b90.json",
+          "sha256": "cc296e6af8092bccf80b0b5a2a90bfa6855fcaa85967d31bdc80dbde79fe0074"
+        },
+        {
+          "file": "provenance/source-identities.json",
+          "sha256": "5c865c9c2a21183a0e78b2ff1ead18a43b3e52fdcfe0da88b27d3e8a25bc5f54"
+        },
+        {
+          "file": "README.md",
+          "sha256": "9d5f19315913da717b8786a4fe583ec3a3a095ceb563d18432095f7509a83452"
+        }
+      ]
+    },
+    {
+      "project": "serial",
+      "run_id": "run_f5bf0119-bc93-41b4-955e-37163cb2538e",
+      "sources": {
+        "source_ce36477e-8a07-49ad-922b-9120143ff9b6": "snapshot_1349b2be284e385c4277ce6dcb71c7000c6595cdea6928a91a27566c50c008e0"
+      },
+      "validation": {
+        "valid": true,
+        "entities": 8,
+        "blocks": 15
+      },
+      "feature_ids": [
+        "feature_ceaf9501-521f-4ecf-9af8-bca2d90e8e36"
+      ],
+      "journey_ids": [
+        "journey_ea86795d-f31b-4d22-bbe9-8c8a33db72ae",
+        "journey_6505e324-52c0-48fa-97f8-494dde265e81"
+      ],
+      "business_verification": "not_run",
+      "files": [
+        {
+          "file": "catalog.json",
+          "sha256": "725b33f88f2b236c1f88b3abfe0ecf3e026c59e03234b6b8dc34c7964df3b517"
+        },
+        {
+          "file": "features/requests/evidence.json",
+          "sha256": "8ccb95cac8e1bfd8088bedba68626f2e0d8509c1401d0ac6d0afaec0dd99c311"
+        },
+        {
+          "file": "features/requests/feature.json",
+          "sha256": "1973950a71632d469992109ff626f53d635a55af0a2090e727be738e245d8fcc"
+        },
+        {
+          "file": "features/requests/journeys/approve.json",
+          "sha256": "7ad3be71a51a04842f1554794346c0f6cae7f61865bbc64543ecdd38a84510d2"
+        },
+        {
+          "file": "features/requests/journeys/submit.json",
+          "sha256": "7373edff5e3cbb1f5085fb46d31a685e7ceb73ed54d102c5ce80882acc8f59a3"
+        },
+        {
+          "file": "features/requests/runbooks/requests.json",
+          "sha256": "dd09c8d772aa37a8896d8f07128ab2f75b8ca5c5868b7d034b1ec82a4f36bd93"
+        },
+        {
+          "file": "maintenance.json",
+          "sha256": "ec0f0b2034ab0e0a030821d9364857f7e37de0b8db34de8f7fea72dca5579fbe"
+        },
+        {
+          "file": "manifest.json",
+          "sha256": "111890fa6b894f1604b41e6c4312145cae4ea9249e7aaa54a4cdf5ef675d844b"
+        },
+        {
+          "file": "provenance/baselines/524541444d452e6d64.baseline",
+          "sha256": "9d5f19315913da717b8786a4fe583ec3a3a095ceb563d18432095f7509a83452"
+        },
+        {
+          "file": "provenance/publish/run_f5bf0119-bc93-41b4-955e-37163cb2538e.json",
+          "sha256": "e78d9f088b92ea3811236a5d4a655b8af0dfca290bbb23d8137d72a3b3494156"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/catalog.json",
+          "sha256": "725b33f88f2b236c1f88b3abfe0ecf3e026c59e03234b6b8dc34c7964df3b517"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/features/requests/evidence.json",
+          "sha256": "8ccb95cac8e1bfd8088bedba68626f2e0d8509c1401d0ac6d0afaec0dd99c311"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/features/requests/feature.json",
+          "sha256": "1973950a71632d469992109ff626f53d635a55af0a2090e727be738e245d8fcc"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/features/requests/journeys/approve.json",
+          "sha256": "7ad3be71a51a04842f1554794346c0f6cae7f61865bbc64543ecdd38a84510d2"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/features/requests/journeys/submit.json",
+          "sha256": "7373edff5e3cbb1f5085fb46d31a685e7ceb73ed54d102c5ce80882acc8f59a3"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/features/requests/runbooks/requests.json",
+          "sha256": "dd09c8d772aa37a8896d8f07128ab2f75b8ca5c5868b7d034b1ec82a4f36bd93"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/manifest.json",
+          "sha256": "111890fa6b894f1604b41e6c4312145cae4ea9249e7aaa54a4cdf5ef675d844b"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e/candidate/README.md",
+          "sha256": "9d5f19315913da717b8786a4fe583ec3a3a095ceb563d18432095f7509a83452"
+        },
+        {
+          "file": "provenance/runs/run_f5bf0119-bc93-41b4-955e-37163cb2538e.json",
+          "sha256": "6ddbffeed2e1ec4ed78d90afcfd05eb706a47b5ba2f4c252e65b531b588355f4"
+        },
+        {
+          "file": "provenance/source-identities.json",
+          "sha256": "329335065a73ed0523410aaf3cfcde6d7e2e27abc1d3f8af9fe3a8aad6bc665f"
+        },
+        {
+          "file": "README.md",
+          "sha256": "52b3014e32cf9fb0914e4eef22169b67e21a809f58e677ca0410e8ea2104dddf"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "status": "passed",
+    "dual_host_coexistence": true,
+    "repeated_install_identical": true,
+    "upgrade_identical": true,
+    "doctor_status": "completed",
+    "user_takeover_blocks_overwrite": true,
+    "original_rules_preserved": true,
+    "user_skill_preserved": true,
+    "settings_hooks_preserved": true,
+    "product_notes_preserved": true,
+    "unmodified_managed_skill_removed": true,
+    "uninstall": {
+      "status": "completed",
+      "retained": [
+        ".claude/skills/manual-site/SKILL.md"
+      ],
+      "retained_external": [
+        "本机 Node.js 和 Python 环境",
+        "共享浏览器、官方技能及其他外部依赖",
+        ".product-docs 中的工具缓存、锁定依赖和历史备份"
+      ],
+      "message": "已移除未被接管的受管入口，保留产品资料、成品和外部依赖。"
+    }
+  },
+  "checks": {
+    "human_note_byte_identical_after_resume": true,
+    "feature_ids_preserved": true,
+    "minimal_publication_creates_three_unverified_scopes": true
+  },
+  "tests": {
+    "total": 194,
+    "passed": 190,
+    "failed": 0,
+    "skipped": 4,
+    "reason": "本轮未开启 Remotion、真实运行环境生命周期及历史版本的选择性测试"
+  },
+  "limitations": [
+    "七入口均已发现，本轮仅 manual-generate 完成真实宿主任务",
+    "业务流程未运行，证据全部为 not_run",
+    "原生 Hook 触发与信任审核仍延期",
+    "共享依赖锁联动与双宿主依赖集成留在 DEP-01",
+    "原始宿主日志留在忽略目录，公开摘要不包含账户、全局配置或完整会话"
+  ]
+}
