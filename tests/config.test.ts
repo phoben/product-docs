@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRun, resumeRun } from '../src/core/runs.ts';
@@ -8,6 +8,8 @@ import { createImpact } from '../src/core/impact.ts';
 import { createBatch } from '../src/core/batches.ts';
 import { handleLifecycleEvent } from '../src/core/events.ts';
 import { captureLocalSource } from '../src/adapters/sources/local.ts';
+import { documentationDirectory, configuredSources } from '../src/core/config.ts';
+import { windowsShortPath } from './helpers/short-path.ts';
 
 test('自定义资料目录贯穿任务、持久影响报告、事件和批次', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-config-'));
@@ -16,10 +18,10 @@ test('自定义资料目录贯穿任务、持久影响报告、事件和批次',
     await writeFile(join(root, 'source/app.txt'), '旧版本');
     await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: 'manual/custom' }));
     const run = await createRun(root, join(root, 'source'));
-    assert.equal(run.task.known_package, join(root, 'manual/custom'));
+    assert.equal(run.task.known_package, join(await realpath(root), 'manual/custom'));
     await writeFile(join(root, 'source/app.txt'), '新版本');
     const impact = await createImpact(root, { fromRun: run.run_id });
-    assert.ok(impact.output.startsWith(join(root, 'manual/custom/provenance/impacts')));
+    assert.ok(impact.output.startsWith(join(await realpath(root), 'manual/custom/provenance/impacts')));
     await handleLifecycleEvent(root, { kind: 'SessionEnd', project_id: 'project', worktree_id: 'worktree', session_id: 'session', pending_runs: [run.run_id] });
     await access(join(root, 'manual/custom/provenance/events/state.json'));
     const batch = await createBatch(root, { items: [{ scope_id: 'scope', title: '一项用户任务' }], target: { [run.source.source_id]: run.source.snapshot_id }, environment_id: 'env', budget: { max_items: 1, max_attempts: 1 } });
@@ -78,4 +80,33 @@ test('外部普通来源中的同名业务目录不会被项目排除规则误�
     assert.deepEqual(run.source.scan_rules?.excluded_directories, []);
     assert.deepEqual(run.source.files.map(file => file.path).sort(), ['docs/product/business.txt', 'manual/custom/business.txt']);
   } finally { await rm(project, { recursive: true, force: true }); await rm(external, { recursive: true, force: true }); }
+});
+
+test('配置的短路径项目与绝对资料目录别名规范化，尚不存在的来源也返回物理路径', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs Config Long Alias '));
+  try {
+    const short = await windowsShortPath(root);
+    if (!short) { t.skip('当前系统未提供实际 8.3 别名'); return; }
+    const canonical = await realpath(root);
+    await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: join(short, 'manual/custom'), sources: [{ path: 'source/not-created' }] }));
+    assert.equal(await documentationDirectory(short), join(canonical, 'manual/custom'));
+    assert.equal(await documentationDirectory(canonical), join(canonical, 'manual/custom'));
+    assert.deepEqual(await configuredSources(short), [join(canonical, 'source/not-created')]);
+    await mkdir(join(root, 'source'));
+    await writeFile(join(root, 'source/app.txt'), '普通目录业务');
+    const run = await createRun(short, join(short, 'source'));
+    assert.equal(run.task.known_package, join(canonical, 'manual/custom'));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('配置资料目录不能越界，内部符号链接也不能隐藏', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-config-bounds-'));
+  try {
+    await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: '../outside' }));
+    await assert.rejects(documentationDirectory(root), /项目内/);
+    await mkdir(join(root, 'actual'));
+    await symlink(join(root, 'actual'), join(root, 'manual'), process.platform === 'win32' ? 'junction' : 'dir');
+    await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: 'manual/product' }));
+    await assert.rejects(documentationDirectory(root), /符号链接/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

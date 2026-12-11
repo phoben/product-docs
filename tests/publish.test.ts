@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRun, readRun, sourceIdentity, submitRun, persistentSourceIdentity } from '../src/core/runs.ts';
@@ -93,7 +93,7 @@ test('自定义资料位置可以在清理临时任务后首次发布', async ()
   try {
     await rm(join(root, '.product-docs/runs'), { recursive: true });
     const result = await publishRun(root, run.run_id);
-    assert.equal(result.output, join(root, 'manual/custom'));
+    assert.equal(result.output, await realpath(join(root, 'manual/custom')));
     assert.equal((await validatePackage(result.output)).valid, true);
     assert.equal((await readRun(root, run.run_id)).source.source_id, run.source.source_id);
     await assert.rejects(readFile(join(root, 'docs/product/manifest.json')));

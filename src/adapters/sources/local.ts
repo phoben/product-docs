@@ -11,6 +11,7 @@ export interface SnapshotScanRules { version: '2'; excluded_directories: string[
 export interface LocalSnapshot {
   capture_mode?: 'worktree' | 'git_object';
   origin_uri?: string;
+  logical_source_key?: string;
   source_id: string;
   root: string;
   kind: 'git' | 'directory';

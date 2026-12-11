@@ -30,6 +30,7 @@ test('站点构建仅导出正文和被引用素材，并可通过本地预览�
         else await route.continue();
       });
       await page.goto(preview.url, {waitUntil:'networkidle'});
+      assert.equal(await page.getByRole('link', {name:'README.md', exact:true}).count(), 0);
       assert.equal(await page.evaluate(async () => { const image = new Image(); image.src = '/media/illustration.svg'; await image.decode(); return image.naturalWidth > 0; }), true);
       assert.deepEqual(external, []);
     } finally { await browser.close(); }

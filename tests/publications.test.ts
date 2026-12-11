@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -9,6 +9,7 @@ import { validatePackage } from '../src/schema/index.ts';
 import { planImpact } from '../src/core/impact.ts';
 import { applyUpdate, recordGeneratedBaselines } from '../src/core/update.ts';
 import { watch, readFileSync, writeFileSync } from 'node:fs';
+import { windowsShortPath } from './helpers/short-path.ts';
 
 async function fixture(t: any) {
   const project = await mkdtemp(join(tmpdir(), 'pdocs publications '));
@@ -52,6 +53,25 @@ test('登记后影响分析只关联实际使用变化正文的成品', async t 
     changes: [{ kind: 'modified', path: 'README.md', precision: 'file' }], diagnostics: [] }, checked.entities);
   assert.ok(impact.candidates.some(item => item.id === affected.id));
   assert.equal(impact.candidates.some(item => item.id === unrelated.id), false);
+});
+
+test('实际短路径成品可登记到长路径项目，离线新目录和记录均使用物理路径', { skip: process.platform !== 'win32' }, async t => {
+  const { project, audience, make } = await fixture(t);
+  const short = await windowsShortPath(project);
+  if (!short) { t.skip('当前卷或系统没有可用 FSO.ShortPath 8.3 别名'); return; }
+  const raw = await make('alias');
+  const canonicalProject = await realpath(project);
+  const shortArtifact = await windowsShortPath(raw.output);
+  if (!shortArtifact) { t.skip('当前成品目录没有实际短路径'); return; }
+  raw.output = shortArtifact;
+  const registered = await recordPublication(join(short, 'package'), canonicalProject, raw, audience);
+  assert.equal(registered.output, join(canonicalProject, 'build/product-docs/pdf/alias'));
+  assert.deepEqual(registered.publication.outputs, ['build/product-docs/pdf/alias/manual.pdf']);
+  const history = JSON.parse(await readFile(join(short, 'package/provenance/publications', registered.id + '.json'), 'utf8'));
+  assert.equal(history.output_root, 'build/product-docs/pdf/alias');
+  const packed = await packOffline([raw], join(short, 'build/product-docs/offline/new-delivery'));
+  assert.equal(packed.output, join(canonicalProject, 'build/product-docs/offline/new-delivery'));
+  assert.equal(await readFile(join(packed.output, '1-pdf/manual.pdf'), 'utf8'), 'fixture artifact');
 });
 
 test('资料已变、未知受众与登记后格式失败都不会留下坏记录', async t => {

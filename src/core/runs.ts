@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, lstat, mkdir, open, readFile, realpath, readdir, writeFile, rename, rm } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, realpath, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { captureLocalSource, exclusionReason, type LocalSnapshot } from '../adapters/sources/local.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
 import { documentationDirectory } from './config.ts';
 import { sameSources } from './state.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
+import { assertNoSymbolicPath, identityWriteLock, sharedGitSourceIdentity, sourceIdentityContext } from './source-identity.ts';
 
 export interface RunRecord {
   schema_version: '1.0';
@@ -98,7 +99,7 @@ export async function persistentSourceIdentity(root: string, key: string, propos
   const path = await durablePath(root, 'provenance/source-identities.json');
   await mkdir(resolve(path, '..'), { recursive: true });
   const lockPath = await durablePath(root, 'provenance/source-identities.lock');
-  const lock = await open(lockPath, 'wx');
+  const lock = await identityWriteLock(lockPath);
   const temporary = path + '.' + randomUUID() + '.tmp';
   try {
     await lock.writeFile(JSON.stringify({ pid: process.pid }));
@@ -120,32 +121,58 @@ export async function persistentSourceIdentity(root: string, key: string, propos
     return id;
   } finally { await rm(temporary, { force: true }); await lock.close(); await rm(lockPath); }
 }
+async function knownPersistentIdentity(root: string, keys: string[]) {
+  let record: { schema_version: string; identities: Record<string, string> };
+  try { record = JSON.parse(await readFile(await durablePath(root, 'provenance/source-identities.json'), 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  if (record.schema_version !== '1.0' || !record.identities || Array.isArray(record.identities) || typeof record.identities !== 'object'
+    || Object.values(record.identities).some(id => !/^source_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))) throw new Error('持久来源身份清单无效');
+  return keys.filter(key => Object.hasOwn(record.identities, key)).map(key => record.identities[key]);
+}
+
 export async function sourceIdentity(root: string, source: string): Promise<string> {
-  const sourceRoot = await realpath(source);
-  const directory = await runDirectory(root, `run_${randomUUID()}`);
-  let sourceId = `source_${randomUUID()}`;
+  await assertNoSymbolicPath(root);
+  const projectRoot = await realpath(root);
+  const context = await sourceIdentityContext(source);
+  const sourceRoot = context.sourceRoot;
+  const directory = await runDirectory(projectRoot, `run_${randomUUID()}`);
   const registry = join(directory, '..', '..', 'sources');
-  try { if ((await lstat(registry)).isSymbolicLink()) throw new Error('来源登记目录不能是符号链接'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  await assertNoSymbolicPath(registry, true);
   await mkdir(registry, { recursive: true });
   const identityFile = join(registry, createHash('sha256').update(sourceRoot).digest('hex') + '.json');
-  try { if ((await lstat(identityFile)).isSymbolicLink()) throw new Error('来源身份文件不能是符号链接'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  try { await writeFile(identityFile, JSON.stringify({ source_id: sourceId, root: sourceRoot }), { flag: 'wx' }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  const originalIdentity = await readFile(identityFile, 'utf8');
-  sourceId = JSON.parse(originalIdentity).source_id;
-  if (!/^source_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sourceId)) throw new Error('保存的来源身份无效');
-  const durableId = await persistentSourceIdentity(root, `local:${sourceRoot}`, sourceId);
-  if (sourceId !== durableId) {
+  await assertNoSymbolicPath(identityFile, true);
+  let original: string | null = null, cachedId: string | undefined;
+  try {
+    original = await readFile(identityFile, 'utf8');
+    const cached = JSON.parse(original);
+    if (cached.root !== sourceRoot || !/^source_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(cached.source_id)) throw new Error('保存的本机来源身份无效');
+    cachedId = cached.source_id;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  // 项目相对键随资料移交，旧绝对键仍用于识别既有资料，不能静默重新编号。
+  const portableKey = `project-source:${relative(projectRoot, sourceRoot).split(sep).join('/') || '.'}`;
+  const legacyKey = `local:${sourceRoot}`;
+  const known = [...new Set([...(cachedId ? [cachedId] : []), ...await knownPersistentIdentity(projectRoot, [portableKey, legacyKey])])];
+  if (known.length > 1) throw new Error('既有本机与持久来源编号冲突，保留现场并先处理迁移');
+  const id = context.kind === 'git' ? await sharedGitSourceIdentity(context, known[0]) : known[0] ?? `source_${randomUUID()}`;
+  const portableId = await persistentSourceIdentity(projectRoot, portableKey, id);
+  const legacyId = await persistentSourceIdentity(projectRoot, legacyKey, id);
+  if (portableId !== id || legacyId !== id) throw new Error('来源身份在登记期间发生冲突，停止重新编号');
+  if (cachedId && cachedId !== id) throw new Error('既有来源缓存与共同工作树编号冲突');
+  if (!cachedId) {
     const temporary = identityFile + '.' + randomUUID() + '.tmp';
-    await writeFile(temporary, JSON.stringify({ source_id: durableId, root: sourceRoot }), { flag: 'wx' });
+    await writeFile(temporary, JSON.stringify({ source_id: id, root: sourceRoot }), { flag: 'wx' });
     try {
-      if (await readFile(identityFile, 'utf8') !== originalIdentity) throw new Error('本机来源身份已发生变化');
+      let current: string | null = null;
+      try { current = await readFile(identityFile, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (current !== original) {
+        const concurrent = current ? JSON.parse(current) : undefined;
+        if (concurrent?.source_id === id && concurrent.root === sourceRoot) return id;
+        throw new Error('本机来源身份在写入期间发生变化');
+      }
       await rename(temporary, identityFile);
     } finally { await rm(temporary, { force: true }); }
   }
-  return durableId;
+  return id;
 }
 
 export async function createRun(root: string, source: string | string[], options: { intent?: string; scope?: string[] } = {}): Promise<RunRecord> {
@@ -155,6 +182,7 @@ export async function createRun(root: string, source: string | string[], options
   const snapshots: LocalSnapshot[] = [];
   const seen = new Set<string>();
   for (const input of inputs) {
+    await assertNoSymbolicPath(resolve(root, input));
     const snapshot = await captureLocalSource(resolve(root, input), undefined, { excludeDirectories: [knownPackage] });
     if (seen.has(snapshot.root)) throw new Error('相同代码来源不能在任务中重复登记');
     seen.add(snapshot.root);
@@ -167,6 +195,11 @@ export async function createRun(root: string, source: string | string[], options
 export async function createSnapshotRun(root: string, snapshots: LocalSnapshot[], options: { intent?: string; scope?: string[] } = {}): Promise<RunRecord> {
   if (!snapshots.length || new Set(snapshots.map(source => source.source_id)).size !== snapshots.length) throw new Error('任务来源不能为空或重复');
   const knownPackage = await documentationDirectory(root);
+  for (const source of snapshots) {
+    if (source.origin_uri) continue;
+    const context = await sourceIdentityContext(source.root);
+    if (context.kind === 'git') source.logical_source_key = `git-source:${source.source_id}:${context.scope}`;
+  }
   const snapshot = snapshots[0];
   const run_id = `run_${randomUUID()}`;
   const directory = await runDirectory(root, run_id);

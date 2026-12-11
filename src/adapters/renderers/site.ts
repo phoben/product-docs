@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile, cp, readdir, realpath, lstat } from 'node:fs/promises';
-import { resolve, join, relative, isAbsolute, sep } from 'node:path';
+import { resolve, join, relative, isAbsolute, sep, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -119,7 +119,13 @@ export async function buildSite(project: string, packageDirectory: string, forma
     await writeFile(join(docs, 'README.md'), `# ${manifest.name}\n\n` + files.filter(file => file.endsWith('.md')).map(file => `- [操作指南](${file})`).join('\n') + '\n');
     files.unshift('README.md');
   }
-  const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: files.filter(path => path.endsWith('.md')).map(path => ({ [path]: path })) };
+  const navigation: Record<string, string>[] = [];
+  for (const path of files.filter(path => path.endsWith('.md'))) {
+    const body = await readFile(join(docs, path), 'utf8');
+    const title = body.match(/^#{1,6}\s+(.+)$/m)?.[1].trim() ?? basename(path, '.md');
+    navigation.push({ [title]: path });
+  }
+  const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
   const python = resolve(project, '.product-docs', 'tools', 'site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');

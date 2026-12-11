@@ -7,6 +7,7 @@ import { validatePackage, type EntityRecord } from '../schema/index.ts';
 import { documentationDirectory } from './config.ts';
 import { relative, sep, isAbsolute } from 'node:path';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
+import { canonicalProjectPath } from './paths.ts';
 
 export interface FileChange {
   kind: 'added' | 'modified' | 'deleted' | 'renamed';
@@ -51,7 +52,9 @@ function edit(before: string, after: string) {
 /** 内容可恢复时提供精确替换片段，缺少旧内容时明确降级为文件级比较。 */
 export function compareSnapshots(before: LocalSnapshot, after: LocalSnapshot): SnapshotDiff {
   const sameRemote = before.capture_mode === 'git_object' && after.capture_mode === 'git_object' && !!before.origin_uri && before.origin_uri === after.origin_uri;
-  if (before.source_id !== after.source_id || before.root !== after.root && !sameRemote) throw new Error('只能比较同一来源身份及根目录或已登记远程来源的快照');
+  const sameLogicalGitSource = !!before.logical_source_key && before.logical_source_key.startsWith(`git-source:${before.source_id}:`)
+    && before.logical_source_key === after.logical_source_key;
+  if (before.source_id !== after.source_id || before.root !== after.root && !sameRemote && !sameLogicalGitSource) throw new Error('只能比较同一来源身份及根目录、已登记Git逻辑范围或远程来源的快照');
   const old = new Map(before.files.map(file => [file.path, file]));
   const current = new Map(after.files.map(file => [file.path, file]));
   if (old.size !== before.files.length || current.size !== after.files.length) throw new Error('快照文件路径重复');
@@ -194,7 +197,8 @@ export async function createImpact(root: string, options: { fromRun: string; toR
 export async function createSnapshotImpact(root: string, before: LocalSnapshot, target: LocalSnapshot, selectedPackage?: string, comparison?: unknown) {
   const diff = compareSnapshots(before, target);
   let entities = new Map<string, EntityRecord>();
-  const packageDirectory = selectedPackage ?? await documentationDirectory(root);
+  const projectRoot = await realpath(root);
+  const packageDirectory = selectedPackage ? await canonicalProjectPath(projectRoot, selectedPackage) : await documentationDirectory(projectRoot);
   const packageDiagnostics: string[] = [];
   try {
     const checked = await validatePackage(packageDirectory);
@@ -208,7 +212,7 @@ export async function createSnapshotImpact(root: string, before: LocalSnapshot, 
   const impact_id = `impact_${randomUUID()}`;
   const record = { schema_version: '1.0', impact_id, ...plan, diff,
     diagnostics: [...packageDiagnostics, ...plan.diagnostics], source_before: before, source_after: target, comparison };
-  const packagePath = relative(resolve(root), resolve(packageDirectory));
+  const packagePath = relative(projectRoot, packageDirectory);
   if (packagePath === '..' || packagePath.startsWith('..' + sep) || isAbsolute(packagePath)) throw new Error('持久影响报告需要项目内的资料位置');
   const directory = await safeDirectory(root, [...packagePath.split(sep).filter(Boolean), 'provenance', 'impacts']);
   const output = join(directory, impact_id + '.json');

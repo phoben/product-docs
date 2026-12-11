@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, cp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, cp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -134,7 +134,7 @@ test('配置显式列出多个来源，同名文件保留各自稳定身份', as
   try {
     await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: 'docs/product', sources: [{ path: 'sales' }, { path: 'warehouse' }] }));
     const inputs = await configuredSources(root);
-    assert.deepEqual(inputs, [join(root, 'sales'), join(root, 'warehouse')]);
+    assert.deepEqual(inputs, await Promise.all([join(root, 'sales'), join(root, 'warehouse')].map(path => realpath(path))));
     const first = await createRun(root, inputs);
     assert.equal(first.sources.length, 2);
     assert.equal(first.source.source_id, first.sources[0].source_id);

@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { safePublicationPath } from '../adapters/renderers/common.ts';
 import { validatePackage } from '../schema/index.ts';
 import { assertMaintenance } from './state.ts';
+import { canonicalPath } from './paths.ts';
 
 export interface RendererPublication {
   renderer: string;
@@ -98,9 +99,8 @@ async function maintenanceLock<T>(root: string, writerId: string, operation: () 
 
 /** 将已构建成品的实际输入与项目相对输出登记为资料包内的持久实体。 */
 export async function recordPublication(root: string, project: string, result: RendererResult, audience: string[]) {
-  if ((await lstat(resolve(root))).isSymbolicLink()) throw new Error('资料根目录不能是符号链接。');
-  const packageRoot = await realpath(root);
-  const projectRoot = await realpath(project);
+  const packageRoot = await canonicalPath(root);
+  const projectRoot = await canonicalPath(project);
   const id = `publication_${randomUUID()}`;
   const selectedAudience = [...audience];
   const frozenResult = { ...result, publication: structuredClone(result.publication) };
@@ -199,7 +199,7 @@ function projectForOutput(output: string) {
 /** 打包调用方已选择的成品，不读取源码、执行资料或内部构建清单。 */
 export async function packOffline(sourceResults: RendererResult[], target: string) {
   if (!sourceResults.length) throw new Error('离线包至少选择一个成品。');
-  const project = await realpath(projectForOutput(sourceResults[0].output));
+  const project = projectForOutput(await canonicalPath(sourceResults[0].output));
   const destination = await safePublicationPath(project, target);
   try { await lstat(destination); throw new Error('离线包目标已存在，请选择新目录。'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -210,7 +210,7 @@ export async function packOffline(sourceResults: RendererResult[], target: strin
   await mkdir(staging, { recursive: true });
   try {
     for (const [index, result] of sourceResults.entries()) {
-      if (await realpath(projectForOutput(result.output)) !== project) throw new Error('单个离线包只接受同一项目的成品。');
+      if (projectForOutput(await canonicalPath(result.output)) !== project) throw new Error('单个离线包只接受同一项目的成品。');
       const rendered = await outputFiles(result, project);
       if (destination === rendered.directory || destination.startsWith(rendered.directory + sep)) throw new Error('离线包不能写入源成品目录。');
       const folder = `${index + 1}-${rendered.format}`;
