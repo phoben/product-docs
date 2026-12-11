@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "date": "2026-12-12",
-  "application_code": "180ff74",
+  "application_code": "7baa827c0d75d7a04751174ccba325a8340ff48f",
   "native_evidence": "原生Hook真实验收结果.json",
   "checks": {
     "targeted_regression": {
@@ -142,10 +142,61 @@
       ],
       "scope": "本机功能门禁记录，包含全部最终交接资料的发行包以最终CI产物为准",
       "two_platform_ci": "pending"
+    },
+    "int03": {
+      "status": "passed",
+      "native_review_and_recovery": "原生Hook真实验收结果.json",
+      "task_bridge": "任务检查点原生闭环结果.json",
+      "full_regression": {
+        "tests": 208,
+        "passed": 208,
+        "failed": 0,
+        "skipped": 0,
+        "log_sha256": "4156a4953d538b7634a38415aa4a30ca85d52a3a84b1abfc138cf371f3f3cfe4",
+        "enabled": [
+          "RUN_REMOTION_TEST",
+          "RUN_RUNTIME_LIFECYCLE_TEST",
+          "RUN_HISTORICAL_RUNTIME_TEST"
+        ]
+      },
+      "review": {
+        "standards": "0 remaining findings",
+        "spec": "0 remaining findings"
+      },
+      "important_windows": [
+        "真实任务创建/受阻/完成同步",
+        "多个任务互不清空",
+        "语义保存后没有Stop或End仍恢复",
+        "自身资料变化保留原业务建议",
+        "恢复不覆盖人工变化",
+        "资料目录可为项目根"
+      ]
+    },
+    "rel02_checkpoint_candidate": {
+      "status": "passed",
+      "platform": "win32",
+      "archive_sha256": "ea3409057cc3b60ada7c15b2b331aeb0405558ba94bce5a8d453b6cf2379596e",
+      "task_checkpoints": {
+        "run_id": "run_c672f2af-28b4-4da8-9f13-48de6188fbfb",
+        "created_pending": true,
+        "submitted_removed": true,
+        "installed_guide_present": true,
+        "native_host_started": false
+      },
+      "rounds": 2,
+      "formats": [
+        "html",
+        "pdf",
+        "pptx",
+        "video"
+      ],
+      "native_host_started": false
     }
   },
   "release_gate": {
-    "candidate": "pending_final_bundle",
+    "candidate": "pending_two_platform_ci",
+    "source": "7baa827c0d75d7a04751174ccba325a8340ff48f",
+    "ci": "https://github.com/phoben/product-docs/actions/runs/48843140847",
     "requirements_matrix": "../需求与验收对照.md",
     "public_release": "not_requested"
   },
