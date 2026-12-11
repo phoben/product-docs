@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "range": {
+    "from": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+    "to": "7044a8a032e85b6ab611033b2ac8af7ce85805b2",
+    "strategy": "pull_request",
+    "pr": {
+      "url": "https://github.com/octocat/Hello-World/pull/1",
+      "base": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+      "head": "7044a8a032e85b6ab611033b2ac8af7ce85805b2",
+      "merge_base": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e"
+    }
+  },
+  "before_files": [
+    "README"
+  ],
+  "after_files": [
+    "README"
+  ],
+  "mode": "只读PR元数据与Git对象，未创建或修改远程PR"
+}

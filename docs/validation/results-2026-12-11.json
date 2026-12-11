@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-11",
+  "code_commit": "1058e56488770f164f33667294d1d06f40cfb86b",
+  "windows": {
+    "tests": 165,
+    "pass": 165,
+    "fail": 0,
+    "skipped": 0
+  },
+  "ubuntu_wsl": {
+    "tests": 165,
+    "pass": 160,
+    "fail": 0,
+    "skipped": 5
+  },
+  "ci": {
+    "url": "https://github.com/phoben/product-docs/actions/runs/48766251033",
+    "conclusion": "success",
+    "windows": "success",
+    "ubuntu": "success"
+  },
+  "issues": {
+    "completed": 19,
+    "open": 11
+  },
+  "deferred": [
+    "Claude Code 真实调用（本轮仅验 Codex）",
+    "Codex 原生 Hook 触发（本轮保留显式检查）"
+  ],
+  "linux_skips": [
+    "4项Windows专属8.3路径或PowerShell测试",
+    "1项未准备运行时的Remotion实渲染；Windows已单独实测通过"
+  ],
+  "candidate_package": {
+    "version": "0.0.0",
+    "published_to_npm": false,
+    "windows_install_with_spaces": "passed",
+    "linux_install_with_spaces": "passed"
+  }
+}
