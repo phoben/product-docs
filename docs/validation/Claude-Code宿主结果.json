@@ -346,6 +346,14 @@
     "skipped": 4,
     "reason": "本轮未开启 Remotion、真实运行环境生命周期及历史版本的选择性测试"
   },
+  "ci": {
+    "commit": "ad260fb70afb67635ee1257655801733c79b0b51",
+    "url": "https://github.com/phoben/product-docs/actions/runs/48792912041",
+    "status": "completed",
+    "conclusion": "success",
+    "platforms": ["windows-latest", "ubuntu-latest"],
+    "native_claude_execution": false
+  },
   "limitations": [
     "七入口均已发现，本轮仅 manual-generate 完成真实宿主任务",
     "业务流程未运行，证据全部为 not_run",
