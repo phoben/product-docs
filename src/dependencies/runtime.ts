@@ -1,62 +1,160 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
-import { SITE_VERSION, sitePython, siteRecipeHash, prepareSiteInProject, probeSiteEnvironment, probeInstalledSiteEnvironment } from './site.ts';
+import { sitePython, prepareSiteInProject, probeInstalledSiteEnvironment } from './site.ts';
 import { REMOTION_VERSION, REMOTION_SKILL_COMMIT, prepareRemotionInProject, probeRemotionEnvironment, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
 import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, recoverEnvironment, type EnvironmentCapability, type ProbeEnvironment } from './environments.ts';
+import { assertRuntimePin, dependencyHash, dependencyFile, optionalDependencyFile, portableRuntimeLock, readProjectDependencyLock, withProjectDependencyLock, writeDependencyFile, type RuntimePin } from './project-lock.ts';
 
 export type RuntimeAction = 'prepare' | 'upgrade' | 'repair' | 'rollback' | 'uninstall' | 'recover' | 'inspect';
 interface Options { licenseUse?: RemotionLicenseUse }
 function probeFor(capability: EnvironmentCapability): ProbeEnvironment { return capability === 'site' ? probeInstalledSiteEnvironment : probeInstalledRemotionEnvironment; }
 export async function activeRuntimeProject(project: string, capability: EnvironmentCapability) {
+  if (await optionalDependencyFile(project, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
   const selected = await inspectEnvironment(project, capability);
   if ('transaction_pending' in selected && selected.transaction_pending) throw new Error('运行环境存在未恢复事务，请先执行 deps recover');
   if (selected.status === 'blocked') throw new Error(`运行环境已变化，请先检查或修复：${'reason' in selected ? selected.reason : capability}`);
   if (selected.current) {
     const probe = await probeFor(capability)(selected.current.project_root);
     if (probe.status !== 'ready' || probe.version !== selected.current.version) throw new Error(`当前运行环境探测未通过：${JSON.stringify(probe.details)}`);
+    await assertSharedRuntime(project, capability, selected.current.project_root);
     return selected.current.project_root;
   }
   if (selected.registered) throw new Error('该运行能力已卸载，请先执行 deps prepare');
+  if ((await readProjectDependencyLock(project)).value.runtime_locks?.[capability]) await assertSharedRuntime(project, capability, project);
   return canonicalPath(project);
 }
-async function recipe(project: string, capability: EnvironmentCapability, options: Options) {
-  if (capability === 'site') return { version: SITE_VERSION, lock_hash: await siteRecipeHash(), build: prepareSiteInProject, probe: probeSiteEnvironment };
+async function runtimePin(runtimeProject: string, capability: EnvironmentCapability): Promise<RuntimePin> {
+  const text = portableRuntimeLock(capability, await readFile(await canonicalProjectPath(runtimeProject, capability === 'site' ? '.product-docs/tools/site-requirements.txt' : '.product-docs/tools/remotion/package-lock.json'), 'utf8'));
+  const version = capability === 'site' ? text.match(/^mkdocs==([0-9.]+)/m)?.[1] ?? ''
+    : JSON.parse(text).packages?.['']?.dependencies?.remotion;
+  const pin = { version, source: capability === 'site' ? 'https://pypi.org/simple' : 'https://registry.npmjs.org', lock_text: text, sha256: dependencyHash(text),
+    ...(capability === 'remotion' ? { official_skill_commit: REMOTION_SKILL_COMMIT } : {}) };
+  assertRuntimePin(capability, pin);
+  return pin;
+}
+async function assertSharedRuntime(project: string, capability: EnvironmentCapability, runtimeProject: string) {
+  const pin = (await readProjectDependencyLock(project)).value.runtime_locks?.[capability];
+  if (!pin) return;
+  const actual = await runtimePin(runtimeProject, capability);
+  if (actual.version !== pin.version || actual.sha256 !== pin.sha256) throw new Error('本机运行环境与项目共享锁不一致，请执行 deps prepare 或显式 upgrade');
+}
+async function recipe(project: string, capability: EnvironmentCapability, options: Options, pin?: RuntimePin) {
+  if (capability === 'site') {
+    const text = pin?.lock_text ?? await readFile(fileURLToPath(new URL('../../third-party/locks/site.txt', import.meta.url)), 'utf8');
+    const version = text.match(/^mkdocs==([0-9.]+)/m)?.[1] ?? '';
+    return { version, lock_hash: dependencyHash(text), build: (root: string) => prepareSiteInProject(root, text), probe: async (root: string) => {
+      const result = await probeInstalledSiteEnvironment(root);
+      return result.version === version && (result.details as { lock_hash?: string })?.lock_hash === dependencyHash(text) ? result
+        : { status: 'blocked' as const, version: result.version, details: { reason: '网页运行环境与共享锁不一致' } };
+    } };
+  }
   const selected = await inspectEnvironment(project, 'remotion');
   const previousProject = selected.current?.project_root ?? await canonicalPath(project);
   let previous: unknown;
   try { if (selected.status !== 'blocked') previous = JSON.parse(await readFile(await canonicalProjectPath(previousProject, '.product-docs/tools/remotion/prepared.json'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const license = resolveRemotionLicenseUse(options.licenseUse, previous);
-  const lock = await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)));
+  const lock = pin?.lock_text ?? await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
   const lock_hash = createHash('sha256').update(lock).update(REMOTION_SKILL_COMMIT).update(license).digest('hex');
-  return { version: REMOTION_VERSION, lock_hash, build: (root: string) => prepareRemotionInProject(root, license === 'unconfirmed' ? {} : { licenseUse: license }),
+  return { version: pin?.version ?? REMOTION_VERSION, lock_hash, build: (root: string) => prepareRemotionInProject(root, { pin, ...(license === 'unconfirmed' ? {} : { licenseUse: license }) }),
     probe: async (root: string) => {
-      const result = await probeRemotionEnvironment(root);
-      return (result.details as { license_use?: string }).license_use === license ? result
+      const result = await probeInstalledRemotionEnvironment(root);
+      return result.version === (pin?.version ?? REMOTION_VERSION) && (result.details as { license_use?: string; lock_hash?: string }).license_use === license
+        && (result.details as { lock_hash?: string }).lock_hash === dependencyHash(lock) ? result
         : { status: 'blocked' as const, version: result.version, details: { reason: '使用情境与请求组合不一致' } };
     } };
 }
-export async function manageRuntimeCapability(project: string, capability: EnvironmentCapability, action: RuntimeAction, options: Options = {}) {
-  if (!['site', 'remotion'].includes(capability) || !['prepare', 'upgrade', 'repair', 'rollback', 'uninstall', 'recover', 'inspect'].includes(action)) throw new Error('运行环境能力或操作无效');
+async function manageRuntime(project: string, capability: EnvironmentCapability, action: RuntimeAction, options: Options = {}) {
   const probe = probeFor(capability);
   if (action === 'inspect') return inspectEnvironment(project, capability, { probe });
   if (action === 'recover') return recoverEnvironment(project, capability);
   if (action === 'rollback') return rollbackEnvironment(project, capability, { probe });
   if (action === 'uninstall') return uninstallEnvironment(project, capability);
-  const definition = await recipe(project, capability, options);
+  const pin = action === 'upgrade' ? undefined : (await readProjectDependencyLock(project)).value.runtime_locks?.[capability];
+  const definition = await recipe(project, capability, options, pin);
   if (action === 'repair') return repairEnvironment(project, capability, definition);
   const selected = await inspectEnvironment(project, capability, { probe });
   if ('transaction_pending' in selected && selected.transaction_pending) throw new Error('运行环境存在未恢复事务，请先执行 deps recover');
   if (action === 'prepare' && selected.current && selected.status === 'ready') {
     const actual = 'probe_result' in selected ? selected.probe_result : undefined;
-    if (capability === 'site' || options.licenseUse === undefined || (actual?.details as { license_use?: string })?.license_use === options.licenseUse) return selected;
+    const samePin = !pin || (await runtimePin(selected.current.project_root, capability)).sha256 === pin.sha256;
+    if (samePin && (capability === 'site' || options.licenseUse === undefined || (actual?.details as { license_use?: string })?.license_use === options.licenseUse)) return selected;
   }
   if (action === 'prepare' && !selected.current && (await definition.probe(project)).status === 'ready')
     return adoptExternalEnvironment(project, capability, { root: project, version: definition.version, probe: definition.probe });
   return prepareEnvironment(project, capability, definition);
+}
+
+const runtimeJournal = '.product-docs/dependencies/runtime-journal.json';
+interface RuntimeJournal { schema_version: '1.0'; capability: EnvironmentCapability; before_lock: string | null; after_lock?: string }
+async function nextSharedLock(project: string, capability: EnvironmentCapability, before: string | null) {
+  const { parseProjectDependencyLock } = await import('./project-lock.ts');
+  const value = parseProjectDependencyLock(before), selected = await inspectEnvironment(project, capability, { probe: probeFor(capability) });
+  if (!selected.current) return before;
+    if (selected.status !== 'ready' || 'transaction_pending' in selected && selected.transaction_pending) throw new Error('环境尚未可靠提交，不能更新共享锁');
+  const pin = await runtimePin(selected.current.project_root, capability);
+  const name = capability === 'remotion' ? 'video-remotion' : 'site';
+  const next = { ...value, capabilities: [...new Set([...value.capabilities, name])], runtime_locks: { ...value.runtime_locks, [capability]: pin } };
+  // 字段顺序和其他能力保持原样；幂等调用不改动共享文件字节。
+  return JSON.stringify(value) === JSON.stringify(next) ? before : JSON.stringify(next, null, 2) + '\n';
+}
+export async function manageRuntimeCapability(project: string, capability: EnvironmentCapability, action: RuntimeAction, options: Options = {}) {
+  if (!['site', 'remotion'].includes(capability) || !['prepare', 'upgrade', 'repair', 'rollback', 'uninstall', 'recover', 'inspect'].includes(action)) throw new Error('运行环境能力或操作无效');
+  if (action === 'inspect') {
+    const selected = await inspectEnvironment(project, capability, { probe: probeFor(capability) });
+    try {
+      if (await optionalDependencyFile(project, runtimeJournal) !== null) throw new Error('共享依赖存在未恢复事务');
+      const { value } = await readProjectDependencyLock(project);
+      if (selected.current) await assertSharedRuntime(project, capability, selected.current.project_root);
+      return { ...selected, shared_lock: value.runtime_locks?.[capability] ? 'pinned' : 'not_pinned' };
+    } catch (error) { return { ...selected, status: 'blocked', reason: (error as Error).message }; }
+  }
+  return withProjectDependencyLock(project, async () => {
+    let pending = await optionalDependencyFile(project, runtimeJournal);
+    if (action === 'recover') {
+      const journal = pending === null ? undefined : JSON.parse(pending) as RuntimeJournal;
+      if (journal && (journal.schema_version !== '1.0' || journal.capability !== capability || !(journal.before_lock === null || typeof journal.before_lock === 'string')
+        || journal.after_lock !== undefined && typeof journal.after_lock !== 'string')) throw new Error('共享依赖恢复记录无效或属于其他能力');
+      const current = await readProjectDependencyLock(project);
+      if (journal && current.raw !== journal.before_lock && current.raw !== journal.after_lock) throw new Error('共享锁已有人工修改，保留当前稿和恢复现场');
+      const result = await recoverEnvironment(project, capability);
+      if (journal) {
+        const next = await nextSharedLock(project, capability, journal.before_lock);
+        if (next !== null && next !== current.raw) await writeDependencyFile(project, 'product-docs.lock.json', next, current.raw);
+        await rm(await dependencyFile(project, runtimeJournal));
+      }
+      return result;
+    }
+    if (pending !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
+    const initial = await inspectEnvironment(project, capability);
+    if ('transaction_pending' in initial && initial.transaction_pending) throw new Error('运行环境存在未恢复事务，请先执行 deps recover');
+    const before = await readProjectDependencyLock(project);
+    const pointer = `.product-docs/dependencies/environments/${capability}/current.json`;
+    const originalPointer = await optionalDependencyFile(project, pointer);
+    pending = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw } satisfies RuntimeJournal);
+    await writeDependencyFile(project, runtimeJournal, pending, null);
+    try {
+      const result = await manageRuntime(project, capability, action, options);
+      const next = await nextSharedLock(project, capability, before.raw);
+      if (next !== null && next !== before.raw) {
+        const intended = JSON.stringify({ schema_version: '1.0', capability, before_lock: before.raw, after_lock: next } satisfies RuntimeJournal);
+        await writeDependencyFile(project, runtimeJournal, intended, pending);
+        pending = intended;
+        await writeDependencyFile(project, 'product-docs.lock.json', next, before.raw);
+      }
+      await rm(await dependencyFile(project, runtimeJournal));
+      return result;
+    } catch (error) {
+      // 没有切换环境且没有修改共享锁时，可以安全结束本次失败；其余情况保留显式恢复记录。
+      const selected = await inspectEnvironment(project, capability);
+      if (!('transaction_pending' in selected && selected.transaction_pending) && await optionalDependencyFile(project, pointer) === originalPointer
+        && await optionalDependencyFile(project, 'product-docs.lock.json') === before.raw) await rm(await dependencyFile(project, runtimeJournal));
+      throw error;
+    }
+  }, action === 'recover');
 }
 export async function prepareRuntimeCapability(project: string, capability: EnvironmentCapability, options: Options = {}) {
   const environment = await manageRuntimeCapability(project, capability, 'prepare', options);

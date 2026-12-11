@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { assertRuntimePin, type RuntimePin } from './project-lock.ts';
 
 const execute = promisify(execFile);
 export const REMOTION_VERSION = '4.0.549';
@@ -79,10 +80,14 @@ async function cli(module: 'npm' | 'npx', args: string[], cwd: string) {
   }
   return execute(process.execPath, [file, ...args], { cwd, windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024 });
 }
-async function prepareRuntime(project: string, options: { licenseUse?: RemotionLicenseUse }) {
+interface PrepareRemotionOptions { licenseUse?: RemotionLicenseUse; pin?: RuntimePin }
+async function prepareRuntime(project: string, options: PrepareRemotionOptions) {
+  if (options.pin) assertRuntimePin('remotion', options.pin);
+  const version = options.pin?.version ?? REMOTION_VERSION;
+  const requestedPackage = { ...remotionPackage, dependencies: { ...remotionPackage.dependencies, '@remotion/bundler': version, '@remotion/renderer': version, remotion: version } };
   const runtime = await rawRemotionRuntimePath(project);
   await mkdir(runtime, { recursive: true });
-  const content = JSON.stringify(remotionPackage, null, 2) + '\n';
+  const content = JSON.stringify(requestedPackage, null, 2) + '\n';
   const packageFile = join(runtime, 'package.json');
   for (const file of ['package.json', 'package-lock.json', 'prepared.json', 'node_modules']) await noLink(join(runtime, file));
   try {
@@ -92,7 +97,7 @@ async function prepareRuntime(project: string, options: { licenseUse?: RemotionL
     await writeFile(packageFile, content, { flag: 'wx' });
   }
   let locked = false;
-  const baseline = await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
+  const baseline = options.pin?.lock_text ?? await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
   try { await readFile(join(runtime, 'package-lock.json')); locked = true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (!locked) {
@@ -105,10 +110,10 @@ async function prepareRuntime(project: string, options: { licenseUse?: RemotionL
   try {
     const previous = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8'));
     reuse = locked && previous.package_lock_sha256 === hash(await readFile(join(runtime, 'package-lock.json'), 'utf8'))
-      && Object.entries(remotionPackage.dependencies).every(([dependency, version]) => require(`${dependency}/package.json`).version === version);
+      && Object.entries(requestedPackage.dependencies).every(([dependency, version]) => require(`${dependency}/package.json`).version === version);
   } catch { /* 首次准备或依赖缺失时按锁文件重新准备。 */ }
   if (!reuse) await cli('npm', [locked ? 'ci' : 'install', '--ignore-scripts', '--no-fund'], runtime);
-  for (const [dependency, version] of Object.entries(remotionPackage.dependencies)) {
+  for (const [dependency, version] of Object.entries(requestedPackage.dependencies)) {
     const installed = require(`${dependency}/package.json`).version;
     if (installed !== version) throw new Error(`Remotion 环境版本不匹配 ${dependency}`);
   }
@@ -143,9 +148,9 @@ async function prepareRuntime(project: string, options: { licenseUse?: RemotionL
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const licenseUse = resolveRemotionLicenseUse(options.licenseUse, existingRecord);
   const record = {
-    schema_version: '1.0', runtime, version: REMOTION_VERSION, strategy: reuse ? 'reused' : 'prepared', browser: await probeExistingBrowser(), package_lock_sha256: hash(lockfile),
+    schema_version: '1.0', runtime, version, strategy: reuse ? 'reused' : 'prepared', browser: await probeExistingBrowser(), package_lock_sha256: hash(lockfile),
     official_skill: { source: 'https://github.com/remotion-dev/skills', commit: REMOTION_SKILL_COMMIT, skill_file: skillFile, hash: skillLock.skills['remotion-best-practices'].computedHash, content_sha256: contentHash, host: 'codex', loading: 'not_verified', audit },
-    license: { use: licenseUse, use_case: licenseUse === 'individual-research' ? '个人研究' : licenseUse === 'commercial-licensed' ? '用户声明已获商业许可' : '尚未声明使用情境', source: `https://github.com/remotion-dev/remotion/blob/v${REMOTION_VERSION}/LICENSE.md`, eligibility: licenseUse === 'individual-research' ? 'individual' : licenseUse === 'commercial-licensed' ? 'user-declared-commercial-license' : 'unconfirmed', runtime_redistributed: false },
+    license: { use: licenseUse, use_case: licenseUse === 'individual-research' ? '个人研究' : licenseUse === 'commercial-licensed' ? '用户声明已获商业许可' : '尚未声明使用情境', source: `https://github.com/remotion-dev/remotion/blob/v${version}/LICENSE.md`, eligibility: licenseUse === 'individual-research' ? 'individual' : licenseUse === 'commercial-licensed' ? 'user-declared-commercial-license' : 'unconfirmed', runtime_redistributed: false },
   };
   await writeFile(join(runtime, 'prepared.json'), JSON.stringify(record, null, 2));
   return { status: 'completed', ...record };
@@ -159,7 +164,7 @@ async function probeExistingBrowser() {
   } catch { return { status: 'missing', executable: null, version: null, compatibility: 'not_verified' }; }
 }
 
-export async function prepareRemotionInProject(project: string, options: { licenseUse?: RemotionLicenseUse } = {}) {
+export async function prepareRemotionInProject(project: string, options: PrepareRemotionOptions = {}) {
   resolveRemotionLicenseUse(options.licenseUse);
   const runtime = await rawRemotionRuntimePath(project);
   await mkdir(runtime, { recursive: true });

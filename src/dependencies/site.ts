@@ -1,10 +1,11 @@
-import { cp, lstat, mkdir, readFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { canonicalProjectPath } from '../core/paths.ts';
 import type { EnvironmentProbe } from './environments.ts';
+import { assertRuntimePin, dependencyHash } from './project-lock.ts';
 
 export const SITE_VERSION = '1.6.1';
 const bundleLock = fileURLToPath(new URL('../../third-party/locks/site.txt', import.meta.url));
@@ -56,14 +57,17 @@ print(json.dumps({'version':packages.get('mkdocs','missing'),'python':sys.versio
 }
 
 /** 只在新的代际目录准备，调用方负责归属、切换和回退。 */
-export async function prepareSiteInProject(project: string) {
+export async function prepareSiteInProject(project: string, lockText?: string) {
+  const contents = lockText ?? await readFile(bundleLock, 'utf8');
+  const version = contents.match(/^mkdocs==([0-9.]+)/m)?.[1] ?? '';
+  assertRuntimePin('site', { version, source: 'https://pypi.org/simple', lock_text: contents, sha256: dependencyHash(contents) });
   const environment = await canonicalProjectPath(project, '.product-docs/tools/site');
   const lock = await canonicalProjectPath(project, '.product-docs/tools/site-requirements.txt');
   await mkdir(join(environment, '..'), { recursive: true });
   execute('uv', ['venv', '--python', 'python', environment]);
-  await cp(bundleLock, lock, { errorOnExist: true, force: false });
+  await writeFile(lock, contents, { flag: 'wx' });
   execute('uv', ['pip', 'sync', '--python', sitePython(project), '--require-hashes', lock]);
-  const probe = await probeSiteEnvironment(project);
+  const probe = await probeInstalledSiteEnvironment(project);
   if (probe.status !== 'ready') throw new Error(`网页环境未通过锁定组合检查：${JSON.stringify(probe.details)}`);
   return { python: sitePython(project), version: probe.version, lock };
 }

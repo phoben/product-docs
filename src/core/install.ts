@@ -7,6 +7,7 @@ import { inspectEnvironment } from '../dependencies/environments.ts';
 import { sitePython } from '../dependencies/site.ts';
 import { probeDependencies } from '../dependencies/catalog.ts';
 import { detectEgo } from '../dependencies/ego.ts';
+import { parseProjectDependencyLock, readProjectDependencyLock, optionalDependencyFile, withProjectDependencyLock, dependencyHash, portableRuntimeLock } from '../dependencies/project-lock.ts';
 
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
@@ -107,7 +108,7 @@ async function restoreJournal(root: string, journal: Journal) {
   await rm(await safe(root, '.product-docs/install-journal.json'));
 }
 
-export async function recoverInstallation(directory: string) {
+async function recoverInstallationFiles(directory: string) {
   const root = resolve(directory);
   const lock = await safe(root, '.product-docs/install.lock');
   const recoveryLock = await safe(root, '.product-docs/recovery.lock');
@@ -140,7 +141,7 @@ function block(value: string) {
     throw new Error('受管规则标记不完整或重复，请先处理 AGENTS.md');
   return { start: first, end: last + end.length, value: value.slice(first, last + end.length) };
 }
-export async function initialize(directory: string, options: { host?: HostName } = {}) {
+async function initializeFiles(directory: string, options: { host?: HostName } = {}) {
   const root = resolve(directory);
   await mkdir(root, { recursive: true });
   await safe(root, '.product-docs');
@@ -173,6 +174,8 @@ export async function initialize(directory: string, options: { host?: HostName }
     const changes = new Map<string, string>();
     const originals = new Map<string, string | undefined>([[host.rules, originalAgents], ['.product-docs/install-manifest.json', saved]]);
     const owned = new Map<string, Owned>((manifest?.files ?? []).map(item => [item.path, item]));
+    // 项目共享锁是可移交数据，版本更新不视为用户接管，也不随宿主入口卸载。
+    owned.delete('product-docs.lock.json');
     const inputs = [['product-docs.config.json', config], ['product-docs.lock.json', lockContent]];
     for (const name of skillNames) inputs.push([`${host.skills_directory}/${name}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${name}/SKILL.md`, import.meta.url)), 'utf8')]);
     const role = convertRole(host.name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
@@ -182,12 +185,13 @@ export async function initialize(directory: string, options: { host?: HostName }
       const original = await text(target);
       if (relative === 'product-docs.config.json' && original !== existingConfig) throw new Error('项目配置在计划期间发生变化，停止覆盖');
       const ownership = manifest?.files.find(item => item.path === relative);
-      if (original !== undefined && (!ownership || hash(original) !== ownership.hash))
+      if (relative === 'product-docs.lock.json') parseProjectDependencyLock(original ?? null);
+      else if (original !== undefined && (!ownership || hash(original) !== ownership.hash))
         throw new Error(`配置已有用户内容，停止覆盖 ${relative}`);
       const next = relative === 'product-docs.lock.json' ? original ?? contents! : contents!;
       changes.set(relative!, next);
       originals.set(relative!, original);
-      owned.set(relative!, { path: relative!, hash: hash(next) });
+      if (relative !== 'product-docs.lock.json') owned.set(relative!, { path: relative!, hash: hash(next) });
     }
     changes.set(host.rules, managed ? agents.slice(0, managed.start) + selectedEntry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + selectedEntry + '\n');
     ruleHashes[host.rules] = hash(selectedEntry);
@@ -214,7 +218,7 @@ export async function initialize(directory: string, options: { host?: HostName }
   } finally { await rm(lock, { recursive: true }); }
 }
 
-export async function uninstall(directory: string) {
+async function uninstallFiles(directory: string) {
   const root = resolve(directory);
   const manifestPath = await safe(root, '.product-docs/install-manifest.json');
   const retainedExternal = ['本机 Node.js 和 Python 环境', '共享浏览器、官方技能及其他外部依赖', '.product-docs 中的工具缓存、锁定依赖和历史备份'];
@@ -232,6 +236,7 @@ export async function uninstall(directory: string) {
     const changes: Journal['changes'] = [], retained: string[] = [];
     for (const file of manifest.files) {
       if (!managedFiles.includes(file.path)) throw new Error('归属清单含未知文件，停止卸载');
+      if (file.path === 'product-docs.lock.json') { retained.push(file.path); continue; }
       const current = await text(await safe(root, file.path));
       if (current === undefined) continue;
       if (hash(current) !== file.hash) { retained.push(file.path); continue; }
@@ -259,6 +264,18 @@ export async function uninstall(directory: string) {
     return { status: 'completed', retained, retained_external: retainedExternal, message: '已移除未被接管的受管入口，保留产品资料、成品和外部依赖。' };
   } finally { await rm(lock, { recursive: true }); }
 }
+
+async function installWithDependencyLock<T>(directory: string, operation: () => Promise<T>, recover = false) {
+  return withProjectDependencyLock(directory, async () => {
+    if (await optionalDependencyFile(directory, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
+    return operation();
+  }, recover);
+}
+export async function initialize(directory: string, options: { host?: HostName } = {}) {
+  return installWithDependencyLock(directory, () => initializeFiles(directory, options));
+}
+export async function uninstall(directory: string) { return installWithDependencyLock(directory, () => uninstallFiles(directory)); }
+export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
 
 /** 项目入口升级沿用同一受管归属、备份和恢复事务，不接管外部运行环境。 */
 export async function upgrade(directory: string, options: { host?: HostName } = {}) {
@@ -288,6 +305,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
       if (ownership.schema_version !== '1.0' || !Array.isArray(ownership.files) || typeof ownership.block_hash !== 'string') throw new Error('格式错误');
       for (const item of ownership.files) {
         if (!managedFiles.includes(item.path)) throw new Error('归属路径未知');
+        if (item.path === 'product-docs.lock.json') continue;
         if (hash(await text(await safe(root, item.path)) ?? '') !== item.hash) issues.push(`受管文件已变化 ${item.path}`);
       }
       for (const [file, expected] of Object.entries(ownership.rules_hashes ?? { 'AGENTS.md': ownership.block_hash })) {
@@ -320,8 +338,21 @@ export async function doctor(directory: string, options: { host?: HostName } = {
     remotionRuntime: remotionProject ? join(remotionProject, '.product-docs/tools/remotion') : undefined,
     skillPaths: remotionProject ? { 'remotion-skill': join(remotionProject, '.product-docs/remotion-host/.agents/skills/remotion-best-practices/SKILL.md') } : undefined });
   const ego = await detectEgo();
+  let sharedLock: unknown;
+  try {
+    const { value } = await readProjectDependencyLock(root);
+    sharedLock = Object.fromEntries(Object.entries(value.runtime_locks ?? {}).map(([key, pin]) => [key, { version: pin.version, sha256: pin.sha256 }]));
+    if (await optionalDependencyFile(root, '.product-docs/dependencies/runtime-journal.json') !== null) issues.push('共享依赖存在未恢复事务，请执行 deps recover');
+    for (const [id, selected] of [['site', siteEnvironment], ['remotion', remotionEnvironment]] as const) {
+      const pin = value.runtime_locks?.[id];
+      if (pin && selected.current) {
+        const file = id === 'site' ? '.product-docs/tools/site-requirements.txt' : '.product-docs/tools/remotion/package-lock.json';
+        if (selected.current.version !== pin.version || dependencyHash(portableRuntimeLock(id, await readFile(join(selected.current.project_root, file), 'utf8'))) !== pin.sha256) issues.push(`${id} 本机环境与共享版本锁不一致`);
+      }
+    }
+  } catch (error) { issues.push(`共享依赖锁诊断失败：${(error as Error).message}`); }
   if (Number(process.versions.node.split('.')[0]) !== 24) issues.push('当前仅验证 Node.js 24');
-  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
+  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego, shared_lock: sharedLock, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
     capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues,
     message: '已分项探测依赖。浏览器文件存在仍需启动核验，技能已安装仍需宿主加载。复用的外部环境不会因本项目卸载而删除。' };
 }

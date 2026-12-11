@@ -1,15 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, access, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, access, rm, cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { prepareRuntimeCapability, manageRuntimeCapability, activeRuntimeProject } from '../src/dependencies/runtime.ts';
 import { buildSite } from '../src/adapters/renderers/site.ts';
+import { initialize, uninstall, doctor } from '../src/core/install.ts';
 
 test('真实建站环境两代准备、回退及接管保护，卸载后不暗用旧目录', { skip: process.env.RUN_RUNTIME_LIFECYCLE_TEST !== '1' ? '设置 RUN_RUNTIME_LIFECYCLE_TEST=1 后执行真实 uv/MkDocs 准备' : false }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs runtime real '));
+  const teammate = await mkdtemp(join(tmpdir(), 'pdocs teammate '));
   try {
+    await initialize(root, { host: 'codex' });
     const first = await prepareRuntimeCapability(root, 'site');
+    const shared = await readFile(join(root, 'product-docs.lock.json'), 'utf8');
+    assert.equal(JSON.parse(shared).runtime_locks.site.version, '1.6.1');
+    assert.ok(!shared.includes(root));
+    await initialize(root, { host: 'claude' });
+    assert.equal((await doctor(root)).status, 'completed');
+    assert.equal(await readFile(join(root, 'product-docs.lock.json'), 'utf8'), shared);
+    await cp(join(root, 'product-docs.lock.json'), join(teammate, 'product-docs.lock.json'));
+    await initialize(teammate, { host: 'claude' });
+    await prepareRuntimeCapability(teammate, 'site');
+    assert.equal(await readFile(join(teammate, 'product-docs.lock.json'), 'utf8'), shared);
+    assert.equal((await buildSite(teammate, resolve('examples/minimal'))).publication.renderer, 'mkdocs-1.6.1');
     assert.equal(first.environment.current?.ownership, 'managed');
     const firstRoot = first.environment.current!.project_root;
     const page = await buildSite(root, resolve('examples/minimal'));
@@ -38,5 +52,7 @@ test('真实建站环境两代准备、回退及接管保护，卸载后不暗�
     await assert.rejects(access(secondRoot));
     await assert.rejects(access(fresh.current!.project_root));
     await assert.rejects(activeRuntimeProject(root, 'site'), /已卸载/);
-  } finally { await rm(root, { recursive: true, force: true }); }
+    await uninstall(root);
+    assert.equal(await readFile(join(root, 'product-docs.lock.json'), 'utf8'), shared);
+  } finally { await rm(root, { recursive: true, force: true }); await rm(teammate, { recursive: true, force: true }); }
 });

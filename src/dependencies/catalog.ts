@@ -70,7 +70,7 @@ export async function probeDependencies(options: { python?: string; skillPaths?:
     status: !pythonVersion ? 'missing' : parsed && Number(parsed[1]) === 3 && Number(parsed[2]) >= 10 ? 'compatible' : 'blocked' });
   const mkdocs = pythonVersion ? execute(python, ['-m', 'mkdocs', '--version']) : undefined;
   results.push({ id: 'mkdocs', kind: 'runtime', version: mkdocs, location: python,
-    status: !mkdocs ? 'missing' : /version 1\.6\.1(?:\s|$)/.test(mkdocs) ? 'compatible' : 'blocked' });
+    status: !mkdocs ? 'missing' : /version 1\.6\.[01](?:\s|$)/.test(mkdocs) ? 'compatible' : 'blocked' });
   try {
     const module = await import('playwright');
     // 包版本与浏览器文件分别检测，不能把 npm 包存在当成浏览器可启动。
