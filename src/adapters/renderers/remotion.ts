@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { stat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
 import { remotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
 import { publicationDirectory } from './common.ts';
+import { canonicalProjectPath } from '../../core/paths.ts';
 import type { Storyboard } from './video.ts';
 
 const execute = promisify(execFile);
@@ -17,13 +18,18 @@ const Film=({title,scenes})=><AbsoluteFill style={{backgroundColor:'#f3f5f8',fon
 const Root=()=>{const props=getInputProps();return <Composition id="ProductDocs" component={Film} fps={30} width={1280} height={720} durationInFrames={props.scenes.reduce((sum,scene)=>sum+scene.frames,0)} defaultProps={props}/>;};
 registerRoot(Root);
 `;
-const renderer = `import {bundle} from '@remotion/bundler';
-import {selectComposition,renderMedia} from '@remotion/renderer';
+const renderer = `import {createRequire} from 'node:module';
+import {join,dirname} from 'node:path';
 import {readFile} from 'node:fs/promises';
-const [entry,propsFile,output,browserExecutable,licenseUse]=process.argv.slice(2);
+const [runtime,entry,propsFile,output,browserExecutable,licenseUse]=process.argv.slice(2);
+const sdk=createRequire(join(runtime,'package.json'));
+const {bundle}=sdk('@remotion/bundler');
+const {selectComposition,renderMedia}=sdk('@remotion/renderer');
 const inputProps=JSON.parse(await readFile(propsFile,'utf8'));
-const serveUrl=await bundle({entryPoint:entry});
-const browserOptions=browserExecutable?{browserExecutable}:{};
+const job=dirname(entry);
+const aliases=Object.fromEntries(['react','react-dom','remotion'].map(name=>[name,join(runtime,'node_modules',name)]));
+const serveUrl=await bundle({entryPoint:entry,rootDir:job,outDir:join(job,'bundle'),enableCaching:false,webpackOverride:config=>({...config,cache:false,resolve:{...config.resolve,alias:{...config.resolve?.alias,...aliases}}})});
+const browserOptions={browserExecutable};
 const composition=await selectComposition({serveUrl,id:'ProductDocs',inputProps,...browserOptions});
 const licenseOptions=licenseUse==='individual-research'?{licenseKey:'free-license'}:{};
 await renderMedia({serveUrl,composition,inputProps,codec:'h264',outputLocation:output,concurrency:1,logLevel:'error',isProduction:false,...licenseOptions,...browserOptions});
@@ -44,6 +50,10 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   const runtimeProject = join(runtime, '../../..');
   const selectedRuntime = await probeInstalledRemotionEnvironment(runtimeProject);
   if (selectedRuntime.status !== 'ready') throw new Error(`Remotion 运行时未通过组合探测：${JSON.stringify(selectedRuntime.details)}`);
+  const browserExecutable = options.browserExecutable ?? prepared.browser?.executable;
+  if (!browserExecutable) throw new Error('Remotion 缺少明确的浏览器路径，请先准备 Playwright 浏览器并重新准备视频环境，或指定已有浏览器');
+  try { if (!(await stat(browserExecutable)).isFile()) throw new Error('不是浏览器文件'); }
+  catch { throw new Error('Remotion 声明的浏览器不存在，请先准备 Playwright 浏览器；不会在借用环境自动下载'); }
   const catalog = JSON.parse(await readFile(join(packageDirectory, 'catalog.json'), 'utf8'));
   if (storyboard.audience.some(role => !catalog.roles.some((item: { id: string }) => item.id === role))) throw new Error('分镜受众不存在');
   const scenes: Array<{ caption: string; image: string; frames: number }> = [];
@@ -69,18 +79,15 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   }
   const totalFrames = scenes.reduce((sum, scene) => sum + scene.frames, 0);
   if (totalFrames > frameRate * 1800) throw new Error('单次 Remotion 视频最长30分钟');
-  const jobs = join(runtime, 'jobs');
-  try { if ((await lstat(jobs)).isSymbolicLink()) throw new Error('Remotion 作业目录不能是符号链接'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  const job = join(jobs, randomUUID());
+  // 作业和打包缓存属于当前项目，借用的 SDK 环境始终只读。
+  const job = await canonicalProjectPath(project, `.product-docs/render-jobs/remotion/${randomUUID()}`);
   await mkdir(job, { recursive: true });
   const entry = join(job, 'composition.tsx'), script = join(job, 'render.mjs'), props = join(job, 'props.json');
   await writeFile(entry, composition, { flag: 'wx' });
   await writeFile(script, renderer, { flag: 'wx' });
   await writeFile(props, JSON.stringify({ title: storyboard.title, scenes }), { flag: 'wx' });
   const output = await publicationDirectory(project, 'remotion');
-  const browserExecutable = options.browserExecutable ?? prepared.browser?.executable;
-  const rendered = await execute(process.execPath, [script, entry, props, join(output, 'training.mp4'), browserExecutable ?? '', licenseUse], { cwd: runtime, timeout: 900000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+  const rendered = await execute(process.execPath, [script, runtime, entry, props, join(output, 'training.mp4'), browserExecutable, licenseUse], { cwd: job, timeout: 900000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
   const metadata = JSON.parse(rendered.stdout.trim().split(/\r?\n/).at(-1)!);
   if (metadata.frames !== totalFrames || metadata.fps !== frameRate) throw new Error('Remotion 实际渲染时间轴与分镜不一致');
   let frame = 0;

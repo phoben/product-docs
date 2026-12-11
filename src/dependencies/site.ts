@@ -47,8 +47,8 @@ print(json.dumps({'version':packages.get('mkdocs','missing'),'python':sys.versio
     const lockText = await readFile(installedLock, 'utf8');
     if (current && lockText !== await readFile(bundleLock, 'utf8')) throw new Error('网页环境自身锁与当前配方不一致');
     if (!/^mkdocs==1\.6\.[01](?:\s|$)/m.test(lockText)) throw new Error('网页锁未登记受支持的固定 MkDocs 版本');
-    const details = JSON.parse(execute(python, ['-c', source, installedLock]));
-    const commandVersion = execute(python, ['-m', 'mkdocs', '--version']).match(/version\s+(\d+\.\d+\.\d+)/)?.[1];
+    const details = JSON.parse(execute(python, ['-B', '-c', source, installedLock]));
+    const commandVersion = execute(python, ['-B', '-m', 'mkdocs', '--version']).match(/version\s+(\d+\.\d+\.\d+)/)?.[1];
     if (commandVersion !== details.version) details.errors.push('mkdocs executable version mismatch');
     details.lock_hash = createHash('sha256').update(lockText).digest('hex');
     return { status: details.errors.length === 0 && (current ? details.version === SITE_VERSION : ['1.6.0', '1.6.1'].includes(details.version)) ? 'ready' : 'blocked', version: details.version, details };

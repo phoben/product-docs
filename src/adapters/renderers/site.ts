@@ -123,7 +123,7 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const selectedRuntime = await probeInstalledSiteEnvironment(runtimeProject);
   if (selectedRuntime.status !== 'ready') throw new Error(`网页运行环境未通过探测：${JSON.stringify(selectedRuntime.details)}`);
   const python = sitePython(runtimeProject);
-  execute(python, ['-m', 'mkdocs', 'build', '--strict', '--config-file', configFile]);
+  execute(python, ['-B', '-m', 'mkdocs', 'build', '--strict', '--config-file', configFile]);
   const output = await outputPath(project, 'build/product-docs/html/' + work.split(sep).at(-1)!);
   await mkdir(resolve(output, '..'), { recursive: true });
   await cp(join(work, 'html'), output, { recursive: true });

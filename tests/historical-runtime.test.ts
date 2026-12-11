@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, writeFile, rm, cp } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, cp, readdir, lstat, readlink, access } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prepareEnvironment } from '../src/dependencies/environments.ts';
+import { prepareEnvironment, adoptExternalEnvironment } from '../src/dependencies/environments.ts';
 import { sitePython, probeInstalledSiteEnvironment, probeSiteEnvironment } from '../src/dependencies/site.ts';
 import { remotionPackage, probeInstalledRemotionEnvironment, probeRemotionEnvironment } from '../src/dependencies/remotion.ts';
 import { activeRuntimeProject, manageRuntimeCapability, prepareRuntimeCapability } from '../src/dependencies/runtime.ts';
@@ -14,9 +14,24 @@ import { buildSite } from '../src/adapters/renderers/site.ts';
 import { buildRemotionVideo } from '../src/adapters/renderers/remotion.ts';
 
 const execute = promisify(execFile);
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const real = process.env.RUN_HISTORICAL_RUNTIME_TEST === '1';
 const options = { windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024 };
+
+/** 不忽略缓存或作业，比较借用环境全部文件字节、链接和目录。 */
+async function fullTreeHash(root: string) {
+  const digest = createHash('sha256');
+  async function visit(directory: string, prefix: string) {
+    for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : 1)) {
+      const path = join(directory, entry.name), name = `${prefix}/${entry.name}`, info = await lstat(path);
+      if (info.isSymbolicLink()) digest.update(JSON.stringify([name, 'link', await readlink(path)]));
+      else if (info.isDirectory()) { digest.update(JSON.stringify([name, 'directory'])); await visit(path, name); }
+      else digest.update(JSON.stringify([name, 'file', sha(await readFile(path))]));
+    }
+  }
+  await visit(root, '');
+  return digest.digest('hex');
+}
 
 test('历史外部环境缺少自身锁时明确受阻，不借用当前配方证明历史', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs historical missing '));
@@ -99,11 +114,27 @@ test('真实Remotion 4.0.548到4.0.549升级回退后渲染一秒视频', { skip
     assert.equal((await probeRemotionEnvironment(old.current!.project_root)).status, 'blocked');
     const board = JSON.parse(await readFile('examples/storyboard.json', 'utf8'));
     board.scenes[0].duration_seconds = 1;
+    async function borrowedRender(generation: string, version: string) {
+      const consumer = join(root, `borrowed-${version}`);
+      await mkdir(consumer);
+      await adoptExternalEnvironment(consumer, 'remotion', { root: generation, version, probe: probeInstalledRemotionEnvironment });
+      const before = await fullTreeHash(generation);
+      await assert.rejects(buildRemotionVideo(consumer, 'examples/generated-web', board, { browserExecutable: join(consumer, '不存在的浏览器') }), /不会在借用环境自动下载/);
+      const result = await buildRemotionVideo(consumer, 'examples/generated-web', board);
+      assert.equal(result.publication.renderer, `remotion-${version}`);
+      assert.equal(await fullTreeHash(generation), before, '真实借用渲染不得新增、更改或删除SDK环境文件');
+      await assert.rejects(access(join(generation, '.product-docs/tools/remotion/jobs')));
+      const jobs = await readdir(join(consumer, '.product-docs/render-jobs/remotion'));
+      assert.equal(jobs.length, 1);
+      await access(join(consumer, '.product-docs/render-jobs/remotion', jobs[0], 'render.mjs'));
+    }
     const first = await buildRemotionVideo(root, 'examples/generated-web', board);
     assert.equal(first.publication.renderer, 'remotion-4.0.548');
+    await borrowedRender(old.current!.project_root, '4.0.548');
     const upgraded = await manageRuntimeCapability(root, 'remotion', 'upgrade', { licenseUse: 'individual-research' });
     assert.equal(upgraded.current!.version, '4.0.549');
     assert.equal((await buildRemotionVideo(root, 'examples/generated-web', board)).publication.renderer, 'remotion-4.0.549');
+    await borrowedRender(upgraded.current!.project_root, '4.0.549');
     await manageRuntimeCapability(root, 'remotion', 'rollback');
     const result = await buildRemotionVideo(root, 'examples/generated-web', board);
     assert.equal(result.publication.renderer, 'remotion-4.0.548');
