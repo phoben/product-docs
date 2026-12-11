@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "kind": "publication",
+  "id": "publication_00000000-0000-4000-8000-000000000001",
+  "audience": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "language": "zh-CN",
+  "input_ids": [
+    "feature_00000000-0000-4000-8000-000000000001",
+    "asset_0679beae-96fb-435b-9916-6ee8ddf9491a"
+  ],
+  "documentation_version": "demo-1",
+  "template_version": "example-1",
+  "renderer_version": "none",
+  "outputs": [
+    "README.md"
+  ],
+  "freshness": "current"
+}

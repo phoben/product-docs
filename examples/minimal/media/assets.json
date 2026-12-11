@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "kind": "collection",
+  "items": [
+    {
+      "schema_version": "1.0",
+      "kind": "asset",
+      "id": "asset_00000000-0000-4000-8000-000000000001",
+      "file": "media/illustration.svg",
+      "sha256": "8d2c6c989c9b2a6c40943bebb95fdcb655b19c9e16e4a79213c89eb71b1d9c51",
+      "step_ids": [
+        "step_00000000-0000-4000-8000-000000000001"
+      ],
+      "environment_id": "environment_00000000-0000-4000-8000-000000000001",
+      "version": "fixture-v1",
+      "derived_from": null,
+      "verification": "not_run"
+    }
+  ]
+}

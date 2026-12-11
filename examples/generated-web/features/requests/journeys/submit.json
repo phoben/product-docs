@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "kind": "journey",
+  "id": "journey_00000000-0000-4000-8000-000000000001",
+  "feature_id": "feature_00000000-0000-4000-8000-000000000001",
+  "role_ids": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "precondition_refs": [
+    {
+      "file": "README.md",
+      "block_id": "precondition"
+    }
+  ],
+  "steps": [
+    {
+      "schema_version": "1.0",
+      "kind": "step",
+      "id": "step_00000000-0000-4000-8000-000000000001",
+      "text_ref": {
+        "file": "README.md",
+        "block_id": "submit_step"
+      },
+      "execution_ref": {
+        "file": "features/requests/runbooks/submit.json",
+        "action_id": "submit"
+      },
+      "check_refs": [
+        "pending"
+      ],
+      "asset_refs": [
+        "asset_0679beae-96fb-435b-9916-6ee8ddf9491a"
+      ],
+      "result_refs": [
+        {
+          "file": "README.md",
+          "block_id": "submit_result"
+        }
+      ]
+    }
+  ],
+  "branches": [],
+  "result_refs": [
+    {
+      "file": "README.md",
+      "block_id": "submit_result"
+    }
+  ]
+}

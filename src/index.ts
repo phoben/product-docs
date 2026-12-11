@@ -1,2 +1,3 @@
-// 预留开发入口；产品功能将在后续里程碑实现。
-export {};
+#!/usr/bin/env node
+import { run } from './cli/main.ts';
+await run(process.argv.slice(2));

@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "kind": "maintenance",
+  "scopes": [
+    {
+      "scope_id": "feature_00000000-0000-4000-8000-000000000001",
+      "analyzed_through": {
+        "source_00000000-0000-4000-8000-000000000001": "fixture-v1"
+      },
+      "documented_through": {
+        "source_00000000-0000-4000-8000-000000000001": "fixture-v1"
+      },
+      "verified_through": null,
+      "pending_changes": [
+        {
+          "change_id": "sample-observation",
+          "phase": "verified",
+          "target": {
+            "source_00000000-0000-4000-8000-000000000001": "fixture-v1"
+          },
+          "status": "blocked",
+          "reason": "真实环境尚未准备"
+        }
+      ]
+    }
+  ],
+  "revision": 0
+}

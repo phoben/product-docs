@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "kind": "run",
+  "id": "run_00000000-0000-4000-8000-000000000001",
+  "source_versions": [
+    {
+      "source_id": "source_00000000-0000-4000-8000-000000000001",
+      "version": "fixture-v1"
+    }
+  ],
+  "comparison": {
+    "from": "empty",
+    "to": "fixture-v1"
+  },
+  "target_documentation_version": "draft-1",
+  "plan": [
+    "创建格式示例"
+  ],
+  "results": [
+    "静态资料包已编写"
+  ],
+  "blockers": [
+    "真实环境尚未准备"
+  ],
+  "checkpoint": null,
+  "status": "blocked"
+}

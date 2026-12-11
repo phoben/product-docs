@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "kind": "collection",
+  "items": [
+    {
+      "id": "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+      "file": "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png",
+      "sha256": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+      "step_ids": [
+        "step_00000000-0000-4000-8000-000000000001"
+      ],
+      "environment_id": "environment_00000000-0000-4000-8000-000000000001",
+      "version": "fixture-base",
+      "verification": "passed",
+      "schema_version": "1.0",
+      "kind": "asset",
+      "derived_from": null
+    }
+  ]
+}

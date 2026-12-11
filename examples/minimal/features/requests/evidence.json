@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "kind": "collection",
+  "items": [
+    {
+      "schema_version": "1.0",
+      "kind": "evidence",
+      "id": "evidence_00000000-0000-4000-8000-000000000001",
+      "type": "document",
+      "source_id": "source_00000000-0000-4000-8000-000000000001",
+      "source_version": "fixture-v1",
+      "location": {
+        "file": "README.md",
+        "locator": "submit_result"
+      },
+      "conclusion_refs": [
+        {
+          "file": "README.md",
+          "block_id": "submit_result"
+        }
+      ],
+      "collection_method": "人工编写的预期示例，尚未运行",
+      "verification": "not_run"
+    }
+  ]
+}

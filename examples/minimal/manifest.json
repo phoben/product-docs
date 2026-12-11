@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "kind": "project",
+  "id": "project_00000000-0000-4000-8000-000000000001",
+  "name": "申请管理示例",
+  "sources": [
+    {
+      "source_id": "source_00000000-0000-4000-8000-000000000001",
+      "version": "fixture-v1"
+    }
+  ],
+  "language": "zh-CN",
+  "documentation_version": "draft-1",
+  "environments": [
+    {
+      "id": "environment_00000000-0000-4000-8000-000000000001",
+      "build_version": "not-run",
+      "role_ids": [
+        "role_00000000-0000-4000-8000-000000000001"
+      ]
+    }
+  ]
+}

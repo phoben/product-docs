@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "kind": "collection",
+  "items": [
+    {
+      "schema_version": "1.0",
+      "kind": "relation",
+      "id": "relation_00000000-0000-4000-8000-000000000001",
+      "from": "source_8f777d03-b03c-456a-8e7d-ae10310af965",
+      "to": "feature_00000000-0000-4000-8000-000000000001",
+      "type": "supports",
+      "basis_refs": [
+        {
+          "file": "README.md",
+          "block_id": "feature_intro"
+        }
+      ],
+      "applicable_version": "snapshot_8e1dff0fedf7f6cba3721ee033f738832fc20163870a6c61f6946d80619afba7"
+    }
+  ]
+}

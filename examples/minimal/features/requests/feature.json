@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "kind": "feature",
+  "id": "feature_00000000-0000-4000-8000-000000000001",
+  "name": "申请管理",
+  "parent_id": null,
+  "role_ids": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "entries": [
+    "申请列表"
+  ],
+  "journey_ids": [
+    "journey_00000000-0000-4000-8000-000000000001"
+  ],
+  "text_ref": {
+    "file": "README.md",
+    "block_id": "feature_intro"
+  },
+  "lifecycle": "draft"
+}

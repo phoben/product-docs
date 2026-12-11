@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "kind": "runbook",
+  "runner": "web",
+  "actions": [
+    {
+      "id": "submit",
+      "operation": "点击提交按钮",
+      "assertions": [
+        {
+          "id": "pending",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "expected": "待审批"
+        }
+      ]
+    }
+  ]
+}

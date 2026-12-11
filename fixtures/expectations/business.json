@@ -1,0 +1,17 @@
+{
+  "scope": "仅用于已知业务验收，扫描输入为 node-web 或 python-cli 导出目录，不包含本文件",
+  "roles": ["employee", "manager", "guest"],
+  "features": [
+    {"id":"submit", "role":"employee", "result":"申请内容非空，提交后状态为 pending"},
+    {"id":"list", "role":"employee", "result":"查询已保存申请及状态"},
+    {"id":"approve", "role":"manager", "result":"待审批申请变为 approved，重复审批失败"},
+    {"id":"report", "role":"manager", "result":"审批通过后统计数量增加，覆盖申请到统计的跨模块流程"},
+    {"id":"permission", "role":"guest", "result":"无权查询、提交和审批；员工不能审批"}
+  ],
+  "changes": [
+    {"variant":"rename", "impact":["submit 按钮名称和对应截图"], "unchanged":["提交条件", "审批规则"]},
+    {"variant":"condition-change", "impact":["submit 输入要求、失败提示、运行核验"], "rule":"最少五个字符，界面布局不变"},
+    {"variant":"permission-change", "impact":["employee 的提交、查询和统计访问", "角色前提与异常说明"], "rule":"仅主管可以访问业务接口"},
+    {"variant":"manual-note", "impact":["人工说明保护"], "instruction":"在生成的提交指南补充：提交前请核对申请内容。后续更新必须保留该补充。"}
+  ]
+}

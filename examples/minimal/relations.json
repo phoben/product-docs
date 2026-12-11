@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "kind": "collection",
+  "items": [
+    {
+      "schema_version": "1.0",
+      "kind": "relation",
+      "id": "relation_00000000-0000-4000-8000-000000000001",
+      "from": "source_00000000-0000-4000-8000-000000000001",
+      "to": "feature_00000000-0000-4000-8000-000000000001",
+      "type": "supports",
+      "basis_refs": [
+        {
+          "file": "README.md",
+          "block_id": "feature_intro"
+        }
+      ],
+      "applicable_version": "fixture-v1"
+    }
+  ]
+}

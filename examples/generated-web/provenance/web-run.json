@@ -1,0 +1,45 @@
+{
+  "run_id": "run_99e5ff00-7b24-42ec-84e6-2ae1f89e9346",
+  "journey_id": "journey_00000000-0000-4000-8000-000000000001",
+  "status": "passed",
+  "role": "employee",
+  "environment_id": "environment_00000000-0000-4000-8000-000000000001",
+  "source_versions": {
+    "source_8f777d03-b03c-456a-8e7d-ae10310af965": "snapshot_8e1dff0fedf7f6cba3721ee033f738832fc20163870a6c61f6946d80619afba7"
+  },
+  "observed_build_version": "fixture-base",
+  "collected_at": "2026-12-11T08:44:25.092Z",
+  "steps": [
+    {
+      "step_id": "step_00000000-0000-4000-8000-000000000001",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "pending",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "passed": true
+        }
+      ],
+      "asset_id": "asset_0679beae-96fb-435b-9916-6ee8ddf9491a"
+    }
+  ],
+  "assets": [
+    {
+      "id": "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+      "file": "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png",
+      "sha256": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+      "step_ids": [
+        "step_00000000-0000-4000-8000-000000000001"
+      ],
+      "environment_id": "environment_00000000-0000-4000-8000-000000000001",
+      "version": "fixture-base",
+      "verification": "passed",
+      "schema_version": "1.0",
+      "kind": "asset",
+      "derived_from": null
+    }
+  ]
+}

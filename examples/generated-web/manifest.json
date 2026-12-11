@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "kind": "project",
+  "id": "project_00000000-0000-4000-8000-000000000001",
+  "name": "申请管理实测手册",
+  "sources": [
+    {
+      "source_id": "source_8f777d03-b03c-456a-8e7d-ae10310af965",
+      "version": "snapshot_8e1dff0fedf7f6cba3721ee033f738832fc20163870a6c61f6946d80619afba7"
+    }
+  ],
+  "language": "zh-CN",
+  "documentation_version": "demo-1",
+  "environments": [
+    {
+      "id": "environment_00000000-0000-4000-8000-000000000001",
+      "build_version": "fixture-base",
+      "role_ids": [
+        "role_00000000-0000-4000-8000-000000000001"
+      ]
+    }
+  ]
+}
