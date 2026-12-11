@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0",
+  "kind": "journey",
+  "id": "journey_299a08f6-942c-4ea7-a38e-74bd71e1d2eb",
+  "feature_id": "feature_8a4c1098-957a-4757-872b-73134e90a742",
+  "role_ids": [
+    "role_5ec2e900-ec92-4e79-81c1-93a4b90b00fb"
+  ],
+  "precondition_refs": [
+    {
+      "file": "README.md",
+      "block_id": "precondition"
+    }
+  ],
+  "steps": [
+    {
+      "schema_version": "1.0",
+      "kind": "step",
+      "id": "step_2ef857e9-27e7-4f33-aaee-9ef08e0c8f68",
+      "text_ref": {
+        "file": "README.md",
+        "block_id": "submit_step"
+      },
+      "execution_ref": {
+        "file": "features/requests/runbooks/submit.json",
+        "action_id": "submit"
+      },
+      "check_refs": [
+        "pending"
+      ],
+      "asset_refs": [],
+      "result_refs": [
+        {
+          "file": "README.md",
+          "block_id": "submit_result"
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "kind": "step",
+      "id": "step_91c47dcd-530d-440d-8797-7060d91192c1",
+      "text_ref": {
+        "file": "README.md",
+        "block_id": "list_step"
+      },
+      "execution_ref": {
+        "file": "features/requests/runbooks/submit.json",
+        "action_id": "list"
+      },
+      "check_refs": [
+        "listed",
+        "listed-status"
+      ],
+      "asset_refs": [],
+      "result_refs": [
+        {
+          "file": "README.md",
+          "block_id": "submit_result"
+        }
+      ]
+    }
+  ],
+  "branches": [],
+  "result_refs": [
+    {
+      "file": "README.md",
+      "block_id": "submit_result"
+    }
+  ]
+}

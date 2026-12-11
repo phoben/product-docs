@@ -16,7 +16,7 @@ export async function validatePackage(root: string): Promise<PackageValidation> 
   const documents = new Map<string, Value>();
   const actions = new Map<string, Value>();
   const roles = new Set<string>();
-  const sources = new Map<string, string>();
+  const sources = new Map<string, { version: string; history_versions: string[] }>();
   const environments = new Map<string, Value>();
   const rootPath = await realpath(root);
   const report = (code: string, file: string, location: string, message: string) => {
@@ -87,7 +87,7 @@ export async function validatePackage(root: string): Promise<PackageValidation> 
         if (value.kind === 'project') {
           for (const source of value.sources) {
             if (sources.has(source.source_id)) report('duplicate_id', file, source.source_id, '来源编号重复');
-            sources.set(source.source_id, source.version);
+            sources.set(source.source_id, { version: source.version, history_versions: source.history_versions ?? [] });
           }
           for (const environment of value.environments) {
             if (environments.has(environment.id)) report('duplicate_id', file, environment.id, '环境编号重复');
@@ -208,7 +208,8 @@ export async function validatePackage(root: string): Promise<PackageValidation> 
       }
     }
     if (value.kind === 'evidence') {
-      if (sources.get(value.source_id) !== value.source_version) report('source_version_mismatch', file, id, `来源不存在或版本不符：${value.source_id}`);
+      const source = sources.get(value.source_id);
+      if (!source || source.version !== value.source_version && !source.history_versions.includes(value.source_version)) report('source_version_mismatch', file, id, `来源不存在或版本未登记为当前及历史版本：${value.source_id}`);
       if (value.type === 'observation') {
         if (!environments.has(value.environment_id)) report('missing_environment', file, id, '运行证据的环境不存在');
         if (!roles.has(value.role_id)) report('missing_role', file, id, '运行证据的角色不存在');
@@ -247,7 +248,11 @@ export async function validatePackage(root: string): Promise<PackageValidation> 
     }
     if (value.kind === 'publication') {
       for (const input of value.input_ids) if (!entities.has(input) && !blocks.has(input)) report('missing_reference', file, id, `成品输入不存在：${input}`);
-      for (const output of value.outputs) await safePath(output, file, `${id}/outputs`);
+      for (const role of value.audience) if (!roles.has(role)) report('missing_role', file, id, `成品受众不存在：${role}`);
+      for (const output of value.outputs) {
+        if (value.output_base !== 'project') await safePath(output, file, `${id}/outputs`);
+        else if (isAbsolute(output) || /^[A-Za-z]:|\\|(^|\/)\.\.?(\/|$)/.test(output)) report('unsafe_path', file, `${id}/outputs`, `项目成品路径必须是安全的相对路径：${output}`);
+      }
     }
   }
   return { valid: diagnostics.length === 0, diagnostics, entities, blocks };

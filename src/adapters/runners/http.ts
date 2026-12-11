@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { boundedTimeout, responseCheck, responseHash, validSources, type NonWebCheck, type NonWebReference, type NonWebResult } from './cli.ts';
+import { boundedTimeout, responseCheck, responseHash, validSources, type NonWebCheck, type NonWebReference, type NonWebResult } from './common.ts';
 
 export interface HttpJourneyPlan {
   id: string;

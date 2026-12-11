@@ -1,0 +1,167 @@
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, parse, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { planCodexHooks, removeCodexHooks, type CodexHooksConfig, type HookOwnership } from './hooks.ts';
+
+const hookPath = '.codex/hooks.json';
+const manifestPath = '.product-docs/codex-hooks.json';
+const journalPath = '.product-docs/codex-hooks-journal.json';
+const lockPath = '.product-docs/codex-hooks.lock';
+interface Manifest { schema_version: '1.0'; cli_entry: string; node_executable: string; owned: HookOwnership; created_file: boolean }
+interface Change { path: typeof hookPath | typeof manifestPath; original: string | null; intended: string | null }
+interface Journal { schema_version: '1.0'; id: string; status: 'prepared' | 'committed'; operation: 'install' | 'remove'; changes: Change[] }
+async function rootDirectory(project: string) {
+  const root = resolve(project);
+  let current = parse(root).root;
+  for (const part of relative(current, root).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    try { if ((await lstat(current)).isSymbolicLink()) throw new Error('Hook 项目路径不能经过符号链接'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  await mkdir(root, { recursive: true }); return root;
+}
+async function safe(root: string, file: string) {
+  let current = root;
+  for (const part of file.split('/')) {
+    current = join(current, part);
+    try { if ((await lstat(current)).isSymbolicLink()) throw new Error('Hook 受管目录或文件不能是符号链接'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  return current;
+}
+async function text(root: string, file: string) {
+  try { return await readFile(await safe(root, file), 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+}
+async function replace(root: string, file: string, value: string | null, expected?: string | null) {
+  const path = await safe(root, file);
+  if (expected !== undefined && await text(root, file) !== expected) throw new Error(`Hook 文件已变化，保留用户修改 ${file}`);
+  if (value === null) { await rm(path, { force: true }); return; }
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  await writeFile(temporary, value, { flag: 'wx' });
+  try {
+    if (expected !== undefined && await text(root, file) !== expected) throw new Error(`Hook 文件已变化，保留用户修改 ${file}`);
+    await rename(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
+}
+function manifest(raw: string | null): Manifest | null {
+  if (!raw) return null;
+  const value = JSON.parse(raw) as Manifest;
+  if (value.schema_version !== '1.0' || !value.cli_entry || !value.node_executable || typeof value.created_file !== 'boolean' || !value.owned) throw new Error('Hook 安装归属记录无效');
+  for (const [event, handler] of Object.entries(value.owned)) {
+    if (!['SessionStart', 'Stop', 'SessionEnd'].includes(event) || !handler || handler.type !== 'command' || typeof handler.command !== 'string' || typeof handler.commandWindows !== 'string' || typeof handler.timeout !== 'number') throw new Error('Hook 处理器归属记录无效');
+  }
+  return value;
+}
+function assertOwned(config: CodexHooksConfig, owned: HookOwnership) {
+  for (const [event, handler] of Object.entries(owned)) {
+    const matches = (config.hooks?.[event] ?? []).flatMap(group => group.hooks.filter(value => JSON.stringify(value) === JSON.stringify(handler)));
+    if (matches.length !== 1) throw new Error(`受管 ${event} Hook 已被用户修改、删除或重复，保留原内容`);
+  }
+}
+async function loadJournal(root: string): Promise<Journal | null> {
+  const raw = await text(root, journalPath);
+  if (!raw) return null;
+  const value = JSON.parse(raw) as Journal;
+  if (value.schema_version !== '1.0' || !/^[a-f0-9-]{36}$/.test(value.id) || !['prepared', 'committed'].includes(value.status) || !['install', 'remove'].includes(value.operation)
+    || !Array.isArray(value.changes) || value.changes.length !== 2 || new Set(value.changes.map(item => item.path)).size !== 2
+    || value.changes.some(item => ![hookPath, manifestPath].includes(item.path) || !(item.original === null || typeof item.original === 'string') || !(item.intended === null || typeof item.intended === 'string'))) throw new Error('Hook 事务日志无效，保留现场并检查归属');
+  return value;
+}
+async function lock<T>(root: string, operation: () => Promise<T>) {
+  await mkdir(await safe(root, '.product-docs'), { recursive: true });
+  const handle = await open(await safe(root, lockPath), 'wx');
+  try { await handle.writeFile(JSON.stringify({ pid: process.pid, token: randomUUID() })); return await operation(); }
+  finally { await handle.close(); await rm(await safe(root, lockPath)); }
+}
+async function history(root: string, journal: Journal) {
+  await replace(root, `.product-docs/codex-hooks-history/${journal.id}.json`, JSON.stringify(journal, null, 2) + '\n');
+}
+async function restore(root: string, journal: Journal) {
+  // 完整预检后才恢复，审核信任或其他用户修改发生后也停止回滚。
+  const originals = new Map<string, string | null>();
+  for (const item of journal.changes) {
+    const current = await text(root, item.path);
+    if (current !== item.original && current !== item.intended) throw new Error(`Hook 恢复目标已有用户修改 ${item.path}`);
+    originals.set(item.path, current);
+  }
+  if (journal.status === 'committed') {
+    if (!(await Promise.all(journal.changes.map(async item => await text(root, item.path) === item.intended))).every(Boolean)) throw new Error('Hook 已提交事务与当前文件不一致');
+  } else {
+    for (const item of [...journal.changes].reverse()) await replace(root, item.path, item.original, originals.get(item.path));
+  }
+  await history(root, journal);
+  await rm(await safe(root, journalPath));
+}
+async function commit(root: string, operation: Journal['operation'], changes: Change[]) {
+  for (const item of changes) if (await text(root, item.path) !== item.original) throw new Error('Hook 文件在计划后发生变化');
+  const journal: Journal = { schema_version: '1.0', id: randomUUID(), status: 'prepared', operation, changes };
+  await replace(root, journalPath, JSON.stringify(journal, null, 2), null);
+  try {
+    for (const item of changes) if (item.original !== item.intended) await replace(root, item.path, item.intended, item.original);
+    journal.status = 'committed'; await replace(root, journalPath, JSON.stringify(journal, null, 2));
+    await history(root, journal); await rm(await safe(root, journalPath));
+  } catch (error) {
+    await restore(root, journal);
+    throw error;
+  }
+}
+
+export async function installCodexHooks(project: string, options: { cli_entry: string; node_executable?: string }) {
+  const root = await rootDirectory(project);
+  return lock(root, async () => {
+    if (await loadJournal(root)) throw new Error('存在中断的 Hook 安装，请先显式恢复');
+    const original = await text(root, hookPath), ownedText = await text(root, manifestPath), previous = manifest(ownedText);
+    const existing = original ? JSON.parse(original) as CodexHooksConfig : undefined;
+    if (previous) {
+      if (!existing) throw new Error('受管 Hook 配置已被用户删除，保留归属记录');
+      assertOwned(existing, previous.owned);
+    }
+    const plan = planCodexHooks(root, { ...options, existing, owned: previous?.owned });
+    const next: Manifest = { schema_version: '1.0', cli_entry: options.cli_entry, node_executable: options.node_executable ?? process.execPath, owned: plan.owned, created_file: previous?.created_file ?? original === null };
+    await commit(root, 'install', [{ path: hookPath, original, intended: plan.content }, { path: manifestPath, original: ownedText, intended: JSON.stringify(next, null, 2) + '\n' }]);
+    return { status: 'completed', path: hookPath, requires_trust: true, native_verification: 'not_verified', message: '已保存显式 Hook 配置。按用户选择保留显式检查，原生审核稍后进行。' };
+  });
+}
+export async function uninstallCodexHooks(project: string) {
+  const root = await rootDirectory(project);
+  return lock(root, async () => {
+    if (await loadJournal(root)) throw new Error('存在中断的 Hook 安装，请先显式恢复');
+    const ownedText = await text(root, manifestPath), previous = manifest(ownedText);
+    if (!previous) return { status: 'not_owned', requires_trust: false };
+    const original = await text(root, hookPath);
+    if (!original) throw new Error('受管 Hook 配置已被删除，保留归属记录待核对');
+    const config = JSON.parse(original) as CodexHooksConfig;
+    assertOwned(config, previous.owned);
+    // 调用同一计划器核对受管处理器，用户接管的内容不参与移除。
+    planCodexHooks(root, { cli_entry: previous.cli_entry, node_executable: previous.node_executable, existing: config, owned: previous.owned });
+    const removed = removeCodexHooks(config, previous.owned);
+    const ownEmptyFile = previous.created_file && Object.keys(removed).every(key => ['description', 'hooks'].includes(key))
+      && removed.description === 'Product Docs 轻量检查点与维护提醒' && Object.keys(removed.hooks).length === 0;
+    await commit(root, 'remove', [{ path: hookPath, original, intended: ownEmptyFile ? null : JSON.stringify(removed, null, 2) + '\n' }, { path: manifestPath, original: ownedText, intended: null }]);
+    return { status: 'completed', requires_trust: false, message: '已移除本工具拥有的 Hook，保留其他处理器与信任记录。' };
+  });
+}
+export async function recoverCodexHooks(project: string) {
+  const root = await rootDirectory(project);
+  await mkdir(await safe(root, '.product-docs'), { recursive: true });
+  const recoveryPath = await safe(root, '.product-docs/codex-hooks-recovery.lock');
+  const recovery = await open(recoveryPath, 'wx');
+  try {
+    const owner = await text(root, lockPath);
+    if (owner !== null) {
+      const pid = JSON.parse(owner).pid;
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Hook 写锁归属未知');
+      try { process.kill(pid, 0); throw new Error('Hook 安装进程仍在运行'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      if (await text(root, lockPath) !== owner) throw new Error('Hook 锁归属已变化');
+      await rm(await safe(root, lockPath));
+    }
+    return await lock(root, async () => {
+      const journal = await loadJournal(root);
+      if (journal) await restore(root, journal);
+      return { status: 'completed', message: journal ? '已恢复中断的 Hook 事务' : '没有需要恢复的 Hook 事务' };
+    });
+  } finally { await recovery.close(); await rm(recoveryPath); }
+}

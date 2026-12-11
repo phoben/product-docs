@@ -4,7 +4,8 @@ import { mkdtemp, writeFile, readFile, rm, symlink, mkdir } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { initialize, doctor, recoverInstallation } from '../src/core/install.ts';
+import { watch, readFileSync, writeFileSync } from 'node:fs';
+import { initialize, doctor, recoverInstallation, uninstall, upgrade } from '../src/core/install.ts';
 
 test('含空格目录重复初始化保留原规则及用户资料', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs 安装 '));
@@ -15,10 +16,27 @@ test('含空格目录重复初始化保留原规则及用户资料', async () =>
     await initialize(root);
     assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), first);
     assert.match(first, /保留它/);
-    assert.equal((await doctor(root)).status, 'completed');
+    const diagnosis = await doctor(root);
+    assert.equal(diagnosis.status, 'completed');
+    assert.ok(diagnosis.dependencies.some(item => item.id === 'python'));
+    assert.ok(diagnosis.dependencies.some(item => item.id === 'chromium'));
+    assert.equal(diagnosis.ego.runtime.application, 'not_probed');
     await writeFile(join(root, 'product-docs.config.json'), '{"用户":true}');
     await assert.rejects(initialize(root), /停止覆盖/);
     assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), first);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('升级复用受管安装事务并保留原有规则', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-upgrade-'));
+  try {
+    await writeFile(join(root, 'AGENTS.md'), '# 用户规则\n');
+    await initialize(root);
+    const before = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    const result = await upgrade(root);
+    assert.equal(result.status, 'completed');
+    assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), before);
+    assert.match(result.message, /外部依赖保持原归属/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -115,4 +133,83 @@ test('两种宿主安装共存，转换角色并保持各自原有规则与重�
     await assert.rejects(initialize(root, { host: 'claude' }), /受管规则已被修改/);
     assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), codexRules);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+
+test('卸载保留用户接管技能、已有规则、正文与图片', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-uninstall-'));
+  try {
+    await writeFile(join(root, 'AGENTS.md'), '# 用户规则\n');
+    await initialize(root);
+    const skill = join(root, '.agents/skills/manual-site/SKILL.md');
+    await writeFile(skill, '用户接管的技能');
+    await mkdir(join(root, 'docs/product'), {recursive:true});
+    await writeFile(join(root, 'docs/product/README.md'), '用户手册');
+    const result = await uninstall(root);
+    assert.ok(result.retained_external.some(item => item.includes('Python')));
+    assert.ok(result.retained.includes('.agents/skills/manual-site/SKILL.md'));
+    assert.equal(await readFile(skill, 'utf8'), '用户接管的技能');
+    assert.equal(await readFile(join(root, 'docs/product/README.md'), 'utf8'), '用户手册');
+    assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /用户规则/);
+    assert.doesNotMatch(await readFile(join(root, 'AGENTS.md'), 'utf8'), /product-docs:begin/);
+    assert.equal((await uninstall(root)).status, 'completed');
+  } finally { await rm(root, {recursive:true,force:true}); }
+});
+
+test('已提交的删除事务恢复时保持删除结果，不重建旧文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-deleted-'));
+  try {
+    await initialize(root);
+    const path = join(root, 'product-docs.config.json');
+    const original = await readFile(path, 'utf8');
+    await rm(path);
+    const journal = join(root, '.product-docs/install-journal.json');
+    await writeFile(journal, JSON.stringify({ schema_version: '1.0', status: 'committed', backup: '测试删除事务',
+      changes: [{ path: 'product-docs.config.json', original, intended: null }] }));
+    assert.match((await recoverInstallation(root)).message, /确认安装提交/);
+    await assert.rejects(readFile(path), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+    await assert.rejects(readFile(journal), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('初始化计划形成后用户编辑规则，当前内容和恢复现场被保留', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-install-cas-'));
+  let watcher: ReturnType<typeof watch> | undefined;
+  try {
+    await writeFile(join(root, 'AGENTS.md'), '# 用户原规则\n');
+    await mkdir(join(root, '.product-docs'));
+    let edited = false;
+    watcher = watch(join(root, '.product-docs'), (_event, filename) => {
+      if (!edited && filename?.toString() === 'install-journal.json') {
+        edited = true;
+        writeFileSync(join(root, 'AGENTS.md'), '# 用户原规则\n用户在计划之后补充的内容\n');
+      }
+    });
+    await assert.rejects(initialize(root), /发生变化|恢复冲突/);
+    assert.equal(edited, true);
+    assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /计划之后补充/);
+    assert.match(await readFile(join(root, '.product-docs/install-journal.json'), 'utf8'), /prepared/);
+  } finally { watcher?.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('卸载计划形成后接管技能不会被删除，恢复时明确报告冲突', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-uninstall-cas-'));
+  let watcher: ReturnType<typeof watch> | undefined;
+  try {
+    await initialize(root);
+    const path = join(root, '.agents/skills/manual-video/SKILL.md');
+    let edited = false;
+    watcher = watch(join(root, '.product-docs'), (_event, filename) => {
+      if (!edited && filename?.toString() === 'install-journal.json') {
+        edited = true;
+        const original = readFileSync(path, 'utf8');
+        writeFileSync(path, original + '\n用户在卸载期间接管技能\n');
+      }
+    });
+    await assert.rejects(uninstall(root), /发生变化|恢复冲突/);
+    assert.equal(edited, true);
+    assert.match(await readFile(path, 'utf8'), /卸载期间接管技能/);
+    await assert.rejects(recoverInstallation(root), /恢复冲突/);
+    assert.match(await readFile(join(root, '.product-docs/install-journal.json'), 'utf8'), /prepared/);
+  } finally { watcher?.close(); await rm(root, { recursive: true, force: true }); }
 });

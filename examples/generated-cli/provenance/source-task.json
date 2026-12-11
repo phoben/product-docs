@@ -1,0 +1,27 @@
+{
+  "run_id": "run_d71d85bc-a611-4b15-bb22-f87d62f50928",
+  "kind": "directory",
+  "source_id": "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d",
+  "snapshot_id": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d",
+  "input_files": [
+    {
+      "path": ".gitignore",
+      "hash": "5e30d8f826b6170793361d1654ed48bda3f35a3786c862e23231bf6aae54b2ec",
+      "size": 24,
+      "content": "state.json\n__pycache__/\n"
+    },
+    {
+      "path": "app.py",
+      "hash": "6d6af69402276c0d101e43fb3e34355a35b25aa5bfc5e15c5c792aaa42b7cea1",
+      "size": 2793,
+      "content": "\"\"\"以命令行操作申请与审批的独立样例。\"\"\"\n\nimport argparse\nimport json\nimport os\nfrom pathlib import Path\nimport sys\n\n\ndef main():\n    parser = argparse.ArgumentParser(description=\"申请与审批命令行样例\")\n    parser.add_argument(\"command\", choices=[\"reset\", \"submit\", \"approve\", \"list\", \"report\", \"version\"])\n    parser.add_argument(\"--role\", choices=[\"employee\", \"manager\", \"guest\"], default=\"employee\")\n    parser.add_argument(\"--title\", default=\"\")\n    parser.add_argument(\"--id\", type=int)\n    args = parser.parse_args()\n    state_file = Path(os.environ.get(\"FIXTURE_STATE\", \"state.json\"))\n    variant = os.environ.get(\"FIXTURE_VARIANT\", \"base\")\n    if variant not in {\"base\", \"rename\", \"condition-change\", \"permission-change\"}:\n        return fail(\"未知样例版本\")\n    if args.command == \"version\":\n        return output({\"version\": \"fixture-\" + variant})\n    if args.command == \"reset\":\n        save(state_file, {\"nextId\": 1, \"requests\": []})\n        return output({\"message\": \"演示数据已重置\"})\n    if args.role == \"guest\" or (variant == \"permission-change\" and args.role == \"employee\"):\n        return fail(\"当前角色无权访问申请系统\")\n    state = json.loads(state_file.read_text(encoding=\"utf-8\"))\n    if args.command == \"list\":\n        return output(state[\"requests\"])\n    if args.command == \"report\":\n        return output({\"approved\": sum(item[\"status\"] == \"approved\" for item in state[\"requests\"])})\n    if args.command == \"submit\":\n        title = args.title.strip()\n        if not title:\n            return fail(\"请填写申请内容\")\n        if variant == \"condition-change\" and len(title) < 5:\n            return fail(\"申请内容至少五个字符\")\n        item = {\"id\": state[\"nextId\"], \"title\": title, \"status\": \"pending\"}\n        state[\"nextId\"] += 1\n        state[\"requests\"].append(item)\n        save(state_file, state)\n        return output(item)\n    if args.role != \"manager\":\n        return fail(\"仅主管可以审批\")\n    item = next((item for item in state[\"requests\"] if item[\"id\"] == args.id), None)\n    if item is None:\n        return fail(\"申请不存在\")\n    if item[\"status\"] != \"pending\":\n        return fail(\"申请已审批\")\n    item[\"status\"] = \"approved\"\n    save(state_file, state)\n    return output(item)\n\n\ndef save(path, state):\n    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding=\"utf-8\")\n\n\ndef output(value):\n    print(json.dumps(value, ensure_ascii=False))\n    return 0\n\n\ndef fail(message):\n    print(json.dumps({\"error\": message}, ensure_ascii=False), file=sys.stderr)\n    return 1\n\n\nif __name__ == \"__main__\":\n    try:\n        sys.exit(main())\n    except (OSError, ValueError) as error:\n        sys.exit(fail(\"无法读取或保存演示数据：\" + str(error)))\n"
+    }
+  ],
+  "pending": [
+    "主管审批不属于本次资料范围"
+  ],
+  "runtime": {
+    "command": "python",
+    "build": "fixture-base"
+  }
+}

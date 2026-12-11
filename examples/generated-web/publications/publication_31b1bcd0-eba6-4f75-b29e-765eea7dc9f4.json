@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "kind": "publication",
+  "id": "publication_31b1bcd0-eba6-4f75-b29e-765eea7dc9f4",
+  "audience": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "language": "zh-CN",
+  "input_ids": [
+    "feature_00000000-0000-4000-8000-000000000001",
+    "journey_00000000-0000-4000-8000-000000000001",
+    "step_00000000-0000-4000-8000-000000000001",
+    "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+    "feature_intro",
+    "precondition",
+    "submit_step",
+    "submit_result"
+  ],
+  "input_hashes": {
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+    "README.md": "3506a18985043739999ece46507b07724aff61f7e290c9715bc5f85209ddd4a9"
+  },
+  "documentation_version": "demo-1",
+  "template_version": "print-1.0",
+  "renderer_version": "playwright-1.66.0",
+  "output_base": "project",
+  "outputs": [
+    "build/product-docs/pdf/596fb722-a793-4ef5-a071-ff6537d90cb5/manual.pdf"
+  ],
+  "output_hashes": {
+    "build/product-docs/pdf/596fb722-a793-4ef5-a071-ff6537d90cb5/manual.pdf": "0c31541ed355dad7f6e619bc4e25376dd249c675d9c6bef87b31f2bc59f129ea"
+  },
+  "freshness": "current"
+}

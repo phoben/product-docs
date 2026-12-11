@@ -3,10 +3,12 @@ import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { hosts, probeHost, convertRole, completionRules, type HostName } from '../adapters/hosts/index.ts';
+import { probeDependencies } from '../dependencies/catalog.ts';
+import { detectEgo } from '../dependencies/ego.ts';
 
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
-const skillNames = ['manual-generate', 'manual-site', 'manual-update'];
+const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
 const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
   `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
@@ -14,7 +16,7 @@ const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', ...O
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
-interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string }[]; backup: string }
+interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
 async function text(path: string): Promise<string | undefined> {
   try { return await readFile(path, 'utf8'); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -46,11 +48,28 @@ async function ownerActive(lock: string): Promise<boolean | undefined> {
   }
 }
 
-async function atomicText(target: string, contents: string) {
+async function atomicText(target: string, contents: string, expected?: string | null) {
   await mkdir(dirname(target), { recursive: true });
   const temporary = target + '.' + randomUUID() + '.tmp';
   await writeFile(temporary, contents, { flag: 'wx' });
-  try { await rename(temporary, target); } finally { await rm(temporary, { force: true }); }
+  try {
+    if (expected !== undefined && (await text(target) ?? null) !== expected) throw new Error('文件在计划后发生变化，保留用户内容并停止写入');
+    await rename(temporary, target);
+  } finally { await rm(temporary, { force: true }); }
+}
+
+async function assertOriginals(root: string, changes: Journal['changes']) {
+  for (const change of changes) {
+    if ((await text(await safe(root, change.path)) ?? null) !== change.original) throw new Error(`文件在计划后发生变化，停止覆盖 ${change.path}`);
+  }
+}
+
+async function applyChange(root: string, change: Journal['changes'][number]) {
+  const target = await safe(root, change.path);
+  if ((await text(target) ?? null) !== change.original) throw new Error(`文件在计划后发生变化，停止覆盖 ${change.path}`);
+  if (change.intended === change.original) return;
+  if (change.intended === null) await rm(target, { force: true });
+  else await atomicText(target, change.intended, change.original);
 }
 
 async function loadJournal(root: string): Promise<Journal | undefined> {
@@ -59,8 +78,8 @@ async function loadJournal(root: string): Promise<Journal | undefined> {
   const journal = JSON.parse(contents) as Journal;
   const allowed = ['AGENTS.md', 'CLAUDE.md', ...managedFiles, '.product-docs/install-manifest.json'];
   if (journal.schema_version !== '1.0' || !['prepared', 'committed'].includes(journal.status) || !Array.isArray(journal.changes)
-    || journal.changes.length < 4 || journal.changes.length > allowed.length || new Set(journal.changes.map(item => item.path)).size !== journal.changes.length
-    || journal.changes.some(item => !allowed.includes(item.path) || !(item.original === null || typeof item.original === 'string') || typeof item.intended !== 'string')) {
+    || journal.changes.length < 1 || journal.changes.length > allowed.length || new Set(journal.changes.map(item => item.path)).size !== journal.changes.length
+    || journal.changes.some(item => !allowed.includes(item.path) || !(item.original === null || typeof item.original === 'string') || !(item.intended === null || typeof item.intended === 'string'))) {
     throw new Error('安装恢复日志无效，请保留日志并核实备份');
   }
   return journal;
@@ -74,7 +93,7 @@ async function restoreJournal(root: string, journal: Journal) {
   }
   if (journal.status === 'committed') {
     for (const item of journal.changes) {
-      if (await text(await safe(root, item.path)) !== item.intended) throw new Error(`已提交安装的文件不一致 ${item.path}`);
+      if ((await text(await safe(root, item.path)) ?? null) !== item.intended) throw new Error(`已提交安装的文件不一致 ${item.path}`);
     }
   } else {
     for (const item of [...journal.changes].reverse()) {
@@ -142,13 +161,15 @@ export async function initialize(directory: string, options: { host?: HostName }
     const ruleHashes = manifest?.rules_hashes ?? (manifest ? { 'AGENTS.md': manifest.block_hash } : {});
     const selectedEntry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(host.name).content}${end}`;
     const agentsPath = await safe(root, host.rules);
-    const agents = await text(agentsPath) ?? '';
+    const originalAgents = await text(agentsPath);
+    const agents = originalAgents ?? '';
     const managed = block(agents);
     if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules]))
       throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
     const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: 'zh-CN', ...configured, host: selected, hosts: installedHosts }, null, 2) + '\n';
     const lockContent = JSON.stringify({ schema_version: '1.0', capabilities: [], dependencies: [] }, null, 2) + '\n';
     const changes = new Map<string, string>();
+    const originals = new Map<string, string | undefined>([[host.rules, originalAgents], ['.product-docs/install-manifest.json', saved]]);
     const owned = new Map<string, Owned>((manifest?.files ?? []).map(item => [item.path, item]));
     const inputs = [['product-docs.config.json', config], ['product-docs.lock.json', lockContent]];
     for (const name of skillNames) inputs.push([`${host.skills_directory}/${name}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${name}/SKILL.md`, import.meta.url)), 'utf8')]);
@@ -157,32 +178,29 @@ export async function initialize(directory: string, options: { host?: HostName }
     for (const [relative, contents] of inputs) {
       const target = await safe(root, relative!);
       const original = await text(target);
+      if (relative === 'product-docs.config.json' && original !== existingConfig) throw new Error('项目配置在计划期间发生变化，停止覆盖');
       const ownership = manifest?.files.find(item => item.path === relative);
       if (original !== undefined && (!ownership || hash(original) !== ownership.hash))
         throw new Error(`配置已有用户内容，停止覆盖 ${relative}`);
       const next = relative === 'product-docs.lock.json' ? original ?? contents! : contents!;
       changes.set(relative!, next);
+      originals.set(relative!, original);
       owned.set(relative!, { path: relative!, hash: hash(next) });
     }
     changes.set(host.rules, managed ? agents.slice(0, managed.start) + selectedEntry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + selectedEntry + '\n');
     ruleHashes[host.rules] = hash(selectedEntry);
     changes.set('.product-docs/install-manifest.json', JSON.stringify({ schema_version: '1.0', files: [...owned.values()], block_hash: ruleHashes['AGENTS.md'] ?? hash(selectedEntry), rules_hashes: ruleHashes, hosts: installedHosts }, null, 2) + '\n');
-    const originals = new Map<string, string | undefined>();
     // 完整保留恢复信息，失败时按相反顺序还原已写入文件。
     const backup = join(local, 'backups', randomUUID());
     await mkdir(backup, { recursive: true });
-    for (const [relative] of changes) originals.set(relative, await text(await safe(root, relative)));
     await writeFile(join(backup, 'originals.json'), JSON.stringify(Object.fromEntries(originals.entries()), (_key, value) => value === undefined ? null : value, 2));
     const journal: Journal = { schema_version: '1.0', status: 'prepared', backup,
       changes: [...changes].map(([path, intended]) => ({ path, intended, original: originals.get(path) ?? null })) };
     const journalPath = await safe(root, '.product-docs/install-journal.json');
+    await assertOriginals(root, journal.changes);
     await atomicText(journalPath, JSON.stringify(journal, null, 2));
     try {
-      for (const [relative, contents] of changes) {
-        const target = await safe(root, relative);
-        if (originals.get(relative) === contents) continue;
-        await atomicText(target, contents);
-      }
+      for (const change of journal.changes) await applyChange(root, change);
       journal.status = 'committed';
       await atomicText(journalPath, JSON.stringify(journal, null, 2));
       await rm(journalPath);
@@ -192,6 +210,58 @@ export async function initialize(directory: string, options: { host?: HostName }
     }
     return { status: 'completed', artifacts: [...changes.keys()], backup, message: '已初始化配置、规则和生成与网页技能。实际加载仍需在宿主会话中核验。' };
   } finally { await rm(lock, { recursive: true }); }
+}
+
+export async function uninstall(directory: string) {
+  const root = resolve(directory);
+  const manifestPath = await safe(root, '.product-docs/install-manifest.json');
+  const retainedExternal = ['本机 Node.js 和 Python 环境', '共享浏览器、官方技能及其他外部依赖', '.product-docs 中的工具缓存、锁定依赖和历史备份'];
+  const local = await safe(root, '.product-docs');
+  await mkdir(local, { recursive: true });
+  const lock = await safe(root, '.product-docs/install.lock');
+  await mkdir(lock);
+  try {
+    await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid }));
+    if (await loadJournal(root)) throw new Error('存在未完成事务，请先运行 recover');
+    const saved = await text(manifestPath);
+    if (!saved) return { status: 'completed', retained: [], retained_external: retainedExternal, message: '没有本工具的安装归属记录，未删除任何文件。' };
+    const manifest = JSON.parse(saved) as Manifest;
+    if (manifest.schema_version !== '1.0' || !Array.isArray(manifest.files)) throw new Error('安装清单格式不受支持');
+    const changes: Journal['changes'] = [], retained: string[] = [];
+    for (const file of manifest.files) {
+      if (!managedFiles.includes(file.path)) throw new Error('归属清单含未知文件，停止卸载');
+      const current = await text(await safe(root, file.path));
+      if (current === undefined) continue;
+      if (hash(current) !== file.hash) { retained.push(file.path); continue; }
+      changes.push({ path: file.path, original: current, intended: null });
+    }
+    for (const [path, expected] of Object.entries(manifest.rules_hashes ?? { 'AGENTS.md': manifest.block_hash })) {
+      if (path !== 'AGENTS.md' && path !== 'CLAUDE.md') throw new Error('规则归属未知');
+      const current = await text(await safe(root, path));
+      if (!current) continue;
+      const managed = block(current);
+      if (!managed || hash(managed.value) !== expected) { retained.push(path); continue; }
+      changes.push({ path, original: current, intended: current.slice(0, managed.start) + current.slice(managed.end) });
+    }
+    changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: null });
+    const journal: Journal = { schema_version: '1.0', status: 'prepared', backup: '事务内保存卸载原稿', changes };
+    const journalPath = await safe(root, '.product-docs/install-journal.json');
+    await assertOriginals(root, changes);
+    await atomicText(journalPath, JSON.stringify(journal, null, 2));
+    try {
+      for (const change of changes) await applyChange(root, change);
+      journal.status = 'committed';
+      await atomicText(journalPath, JSON.stringify(journal, null, 2));
+      await rm(journalPath);
+    } catch (error) { await restoreJournal(root, journal); throw error; }
+    return { status: 'completed', retained, retained_external: retainedExternal, message: '已移除未被接管的受管入口，保留产品资料、成品和外部依赖。' };
+  } finally { await rm(lock, { recursive: true }); }
+}
+
+/** 项目入口升级沿用同一受管归属、备份和恢复事务，不接管外部运行环境。 */
+export async function upgrade(directory: string, options: { host?: HostName } = {}) {
+  const result = await initialize(directory, options);
+  return { ...result, message: '已按当前工具版本更新受管入口，外部依赖保持原归属，实际宿主加载仍需核验。' };
 }
 
 export async function doctor(directory: string, options: { host?: HostName } = {}) {
@@ -235,6 +305,14 @@ export async function doctor(directory: string, options: { host?: HostName } = {
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   } catch (error) { issues.push(`无法诊断安装恢复状态：${(error as Error).message}`); }
   const host = probeHost(selected);
+  const sitePython = join(root, '.product-docs', 'tools', 'site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  let python: string | undefined;
+  try { await lstat(sitePython); python = sitePython; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const dependencies = await probeDependencies({ python });
+  const ego = await detectEgo();
   if (Number(process.versions.node.split('.')[0]) !== 24) issues.push('当前仅验证 Node.js 24');
-  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues, message: '技能已安装不等于宿主已加载，生成任务需要宿主接续。' };
+  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego,
+    capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues,
+    message: '已分项探测依赖。浏览器文件存在仍需启动核验，技能已安装仍需宿主加载。复用的外部环境不会因本项目卸载而删除。' };
 }

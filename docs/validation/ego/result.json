@@ -1,0 +1,23 @@
+{
+  "runner": "ego-browser",
+  "guide_version": "2.2.1",
+  "status": "passed",
+  "environment_version": "fixture-base",
+  "observed_roles": [
+    "employee",
+    "manager"
+  ],
+  "actions": [
+    "填写申请内容",
+    "提交申请",
+    "切换主管",
+    "批准申请"
+  ],
+  "expected": "已通过申请数量：1",
+  "observed": "[p1 \"申请与审批样例\" | space \"Product Docs DEP02 local exploration\"(2): 1 managed, 0 untracked — p1* \"申请与审批样例\"]\nroot\n  heading\n    text \"申请工作台\"\n  paragraph\n    text \"版本 fixture-base，当前角色 manager\"\n  container\n    anchor [ref=5, loc=href:/?role=employee, url=http://127.0.0.1:61840/?role=employee]\n      text \"员工\"\n    anchor [ref=6, loc=href:/?role=manager, url=http://127.0.0.1:61840/?role=manager]\n      text \"主管\"\n  form\n    container\n      text \"申请内容\"\n      textbox [ref=7, loc=css:input[name=\"title\"]]\n    button [ref=8, loc=role:button[name=\"提交申请\"]]\n      text \"提交申请\"\n  paragraph\n    text \"Ego真实探索申请 — 已通过\"\n  paragraph\n    text \"已通过申请数量：1\"\n",
+  "screenshots": [
+    "employee.png",
+    "manager.png"
+  ],
+  "collected_at": "2026-12-11T08:58:20.809Z"
+}

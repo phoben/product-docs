@@ -8,6 +8,23 @@ import { compareSnapshots, planImpact, createImpact } from '../src/core/impact.t
 import { createRun } from '../src/core/runs.ts';
 import type { EntityRecord } from '../src/schema/types.ts';
 
+test('多来源影响分析不会因主来源未变化而漏掉第二来源', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-multi-impact-'));
+  try {
+    const first = join(root,'first'), second = join(root,'second');
+    await mkdir(first); await mkdir(second);
+    await writeFile(join(first,'app.txt'),'第一个来源'); await writeFile(join(second,'app.txt'),'第二个来源旧条件');
+    const run = await createRun(root,[first,second]);
+    await writeFile(join(second,'app.txt'),'第二个来源新条件');
+    const result = await createImpact(root,{fromRun:run.run_id});
+    assert.ok('source_impacts' in result);
+    assert.equal(result.status,'needs_agent');
+    assert.equal(result.source_impacts?.length,2);
+    assert.equal(result.unmapped_changes.length,1);
+    assert.equal((result.unmapped_changes[0] as {source_id:string}).source_id,run.sources[1].source_id);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('普通目录两轮变化识别正文差异、删除、新增和有依据的改名', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-diff-'));
   try {

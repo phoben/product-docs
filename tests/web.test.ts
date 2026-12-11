@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
 import { runWebJourney, type WebJourneyPlan } from '../src/adapters/runners/web.ts';
 const { createApplication } = await import('../fixtures/node-web/server.mjs');
@@ -62,4 +64,26 @@ test('运行版本和目标不一致时不执行改变业务数据的动作', as
   const mismatch = await runWebJourney(plan, join(root, 'evidence'));
   assert.equal(mismatch.status, 'blocked');
   assert.equal(mismatch.observed_build_version, null);
+});
+test('只有headless shell可用时实际启动探测仍报告ready，完全缺失时解释原因', async t => {
+  const browsers = dirname(dirname(dirname(chromium.executablePath())));
+  const revision = basename(dirname(dirname(chromium.executablePath()))).match(/\d+$/)?.[0];
+  const shell = (await readdir(browsers)).find(name => name === `chromium_headless_shell-${revision}`);
+  if (!shell) { t.skip('当前环境没有单独的 Chromium headless shell'); return; }
+  const isolated = await mkdtemp(join(tmpdir(), 'pdocs shell-only '));
+  t.after(() => rm(isolated, { recursive: true, force: true }));
+  const module = new URL('../src/adapters/runners/web.ts', import.meta.url).href;
+  const code = `import {access} from 'node:fs/promises';import {chromium} from 'playwright';import {detectWebRunner} from ${JSON.stringify(module)};let full=true;try{await access(chromium.executablePath())}catch{full=false};console.log(JSON.stringify({full,...await detectWebRunner()}))`;
+  const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: isolated } });
+  let child = run();
+  assert.equal(child.status, 0, child.stderr);
+  let result = JSON.parse(child.stdout.trim());
+  assert.equal(result.status, 'missing');
+  assert.match(result.reason, /Chromium 无法启动/);
+  await symlink(join(browsers, shell), join(isolated, shell), process.platform === 'win32' ? 'junction' : 'dir');
+  child = run();
+  assert.equal(child.status, 0, child.stderr);
+  result = JSON.parse(child.stdout.trim());
+  assert.equal(result.full, false);
+  assert.equal(result.status, 'ready', result.reason);
 });

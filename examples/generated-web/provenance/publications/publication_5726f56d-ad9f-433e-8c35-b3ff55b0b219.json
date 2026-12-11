@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0",
+  "renderer": "pptxgenjs-4.0.1",
+  "template_version": "training-1.0",
+  "format": "pptx",
+  "documentation_version": "demo-1",
+  "input_ids": [
+    "feature_00000000-0000-4000-8000-000000000001",
+    "journey_00000000-0000-4000-8000-000000000001",
+    "step_00000000-0000-4000-8000-000000000001",
+    "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+    "feature_intro",
+    "precondition",
+    "submit_step",
+    "submit_result"
+  ],
+  "input_files": [
+    "manifest.json",
+    "catalog.json",
+    "features/requests/feature.json",
+    "features/requests/journeys/submit.json",
+    "README.md",
+    "media/assets.json",
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png"
+  ],
+  "input_hashes": {
+    "manifest.json": "f72ffba71e05f76005fe7a038c58e1a5887f45dad51b80be1723833f7c622ff2",
+    "catalog.json": "d2caa1297b72337c8654e2ed4ca0a857c6a181abe77a0cda5f4757efd8954350",
+    "features/requests/feature.json": "5adaf1d0360b6667301aa36b2e3eb52ac1420a8eb35a888f9648ec7c1be5464a",
+    "features/requests/journeys/submit.json": "ab0c30b8c89341dda27655dd32ce48e186e44bdac270c8b1fe0520ec1b0ea5c8",
+    "README.md": "3506a18985043739999ece46507b07724aff61f7e290c9715bc5f85209ddd4a9",
+    "media/assets.json": "d825355944525c56d7ce0fbba552e7a7d7e20c0893275bacbdf925612565d806",
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095"
+  },
+  "course": {
+    "title": "员工提交申请培训",
+    "audience": [
+      "role_00000000-0000-4000-8000-000000000001"
+    ],
+    "duration_minutes": 2,
+    "feature_ids": [
+      "feature_00000000-0000-4000-8000-000000000001"
+    ],
+    "learning_goals": [
+      "能提交申请并确认待审批结果"
+    ]
+  },
+  "audience": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "output_files": [
+    "training.pptx"
+  ],
+  "output_hashes": {
+    "training.pptx": "01c716f5633b67d1711de0e566b373085f97cf5e078fb332b63a6015f556389c"
+  },
+  "output_root": "build/product-docs/slides/4aa03c2c-e124-4f7f-9b94-b809b06b948b",
+  "actual_output_hashes": {
+    "build/product-docs/slides/4aa03c2c-e124-4f7f-9b94-b809b06b948b/training.pptx": "01c716f5633b67d1711de0e566b373085f97cf5e078fb332b63a6015f556389c"
+  }
+}

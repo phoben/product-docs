@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { buildPdf } from '../src/adapters/renderers/pdf.ts';
+import { buildPdf, detectCjkFont } from '../src/adapters/renderers/pdf.ts';
 import { buildSlides } from '../src/adapters/renderers/slides.ts';
 
 async function setup(t: any) {
@@ -55,6 +55,8 @@ test('PPTX包含可编辑中文、讲者备注和实际图片，并登记范围�
 });
 
 test('PDF生成后能实际抽取中文正文，并记录图片加载和分页复核项', async t => {
+  const font = await detectCjkFont();
+  if (font.status !== 'ready') { t.skip(font.reason); return; }
   const { project, directory } = await setup(t);
   const html = join(project, 'build/product-docs/html/input');
   await mkdir(html, { recursive: true });
@@ -82,6 +84,39 @@ test('PDF生成后能实际抽取中文正文，并记录图片加载和分页�
   assert.match(text, /待审批/);
   assert.equal(result.publication.checks.images[0].loaded, true);
   assert.ok(result.publication.checks.manual_pagination_review);
+  assert.equal(result.publication.font.sha256, font.sha256);
+  assert.equal(result.publication.font.family, font.family);
+  const previous = process.env.PDOCS_CJK_FONT;
+  try {
+    process.env.PDOCS_CJK_FONT = font.file;
+    const explicit = await buildPdf(project, directory, html);
+    const explicitTask = getDocument({ data: new Uint8Array(await readFile(join(explicit.output, 'manual.pdf'))), useSystemFonts: true, disableFontFace: true });
+    const explicitDocument = await explicitTask.promise;
+    let explicitText = '';
+    for (let i = 1; i <= explicitDocument.numPages; i++) explicitText += (await (await explicitDocument.getPage(i)).getTextContent()).items.map((item: any) => item.str ?? '').join('');
+    await explicitTask.destroy();
+    assert.match(explicitText, /采购办公用品/);
+    assert.equal(explicit.publication.font.source, 'explicit');
+  } finally {
+    if (previous === undefined) delete process.env.PDOCS_CJK_FONT;
+    else process.env.PDOCS_CJK_FONT = previous;
+  }
+});
+
+test('显式字体不存在或文件无中文字形时停止中文PDF输出', async t => {
+  const { project, directory } = await setup(t);
+  const previous = process.env.PDOCS_CJK_FONT;
+  try {
+    process.env.PDOCS_CJK_FONT = join(project, 'missing.ttf');
+    assert.equal((await detectCjkFont()).status, 'missing');
+    await assert.rejects(buildPdf(project, directory), (error: any) => error.code === 'PDF_CJK_FONT_UNAVAILABLE' && /中文字体/.test(error.message));
+    await writeFile(join(project, 'not-a-font.ttf'), 'font without CJK glyphs');
+    process.env.PDOCS_CJK_FONT = join(project, 'not-a-font.ttf');
+    assert.equal((await detectCjkFont()).status, 'missing');
+  } finally {
+    if (previous === undefined) delete process.env.PDOCS_CJK_FONT;
+    else process.env.PDOCS_CJK_FONT = previous;
+  }
 });
 
 test('未知课程角色和带符号链接的成品目录均不能写入', async t => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
+import { documentationDirectory } from './config.ts';
 
 export interface Suggestion {
   business_impact: string;
@@ -41,7 +42,8 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 
 async function stateFile(root: string) {
   let directory = await realpath(root);
-  for (const part of ['docs', 'product', 'provenance', 'events']) {
+  const path = relative(directory, await documentationDirectory(root));
+  for (const part of [...path.split(sep).filter(Boolean), 'provenance', 'events']) {
     directory = join(directory, part);
     try { if ((await lstat(directory)).isSymbolicLink()) throw new Error('事件状态目录不能是符号链接'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

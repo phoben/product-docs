@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
-  "description": "通用产品资料工具的开发框架",
+  "description": "本地优先的产品资料生成、维护和培训成品工具",
   "type": "module",
   "engines": {
     "node": ">=24 <25"
@@ -34,6 +34,9 @@
     "templates",
     "README.md",
     "LICENSE",
-    "third-party"
+    "third-party",
+    "docs",
+    "examples",
+    "product_docs_implementation_plan_v1.md"
   ]
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { validatePackage } from '../../schema/index.ts';
-import { publicationDirectory } from './pdf.ts';
+import { publicationDirectory } from './common.ts';
 
 export interface VideoScene { step_id: string; text_ref: { file: string; block_id: string }; asset_id: string; duration_seconds: number }
 export interface Storyboard { schema_version: '1.0'; title: string; audience: string[]; scenes: VideoScene[] }
@@ -65,7 +65,7 @@ export async function buildVideo(project: string, packageDirectory: string, stor
   const publication = { schema_version: '1.0', format: 'video', renderer: 'playwright-recording-1.66.0', template_version: 'subtitle-1.0',
     documentation_version: manifest.documentation_version, input_ids: [...inputs], input_files: [...files], input_hashes,
     output_files: ['training.webm', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.webm': hash(await readFile(join(output, 'training.webm'))) },
-    scenes: storyboard.scenes, mode: 'subtitles', nominal_duration_seconds: elapsed, alignment: '录制启动和切换存在额外帧，外部字幕时间轴需要成品复核' };
+    scenes: storyboard.scenes, audience: storyboard.audience, mode: 'subtitles', nominal_duration_seconds: elapsed, alignment: '录制启动和切换存在额外帧，外部字幕时间轴需要成品复核' };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
   return { status: 'completed', output, publication, message: '字幕讲解视频已生成，分镜文字来自已核验步骤。录制时长与外部字幕对齐仍需复核。' };
 }

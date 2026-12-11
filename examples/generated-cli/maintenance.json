@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "kind": "maintenance",
+  "revision": 0,
+  "scopes": [
+    {
+      "scope_id": "feature_8a4c1098-957a-4757-872b-73134e90a742",
+      "analyzed_through": {
+        "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d"
+      },
+      "documented_through": {
+        "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d"
+      },
+      "verified_through": {
+        "sources": {
+          "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d"
+        },
+        "environment_id": "environment_9b009010-cf36-4522-be58-b818c5c58a73",
+        "environment_version": "fixture-base"
+      },
+      "pending_changes": []
+    }
+  ]
+}

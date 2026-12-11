@@ -1,0 +1,40 @@
+import { appendFile, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { assertCodexHookInput } from '../adapters/hosts/hooks.ts';
+import { handleLifecycleEvent, type LifecycleEvent } from './events.ts';
+import { documentationDirectory } from './config.ts';
+
+/** 只读取预先保存的检查点，不扫描代码或启动浏览器、模型和渲染器。 */
+export async function executeCodexHook(project: string, input: unknown) {
+  assertCodexHookInput(project, input);
+  const root = await realpath(project);
+  const key = createHash('sha256').update(root).digest('hex');
+  let checkpoint: Partial<LifecycleEvent> = {};
+  const docs = await documentationDirectory(root);
+  const directory = join(docs, 'provenance/hooks');
+  for (const path of [join(docs, 'provenance'), directory, join(directory, 'checkpoint.json'), join(directory, 'native-events.jsonl')]) {
+    try { if ((await lstat(path)).isSymbolicLink()) throw new Error('Hook 检查点不能是符号链接'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  try {
+    checkpoint = JSON.parse(await readFile(join(directory, 'checkpoint.json'), 'utf8'));
+    if (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint)) throw new Error('Hook 检查点必须是对象');
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const event: LifecycleEvent = {
+    kind: input.hook_event_name, session_id: input.session_id, project_id: `project_${key}`, worktree_id: `worktree_${key}`,
+    pending_runs: checkpoint.pending_runs, fingerprint: checkpoint.fingerprint, scope: checkpoint.scope, suggestion: checkpoint.suggestion,
+    origin: checkpoint.origin, stop_hook_active: input.stop_hook_active,
+  };
+  const result = await handleLifecycleEvent(root, event);
+  await mkdir(directory, { recursive: true });
+  await appendFile(join(directory, 'native-events.jsonl'), JSON.stringify({ schema_version: '1.0', event: event.kind, session_id: event.session_id, received_at: new Date().toISOString(), status: result.status }) + '\n');
+  if (event.kind === 'SessionEnd') return { stdout: '', result };
+  const reminders = result.reminders.map(reminder => `${reminder.business_impact} 建议${reminder.actions.join('、')}。`);
+  const pending = result.pending_runs.length ? `仍有 ${result.pending_runs.length} 项产品资料任务待处理。` : '';
+  const message = [...reminders, pending].filter(Boolean).join('\n').slice(0, 2000);
+  const output = event.kind === 'SessionStart' && message
+    ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: message } }
+    : message ? { continue: true, systemMessage: message } : { continue: true };
+  return { stdout: JSON.stringify(output) + '\n', result };
+}

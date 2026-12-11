@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "kind": "runbook",
+  "runner": "cli",
+  "actions": [
+    {
+      "id": "submit",
+      "operation": "执行 python app.py submit --title 采购办公用品",
+      "assertions": [
+        {
+          "id": "pending",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "expected": "命令成功，状态为 pending"
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "operation": "执行 python app.py list",
+      "assertions": [
+        {
+          "id": "listed",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "expected": "返回申请内容采购办公用品"
+        },
+        {
+          "id": "listed-status",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "expected": "返回状态 pending"
+        }
+      ]
+    }
+  ]
+}

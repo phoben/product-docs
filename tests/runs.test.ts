@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { captureLocalSource, exclusionReason } from '../src/adapters/sources/local.ts';
-import { createRun, resumeRun, submitRun } from '../src/core/runs.ts';
+import { createRun, readRun, resumeRun, submitRun } from '../src/core/runs.ts';
+import { configuredSources } from '../src/core/config.ts';
 
 test('普通目录快照固定业务配置并解释凭据、依赖和输出的排除', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-source-'));
@@ -116,5 +117,95 @@ test('首次提交允许仅有历史目录，缺失清单的现行正文仍须�
     await preparePackage(next.task.allowed_output, next.source.source_id, next.source.snapshot_id);
     await assert.rejects(submitRun(root, next.run_id, next.task.allowed_output), /既有资料缺少/);
     assert.equal(await readFile(join(root, 'docs/product/README.md'), 'utf8'), '人工编写的现行说明');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+async function twoSources() {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-multi-source-'));
+  for (const name of ['sales', 'warehouse']) {
+    await mkdir(join(root, name));
+    await writeFile(join(root, name, 'app.js'), '相同文件名和初始内容');
+  }
+  return root;
+}
+
+test('配置显式列出多个来源，同名文件保留各自稳定身份', async () => {
+  const root = await twoSources();
+  try {
+    await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: 'docs/product', sources: [{ path: 'sales' }, { path: 'warehouse' }] }));
+    const inputs = await configuredSources(root);
+    assert.deepEqual(inputs, [join(root, 'sales'), join(root, 'warehouse')]);
+    const first = await createRun(root, inputs);
+    assert.equal(first.sources.length, 2);
+    assert.equal(first.source.source_id, first.sources[0].source_id);
+    assert.notEqual(first.sources[0].source_id, first.sources[1].source_id);
+    assert.equal(first.sources[0].files[0].path, first.sources[1].files[0].path);
+    assert.equal(Object.keys(first.task.source_versions).length, 2);
+    const reversed = await createRun(root, [...inputs].reverse());
+    assert.equal(reversed.sources[1].source_id, first.sources[0].source_id);
+    assert.equal(reversed.sources[0].source_id, first.sources[1].source_id);
+    await assert.rejects(createRun(root, [inputs[0], inputs[0]]), /不能.*重复/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('只修改第二来源时恢复也会受阻，完整原快照仍保留', async () => {
+  const root = await twoSources();
+  try {
+    const run = await createRun(root, ['sales', 'warehouse']);
+    assert.equal((await resumeRun(root, run.run_id)).status, 'needs_agent');
+    await writeFile(join(root, 'warehouse/app.js'), '仓库增加了审批条件');
+    const result = await resumeRun(root, run.run_id);
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.diagnostics.length, 1);
+    assert.equal(result.diagnostics[0].location, run.sources[1].source_id);
+    assert.equal(result.source.snapshot_id, run.source.snapshot_id);
+    assert.equal(result.sources[1].files[0].content, '相同文件名和初始内容');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('提交资料必须完整匹配所有来源版本，不能仅提交主来源', async () => {
+  const root = await twoSources();
+  try {
+    const run = await createRun(root, ['sales', 'warehouse']);
+    await preparePackage(run.task.allowed_output, run.source.source_id, run.source.snapshot_id);
+    const missing = await submitRun(root, run.run_id, run.task.allowed_output);
+    assert.equal(missing.status, 'blocked');
+    assert.ok(missing.diagnostics.some(item => item.code === 'source_version_mismatch'));
+    const next = await createRun(root, ['sales', 'warehouse']);
+    await preparePackage(next.task.allowed_output, next.source.source_id, next.source.snapshot_id);
+    const manifestPath = join(next.task.allowed_output, 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.sources = next.sources.map(source => ({ source_id: source.source_id, version: source.snapshot_id }));
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    assert.equal((await submitRun(root, next.run_id, next.task.allowed_output)).status, 'completed');
+    await rm(join(root, '.product-docs/runs'), { recursive: true });
+    const durable = await readRun(root, next.run_id);
+    assert.equal(durable.sources.length, 2);
+    assert.deepEqual(durable.task.source_versions, next.task.source_versions);
+    const wrong = await createRun(root, ['sales', 'warehouse']);
+    await preparePackage(wrong.task.allowed_output, wrong.source.source_id, wrong.source.snapshot_id);
+    const wrongManifestPath = join(wrong.task.allowed_output, 'manifest.json');
+    const wrongManifest = JSON.parse(await readFile(wrongManifestPath, 'utf8'));
+    wrongManifest.sources.push({ source_id: wrong.sources[1].source_id, version: '不是本任务固定版本' });
+    await writeFile(wrongManifestPath, JSON.stringify(wrongManifest));
+    assert.ok((await submitRun(root, wrong.run_id, wrong.task.allowed_output)).diagnostics.some(item => item.code === 'source_version_mismatch'));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('既有单来源任务补齐来源数组，缺省配置仍以项目根为来源', async () => {
+  const root = await twoSources();
+  try {
+    assert.deepEqual(await configuredSources(root), [root]);
+    const run = await createRun(root, 'sales');
+    const path = join(root, '.product-docs/runs', run.run_id, 'run.json');
+    const legacy = JSON.parse(await readFile(path, 'utf8'));
+    delete legacy.sources;
+    delete legacy.task.source_versions;
+    await writeFile(path, JSON.stringify(legacy));
+    const restored = await readRun(root, run.run_id);
+    assert.equal(restored.sources.length, 1);
+    assert.deepEqual(restored.task.source_versions, { [run.source.source_id]: run.source.snapshot_id });
+    await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', sources: [] }));
+    await assert.rejects(configuredSources(root), /非空本地路径列表/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

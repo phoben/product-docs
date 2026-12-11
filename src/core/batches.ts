@@ -5,6 +5,7 @@ import { lstat, mkdir, open, readFile, realpath, rm, writeFile, rename } from 'n
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { validatePackage } from '../schema/index.ts';
 import { applyProgress, createMaintenance, createScope, readMaintenance, saveMaintenance, sameSources, type SourceVersion, type ProgressPhase, type VerificationVersion } from './state.ts';
+import { documentationDirectory } from './config.ts';
 
 const execute = promisify(execFile);
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -57,7 +58,7 @@ async function context(directory: string) {
     const git = await execute('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' });
     common = await realpath(resolve(root, git.stdout.trim()));
   } catch { /* 无 Git 时以当前项目为共享锁范围。 */ }
-  const packageRoot = await safe(root, 'docs/product');
+  const packageRoot = await safe(root, relative(root, await documentationDirectory(root)).split(sep).join('/'));
   const lockRoot = await safe(common, '.product-docs/batch-locks');
   await mkdir(lockRoot, { recursive: true });
   return { root, packageRoot, lockRoot, project_key: hash(common), worktree_key: hash(root) };
@@ -66,7 +67,7 @@ const planHash = (items: BatchItemInput[]) => hash(JSON.stringify(items.map(item
 function validId(id: string) { if (!/^batch_[0-9a-f-]{36}$/.test(id)) throw new Error('批次编号无效'); }
 async function batchFile(ctx: Awaited<ReturnType<typeof context>>, id: string) {
   validId(id);
-  return safe(ctx.root, `docs/product/provenance/batches/${id}.json`);
+  return safe(ctx.packageRoot, `provenance/batches/${id}.json`);
 }
 async function atomic(file: string, value: unknown) {
   const temporary = file + '.' + randomUUID() + '.tmp';
@@ -215,7 +216,7 @@ export async function mergeBatchProgress(directory: string, id: string, baseRevi
   const ctx = await context(directory);
   return locked(join(ctx.lockRoot, 'global-merge.lock'), async () => locked(batchLock(ctx, id), async () => {
     const batch = await load(ctx, id);
-    const stateFile = await safe(ctx.root, 'docs/product/maintenance.json');
+    const stateFile = await safe(ctx.packageRoot, 'maintenance.json');
     let state;
     try { state = await readMaintenance(stateFile); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; state = createMaintenance(); await saveMaintenance(stateFile, state, null); }

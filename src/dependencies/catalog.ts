@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 
 export interface DependencyDefinition {
   id: string;
@@ -11,7 +13,9 @@ export interface DependencyDefinition {
 }
 export const capabilityCatalog: Record<string, string[]> = {
   markdown: ['node'], site: ['node', 'python', 'mkdocs'], web: ['node', 'playwright', 'chromium'],
-  video: ['node', 'remotion-skill', 'remotion-runtime'], ego: ['ego-skill', 'ego-runtime'],
+  pdf: ['node', 'python', 'mkdocs', 'playwright', 'chromium'], slides: ['node', 'pptxgenjs'],
+  video: ['node', 'playwright', 'chromium'], 'video-subtitles': ['node', 'playwright', 'chromium'],
+  'video-remotion': ['node', 'remotion-skill', 'remotion-runtime'], ego: ['ego-skill', 'ego-runtime'],
 };
 export const dependencyCatalog: Record<string, DependencyDefinition> = {
   node: { id: 'node', kind: 'runtime', source: 'https://nodejs.org/', version: '24.x', license: 'MIT', required: true },
@@ -19,6 +23,7 @@ export const dependencyCatalog: Record<string, DependencyDefinition> = {
   mkdocs: { id: 'mkdocs', kind: 'runtime', source: 'https://www.mkdocs.org/', version: '1.6.1', license: 'BSD-2-Clause', required: true },
   playwright: { id: 'playwright', kind: 'runtime', source: 'https://playwright.dev/', version: '1.66.0', license: 'Apache-2.0', required: true },
   chromium: { id: 'chromium', kind: 'runtime', source: 'https://playwright.dev/', version: '配套 Playwright 浏览器修订', license: 'Chromium 第三方声明', required: true },
+  pptxgenjs: { id: 'pptxgenjs', kind: 'runtime', source: 'https://gitbrent.github.io/PptxGenJS/', version: '4.0.1', license: 'MIT', required: true },
   'ego-skill': { id: 'ego-skill', kind: 'skill', source: 'https://github.com/citrolabs/ego-lite', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: false },
   'ego-runtime': { id: 'ego-runtime', kind: 'runtime', source: 'https://github.com/citrolabs/ego-lite', version: '独立探测应用版本', license: '应用分发许可需独立核对', required: false },
   'remotion-skill': { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: true },
@@ -36,6 +41,22 @@ export interface ProbeResult { id: string; kind: 'runtime' | 'skill'; status: 'm
 function execute(command: string, args: string[]) {
   const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 10000 });
   return result.status === 0 ? (result.stdout || result.stderr).trim() : undefined;
+}
+async function installedPackageVersion(name: string) {
+  const require = createRequire(import.meta.url);
+  try {
+    let directory = dirname(require.resolve(name));
+    for (let depth = 0; depth < 6; depth++) {
+      try {
+        const metadata = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+        if (metadata.name === name && typeof metadata.version === 'string') return metadata.version as string;
+      } catch { /* 包导出可能隐藏元数据，沿实际入口向上查找。 */ }
+      const parent = dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+  } catch { /* 没有安装时返回缺失，不下载或改变现有环境。 */ }
+  return undefined;
 }
 export async function probeDependencies(options: { python?: string; skillPaths?: Record<string, string> } = {}): Promise<ProbeResult[]> {
   const results: ProbeResult[] = [];
@@ -67,8 +88,12 @@ export async function probeDependencies(options: { python?: string; skillPaths?:
       catch { results.push({ id, kind: 'skill', status: 'missing', location: path }); }
     } else results.push({ id, kind: 'skill', status: 'missing', reason: '未提供已登记的技能位置' });
   }
-  results.push({ id: 'ego-runtime', kind: 'runtime', status: 'blocked', reason: '尚未接入应用会话探测' },
-    { id: 'remotion-runtime', kind: 'runtime', status: 'blocked', reason: '视频渲染运行时尚未准备' });
+  const pptxVersion = await installedPackageVersion('pptxgenjs');
+  results.push({ id: 'pptxgenjs', kind: 'runtime', version: pptxVersion,
+    status: !pptxVersion ? 'missing' : pptxVersion === dependencyCatalog.pptxgenjs.version ? 'compatible' : 'blocked' });
+  const remotionVersion = await installedPackageVersion('remotion');
+  results.push({ id: 'ego-runtime', kind: 'runtime', status: 'blocked', reason: '应用操作由独立的 ego 探测和真实探索验证' },
+    { id: 'remotion-runtime', kind: 'runtime', version: remotionVersion, status: remotionVersion ? 'installed' : 'missing', reason: '包版本探测不代表渲染器、配套浏览器及许可条件已核验' });
   return results;
 }
 export function chooseInstallation(probe: ProbeResult) {

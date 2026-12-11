@@ -1,5 +1,5 @@
 import { chromium, type Page } from 'playwright';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -57,8 +57,14 @@ export interface WebJourneyResult {
 }
 
 export async function detectWebRunner(): Promise<{ status: 'ready' | 'missing'; reason?: string }> {
-  try { await access(chromium.executablePath()); return { status: 'ready' }; }
-  catch { return { status: 'missing', reason: '缺少 Chromium，请执行 npx playwright install chromium。' }; }
+  let browser;
+  try {
+    // headless shell 和完整 Chromium 是两种有效安装，实际启动同时能发现系统库缺失。
+    browser = await chromium.launch({ headless: true, timeout: 15000 });
+    return { status: 'ready' };
+  } catch (error) {
+    return { status: 'missing', reason: `Chromium 无法启动，请核对浏览器安装及系统库。${error instanceof Error ? error.message : '未知启动错误'}` };
+  } finally { await browser?.close(); }
 }
 
 function environmentURL(path: string, base: string): string {

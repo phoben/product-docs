@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "kind": "catalog",
+  "feature_ids": [
+    "feature_8a4c1098-957a-4757-872b-73134e90a742"
+  ],
+  "journey_ids": [
+    "journey_299a08f6-942c-4ea7-a38e-74bd71e1d2eb"
+  ],
+  "roles": [
+    {
+      "id": "role_5ec2e900-ec92-4e79-81c1-93a4b90b00fb",
+      "name": "员工"
+    }
+  ]
+}

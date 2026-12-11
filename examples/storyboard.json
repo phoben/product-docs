@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "title": "员工提交申请",
+  "audience": [
+    "role_00000000-0000-4000-8000-000000000001"
+  ],
+  "scenes": [
+    {
+      "step_id": "step_00000000-0000-4000-8000-000000000001",
+      "text_ref": {
+        "file": "README.md",
+        "block_id": "submit_step"
+      },
+      "asset_id": "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+      "duration_seconds": 3
+    }
+  ]
+}

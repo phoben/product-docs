@@ -1,7 +1,7 @@
 {
-  "run_id": "run_403d636d-0010-472c-bc1b-917ae6617a21",
+  "run_id": "run_0e7c8b87-00a1-4532-a8fc-1ee57a51f1a3",
   "source_id": "source_8f777d03-b03c-456a-8e7d-ae10310af965",
-  "snapshot_id": "snapshot_8e1dff0fedf7f6cba3721ee033f738832fc20163870a6c61f6946d80619afba7",
+  "snapshot_id": "snapshot_3a8c636ffb38db28a8e64c04410ad9d8d938b2779b549d787f013efacb67100e",
   "intent": "full",
   "scope": [
     "员工提交申请"

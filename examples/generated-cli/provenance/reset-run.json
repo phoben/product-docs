@@ -1,0 +1,33 @@
+{
+  "run_id": "run_f17b9a6b-9b9d-4783-a090-e87083b4f70b",
+  "journey_id": "journey_e144622b-c9e8-405f-91c7-d404b0c9d964",
+  "runner": "cli",
+  "status": "passed",
+  "role": "role_5ec2e900-ec92-4e79-81c1-93a4b90b00fb",
+  "environment_id": "environment_9b009010-cf36-4522-be58-b818c5c58a73",
+  "source_versions": {
+    "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d"
+  },
+  "observed_build_version": "fixture-base",
+  "collected_at": "2026-12-11T09:22:09.370Z",
+  "steps": [
+    {
+      "step_id": "step_a6a10d77-50df-4bc8-b074-5e28c03f6196",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "reset",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "precondition"
+          },
+          "passed": true
+        }
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "edeb669f2c19a26bd31dfa4e9b976ce2e9d7419eb28f6e47e01c5ee0ae7a9699",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "timed_out": false
+    }
+  ]
+}

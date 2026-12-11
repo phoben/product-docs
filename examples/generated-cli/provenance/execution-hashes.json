@@ -1,0 +1,7 @@
+{
+  "algorithm": "sha256",
+  "files": {
+    "cli-run.json": "003b5ace8ba202757bf20f02e987fbedc983f77ea64c47685cff2939fcf40b9d",
+    "reset-run.json": "797c20ca7d03947c65d8b48cc9024800b96116f9717bb4c9ae732f89214666be"
+  }
+}

@@ -14,6 +14,9 @@ test('能力解析去重，复用环境不接管归属，未核对的技能需�
   assert.equal(chooseInstallation({ id: 'ego-skill', kind: 'skill', status: 'installed' }).strategy, 'review');
   assert.equal(chooseInstallation({ id: 'python', kind: 'runtime', status: 'compatible' }).owned, false);
   assert.throws(() => resolveCapability(['not-real']), /未知能力/);
+  assert.deepEqual(resolveCapability(['video-subtitles']).map(item => item.id), ['node', 'playwright', 'chromium']);
+  assert.ok(resolveCapability(['video-remotion']).some(item => item.id === 'remotion-skill'));
+  assert.deepEqual(resolveCapability(['slides']).map(item => item.id), ['node', 'pptxgenjs']);
   const lock = createDependencyLock(['site'], [{ id: 'node', kind: 'runtime', status: 'compatible', version: 'v24.19.0' }]);
   assert.equal(lock.status, 'blocked');
   assert.equal(lock.dependencies.find(item => item.id === 'mkdocs')?.resolved_version, null);

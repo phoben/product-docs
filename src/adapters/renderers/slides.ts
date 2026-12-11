@@ -3,7 +3,7 @@ import { readFile, writeFile, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
-import { publicationDirectory } from './pdf.ts';
+import { publicationDirectory } from './common.ts';
 
 export interface CourseInput {
   title: string;
@@ -47,6 +47,13 @@ export async function buildSlides(project: string, packageDirectory: string, cou
     && (entity.value.role_ids as string[]).some(role => course.audience.includes(role))) {
     selected.add(entity.id); references(entity.value);
     for (const step of entity.value.steps as any[]) selected.add(step.id);
+  }
+  for (const role of course.audience) {
+    const supportsFeature = [...selected].some(id => checked.entities.get(id)?.kind === 'feature'
+      && (checked.entities.get(id)!.value.role_ids as string[]).includes(role));
+    const supportsJourney = [...selected].some(id => checked.entities.get(id)?.kind === 'journey'
+      && (checked.entities.get(id)!.value.role_ids as string[]).includes(role));
+    if (!supportsFeature || !supportsJourney) throw new Error('所选功能和流程没有覆盖课程的每个受众角色。');
   }
   const output = await publicationDirectory(project, 'slides');
   // 上游类型声明在 NodeNext 下多包了一层 default，运行时导出仍为构造函数。
@@ -95,7 +102,7 @@ export async function buildSlides(project: string, packageDirectory: string, cou
   for (const file of files) input_hashes[file] = hash(await readFile(join(root, file)));
   const publication = { schema_version: '1.0', renderer: 'pptxgenjs-4.0.1', template_version: 'training-1.0', format: 'pptx',
     documentation_version: manifest.documentation_version, input_ids: [...selected, ...blockIds], input_files: [...files], input_hashes,
-    course, output_files: ['training.pptx'], output_hashes: { 'training.pptx': hash(await readFile(join(output, 'training.pptx'))) } };
+    course, audience: course.audience, output_files: ['training.pptx'], output_hashes: { 'training.pptx': hash(await readFile(join(output, 'training.pptx'))) } };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
   return { status: 'completed', output, publication, message: '已生成可编辑课件与讲者备注，请按课程目标复核节奏。' };
 }

@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0",
+  "renderer": "playwright-1.66.0",
+  "template_version": "print-1.0",
+  "format": "pdf",
+  "documentation_version": "demo-1",
+  "input_ids": [
+    "feature_00000000-0000-4000-8000-000000000001",
+    "journey_00000000-0000-4000-8000-000000000001",
+    "step_00000000-0000-4000-8000-000000000001",
+    "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+    "feature_intro",
+    "precondition",
+    "submit_step",
+    "submit_result"
+  ],
+  "input_files": [
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png",
+    "README.md"
+  ],
+  "input_hashes": {
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+    "README.md": "3506a18985043739999ece46507b07724aff61f7e290c9715bc5f85209ddd4a9"
+  },
+  "html_input_hashes": {
+    "index.html": "684ec3661fc88a3e9b5e88370d130bd3b8f4cfeed6c528979bd22138d4769375",
+    "css/fontawesome.min.css": "8eb5b44ce5971a501e5a17954c464b80aba0c4604675b5603a7f456459af88a1",
+    "css/brands.min.css": "321e5ebea077d3b3be03f5b0218ceab2259cf6e93035aa8644e7970a054fd687",
+    "css/bootstrap.min.css": "51600b05b09b6cceb8f4865afeb61320b0e69df73e7d7b99410d9ac18042848b",
+    "css/solid.min.css": "b8afa4243dd1bf735f512708da5335b0ed314d9e58a0a1cf1b781250cf5fb004",
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+    "css/v4-font-face.min.css": "8698ebb2a30433065f31e392cf0e56a7fbe97798da673163606242c7ca85aee6",
+    "css/base.css": "0dae4dbc308f8eb108946a660d1ec829a1fcb4baca07d7ea17f14244bd8f8a91",
+    "img/grid.png": "6e2a58503494a708105ac646d3af5c08c8c890325bb781a257d10f91ff968a9c",
+    "webfonts/fa-solid-900.woff2": "9fc85f3a4544ab0d570c7f8f9bbb88db8d92c359b2707580ea8b07c75673eae2"
+  },
+  "output_files": [
+    "manual.pdf"
+  ],
+  "output_hashes": {
+    "manual.pdf": "0c31541ed355dad7f6e619bc4e25376dd249c675d9c6bef87b31f2bc59f129ea"
+  },
+  "font": {
+    "family": "Microsoft YaHei",
+    "file_name": "msyh.ttc",
+    "sha256": "d79c55e68b1131eea0cc1c47be4f572d964f28c682e143db2ad09c1e4cb07a3f",
+    "source": "system",
+    "cjk_required": true
+  },
+  "checks": {
+    "chapters": 1,
+    "images": [
+      {
+        "loaded": true,
+        "width": 1280,
+        "height": 800
+      }
+    ],
+    "character_count": 227,
+    "page_format": "A4",
+    "manual_pagination_review": "待人工逐页检查孤行和表格跨页"
+  },
+  "output_root": "build/product-docs/pdf/596fb722-a793-4ef5-a071-ff6537d90cb5",
+  "actual_output_hashes": {
+    "build/product-docs/pdf/596fb722-a793-4ef5-a071-ff6537d90cb5/manual.pdf": "0c31541ed355dad7f6e619bc4e25376dd249c675d9c6bef87b31f2bc59f129ea"
+  }
+}

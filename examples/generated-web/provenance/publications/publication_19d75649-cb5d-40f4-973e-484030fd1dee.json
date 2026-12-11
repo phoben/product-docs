@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "format": "video",
+  "renderer": "remotion-4.0.549",
+  "template_version": "frame-caption-1.0",
+  "documentation_version": "demo-1",
+  "input_ids": [
+    "step_00000000-0000-4000-8000-000000000001",
+    "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+    "submit_step"
+  ],
+  "input_files": [
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png",
+    "README.md"
+  ],
+  "input_hashes": {
+    "media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+    "README.md": "3506a18985043739999ece46507b07724aff61f7e290c9715bc5f85209ddd4a9"
+  },
+  "output_files": [
+    "training.mp4",
+    "captions.vtt",
+    "storyboard.json"
+  ],
+  "output_hashes": {
+    "training.mp4": "ddfc12fee58c1f92cb3a2242d3b8da0599d2dc629c711fda9f8a79f05626bdff"
+  },
+  "runtime_lock_sha256": "8a262c94659568e88cc9116fe2daa8fb842cd728b7cc67486769504959f7c24c",
+  "official_skill_commit": "95b307d6c8b2de01548b5c8f8a1e396c18c83bbd",
+  "scenes": [
+    {
+      "step_id": "step_00000000-0000-4000-8000-000000000001",
+      "text_ref": {
+        "file": "README.md",
+        "block_id": "submit_step"
+      },
+      "asset_id": "asset_0679beae-96fb-435b-9916-6ee8ddf9491a",
+      "duration_seconds": 3
+    }
+  ],
+  "fps": 30,
+  "duration_in_frames": 90,
+  "mode": "subtitles",
+  "license_use": "individual-research",
+  "browser": {
+    "executable": "C:\\Users\\NINGMEI\\AppData\\Local\\ms-playwright\\chromium-1259\\chrome-win64\\chrome.exe",
+    "version": "160.0.8195.19",
+    "compatibility": "rendered"
+  },
+  "output_root": "build/product-docs/remotion/c505207f-78f1-4469-acd8-a896be19075d",
+  "actual_output_hashes": {
+    "build/product-docs/remotion/c505207f-78f1-4469-acd8-a896be19075d/training.mp4": "ddfc12fee58c1f92cb3a2242d3b8da0599d2dc629c711fda9f8a79f05626bdff",
+    "build/product-docs/remotion/c505207f-78f1-4469-acd8-a896be19075d/captions.vtt": "4d341461127d1d196d4eab36b34d59eee328af1ccfb61b78e7d754d1ebbea9eb",
+    "build/product-docs/remotion/c505207f-78f1-4469-acd8-a896be19075d/storyboard.json": "4e4cd34faaba67fb88277c3790e07e860244936a4f085f1741320d63ba91a5e2"
+  }
+}

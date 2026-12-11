@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "kind": "feature",
+  "id": "feature_8a4c1098-957a-4757-872b-73134e90a742",
+  "name": "命令行提交申请",
+  "parent_id": null,
+  "role_ids": [
+    "role_5ec2e900-ec92-4e79-81c1-93a4b90b00fb"
+  ],
+  "entries": [
+    "python app.py submit"
+  ],
+  "journey_ids": [
+    "journey_299a08f6-942c-4ea7-a38e-74bd71e1d2eb"
+  ],
+  "text_ref": {
+    "file": "README.md",
+    "block_id": "feature_intro"
+  },
+  "lifecycle": "active"
+}

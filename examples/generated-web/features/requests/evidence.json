@@ -8,7 +8,7 @@
       "id": "evidence_00000000-0000-4000-8000-000000000001",
       "type": "observation",
       "source_id": "source_8f777d03-b03c-456a-8e7d-ae10310af965",
-      "source_version": "snapshot_8e1dff0fedf7f6cba3721ee033f738832fc20163870a6c61f6946d80619afba7",
+      "source_version": "snapshot_3a8c636ffb38db28a8e64c04410ad9d8d938b2779b549d787f013efacb67100e",
       "location": {
         "file": "server.mjs",
         "locator": "createApplication / POST /api/requests"
@@ -24,7 +24,7 @@
       "environment_id": "environment_00000000-0000-4000-8000-000000000001",
       "environment_build_version": "fixture-base",
       "role_id": "role_00000000-0000-4000-8000-000000000001",
-      "collected_at": "2026-12-11T08:44:25.092Z",
+      "collected_at": "2026-12-11T09:45:07.539Z",
       "step_results": [
         {
           "step_id": "step_00000000-0000-4000-8000-000000000001",

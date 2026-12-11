@@ -54,7 +54,7 @@ export async function readGitSnapshot(repository: string, revision: string | nul
     }
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
-  return { source_id: sourceId, root, kind: 'git', commit: fixed, snapshot_id: `snapshot_${hash(JSON.stringify(files.map(({ path, hash }) => ({ path, hash }))))}`, rules_version: '1', files, excluded };
+  return { source_id: sourceId, root, kind: 'git', capture_mode: 'git_object', commit: fixed, snapshot_id: `snapshot_${hash(JSON.stringify(files.map(({ path, hash }) => ({ path, hash }))))}`, rules_version: '1', files, excluded };
 }
 export async function compareGitRange(repository: string, range: GitRange, sourceId = `source_${randomUUID()}`) {
   const before = await readGitSnapshot(repository, range.from, sourceId);

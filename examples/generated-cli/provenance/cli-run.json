@@ -1,0 +1,59 @@
+{
+  "run_id": "run_e8c353de-4a5e-4757-b620-a1f495d24337",
+  "journey_id": "journey_299a08f6-942c-4ea7-a38e-74bd71e1d2eb",
+  "runner": "cli",
+  "status": "passed",
+  "role": "role_5ec2e900-ec92-4e79-81c1-93a4b90b00fb",
+  "environment_id": "environment_9b009010-cf36-4522-be58-b818c5c58a73",
+  "source_versions": {
+    "source_740fb0f2-06e1-42b8-b9e7-86400286fd1d": "snapshot_a2e6c19b7aed2c412851153a093b6c5dbd9ba141589d1fab8af1ad2e219caa7d"
+  },
+  "observed_build_version": "fixture-base",
+  "collected_at": "2026-12-11T09:22:09.513Z",
+  "steps": [
+    {
+      "step_id": "step_2ef857e9-27e7-4f33-aaee-9ef08e0c8f68",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "pending",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "passed": true
+        }
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "76a20745aeeb2f429809e7c2937ce406155331871a030c69b5c17bb8441c8831",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "timed_out": false
+    },
+    {
+      "step_id": "step_91c47dcd-530d-440d-8797-7060d91192c1",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "listed",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "passed": true
+        },
+        {
+          "id": "listed-status",
+          "text_ref": {
+            "file": "README.md",
+            "block_id": "submit_result"
+          },
+          "passed": true
+        }
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e47833554c32e212cec4109a4369c1ed3b3d3d9495f4cc61ed8a28b0ca087b83",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "timed_out": false
+    }
+  ]
+}

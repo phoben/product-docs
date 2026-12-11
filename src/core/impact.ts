@@ -4,6 +4,9 @@ import { join, resolve } from 'node:path';
 import { captureLocalSource, type LocalSnapshot, type SnapshotFile } from '../adapters/sources/local.ts';
 import { readRun } from './runs.ts';
 import { validatePackage, type EntityRecord } from '../schema/index.ts';
+import { documentationDirectory } from './config.ts';
+import { relative, sep, isAbsolute } from 'node:path';
+import { readGitSnapshot } from '../adapters/sources/git.ts';
 
 export interface FileChange {
   kind: 'added' | 'modified' | 'deleted' | 'renamed';
@@ -47,13 +50,14 @@ function edit(before: string, after: string) {
 
 /** 内容可恢复时提供精确替换片段，缺少旧内容时明确降级为文件级比较。 */
 export function compareSnapshots(before: LocalSnapshot, after: LocalSnapshot): SnapshotDiff {
-  if (before.source_id !== after.source_id || before.root !== after.root) throw new Error('只能比较同一来源身份及根目录的快照');
+  const sameRemote = before.capture_mode === 'git_object' && after.capture_mode === 'git_object' && !!before.origin_uri && before.origin_uri === after.origin_uri;
+  if (before.source_id !== after.source_id || before.root !== after.root && !sameRemote) throw new Error('只能比较同一来源身份及根目录或已登记远程来源的快照');
   const old = new Map(before.files.map(file => [file.path, file]));
   const current = new Map(after.files.map(file => [file.path, file]));
   if (old.size !== before.files.length || current.size !== after.files.length) throw new Error('快照文件路径重复');
   const changes: FileChange[] = [];
   const diagnostics: string[] = [];
-  if (before.rules_version !== after.rules_version) diagnostics.push('排除规则版本变化，新增和删除可能来自范围调整，需要复核');
+  if (before.rules_version !== after.rules_version || JSON.stringify(before.scan_rules ?? null) !== JSON.stringify(after.scan_rules ?? null)) diagnostics.push('排除规则版本或范围变化，新增和删除可能来自范围调整，需要复核');
   const deleted = before.files.filter(file => !current.has(file.path));
   const added = after.files.filter(file => !old.has(file.path));
   const renamed = new Set<string>();
@@ -165,11 +169,32 @@ async function safeDirectory(root: string, parts: string[]) {
 
 export async function createImpact(root: string, options: { fromRun: string; toRun?: string; source?: string; packageDirectory?: string }) {
   const baseline = await readRun(root, options.fromRun);
-  const target = options.toRun ? (await readRun(root, options.toRun)).source
-    : await captureLocalSource(options.source ? resolve(root, options.source) : baseline.source.root, baseline.source.source_id);
-  const diff = compareSnapshots(baseline.source, target);
+  const before = baseline.sources ?? [baseline.source];
+  if (before.length > 1 && options.source) throw new Error('多来源比较请保留完整来源集合，使用 --to-run 指定新任务');
+  if (before.some(source => source.capture_mode === 'git_object') && !options.toRun && !options.source) throw new Error('远程任务固定到明确提交，新目标请先创建任务并使用 --to-run 比较');
+  const next = options.toRun ? await readRun(root, options.toRun) : undefined;
+  const targets = next ? next.sources ?? [next.source] : await Promise.all(before.map(source => source.capture_mode === 'git_object' && !options.source
+    ? readGitSnapshot(source.root, source.commit, source.source_id)
+    : captureLocalSource(options.source ? resolve(root, options.source) : source.root, source.source_id,
+      source.scan_rules ? { scanRules: source.scan_rules } : { excludeDirectories: [baseline.task.known_package] })));
+  if (targets.length !== before.length || before.some(source => !targets.some(target => target.source_id === source.source_id))) throw new Error('来源集合发生变化，请先确认范围后创建完整任务，不能静默省略来源');
+  const reports = [];
+  for (const source of before) reports.push(await createSnapshotImpact(root, source, targets.find(target => target.source_id === source.source_id)!, options.packageDirectory));
+  if (reports.length === 1) return reports[0];
+  const candidates = new Map<string, ImpactCandidate>();
+  for (const report of reports) for (const item of report.candidates) {
+    const previous = candidates.get(item.id);
+    candidates.set(item.id, previous ? { ...item, reasons: [...new Set([...previous.reasons, ...item.reasons])], changed_paths: [...new Set([...previous.changed_paths, ...item.changed_paths])] } : item);
+  }
+  return { ...reports[0], status: reports.some(report => report.status !== 'completed') ? 'needs_agent' : 'completed',
+    candidates: [...candidates.values()], unmapped_changes: reports.flatMap(report => report.unmapped_changes.map(change => ({ ...change, source_id: report.diff.source_id }))),
+    source_impacts: reports, diagnostics: [...new Set(reports.flatMap(report => report.diagnostics))], message: '已分别比较全部来源，完整差异和持久记录位于 source_impacts，diff 仅为主来源兼容字段。' };
+}
+
+export async function createSnapshotImpact(root: string, before: LocalSnapshot, target: LocalSnapshot, selectedPackage?: string, comparison?: unknown) {
+  const diff = compareSnapshots(before, target);
   let entities = new Map<string, EntityRecord>();
-  const packageDirectory = options.packageDirectory ?? join(root, 'docs/product');
+  const packageDirectory = selectedPackage ?? await documentationDirectory(root);
   const packageDiagnostics: string[] = [];
   try {
     const checked = await validatePackage(packageDirectory);
@@ -182,8 +207,10 @@ export async function createImpact(root: string, options: { fromRun: string; toR
   const plan = planImpact(diff, entities);
   const impact_id = `impact_${randomUUID()}`;
   const record = { schema_version: '1.0', impact_id, ...plan, diff,
-    diagnostics: [...packageDiagnostics, ...plan.diagnostics], source_before: baseline.source, source_after: target };
-  const directory = await safeDirectory(root, ['docs', 'product', 'provenance', 'impacts']);
+    diagnostics: [...packageDiagnostics, ...plan.diagnostics], source_before: before, source_after: target, comparison };
+  const packagePath = relative(resolve(root), resolve(packageDirectory));
+  if (packagePath === '..' || packagePath.startsWith('..' + sep) || isAbsolute(packagePath)) throw new Error('持久影响报告需要项目内的资料位置');
+  const directory = await safeDirectory(root, [...packagePath.split(sep).filter(Boolean), 'provenance', 'impacts']);
   const output = join(directory, impact_id + '.json');
   const temporary = output + '.tmp';
   await writeFile(temporary, JSON.stringify(record, null, 2) + '\n', { flag: 'wx' });

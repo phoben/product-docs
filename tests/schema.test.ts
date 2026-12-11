@@ -4,6 +4,7 @@ import { cp, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validatePackage } from '../src/schema/index.ts';
+import { auditPackage } from '../src/core/audit.ts';
 
 async function sample(t: any) {
   const root = await mkdtemp(join(tmpdir(), 'product docs '));
@@ -85,4 +86,30 @@ test('运行证据不能在环境版本错误或步骤失败时声称通过', as
   });
   const codes = (await validatePackage(root)).diagnostics.map(item => item.code);
   for (const code of ['environment_version_mismatch', 'verification_mismatch', 'asset_evidence_mismatch']) assert.ok(codes.includes(code), code);
+});
+test('已登记旧证据可以保留，但不计入新目标的运行核验覆盖', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs historical '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await cp(new URL('../examples/generated-web/', import.meta.url), root, { recursive: true });
+  await writeFile(join(root, 'README.md'), await readFile(join(root, 'README.md'), 'utf8') + '\n<!-- product-docs:begin empty_content -->\n申请内容为空时，请补填再提交。\n<!-- product-docs:end empty_content -->\n');
+  const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
+  const old = manifest.sources[0].version;
+  const expected = [{ id: 'submit', role: 'role_00000000-0000-4000-8000-000000000001',
+    feature_id: 'feature_00000000-0000-4000-8000-000000000001', journey_ids: ['journey_00000000-0000-4000-8000-000000000001'],
+    environment_id: manifest.environments[0].id, exception_refs: [{ file: 'README.md', block_id: 'empty_content' }] }];
+  assert.equal((await auditPackage(root, expected)).verified, 1);
+  await edit(root, 'manifest.json', value => { value.sources[0].version = 'v2'; value.sources[0].history_versions = [old]; });
+  assert.equal((await validatePackage(root)).valid, true);
+  const audit = await auditPackage(root, expected);
+  assert.equal(audit.verified, 0);
+  assert.equal(audit.rows[0].counts.not_run, 1);
+  await edit(root, 'features/requests/evidence.json', value => { value.items[0].source_version = 'v0-not-registered'; });
+  assert.ok((await validatePackage(root)).diagnostics.some(item => item.code === 'source_version_mismatch'));
+});
+test('来源身份仍不能重复，历史版本列表也不能重复', async t => {
+  const root = await sample(t);
+  await edit(root, 'manifest.json', value => { value.sources[0].history_versions = ['v0', 'v0']; });
+  assert.ok((await validatePackage(root)).diagnostics.some(item => item.code === 'invalid_schema'));
+  await edit(root, 'manifest.json', value => { value.sources[0].history_versions = ['v0']; value.sources.push({ ...value.sources[0], version: 'v2' }); });
+  assert.ok((await validatePackage(root)).diagnostics.some(item => item.code === 'duplicate_id'));
 });
