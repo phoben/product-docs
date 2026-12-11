@@ -140,8 +140,8 @@
           "renderer": "playwright-recording-1.66.0"
         }
       ],
-      "scope": "本机功能门禁记录，包含全部最终交接资料的发行包以最终CI产物为准",
-      "two_platform_ci": "pending"
+      "scope": "旧本机候选记录保留；含任务检查点及210项验收资料的最终双平台候选见 release_gate",
+      "two_platform_ci": "passed"
     },
     "int03": {
       "status": "passed",
@@ -214,13 +214,147 @@
         "pptx",
         "video"
       ],
-      "native_host_started": false
+      "native_host_started": false,
+      "application_code": "7baa827c0d75d7a04751174ccba325a8340ff48f",
+      "scope": "持锁恢复增量前的本机候选；最终应用代码与双平台包见 release_gate"
     }
   },
   "release_gate": {
-    "candidate": "pending_two_platform_ci",
-    "source": "b71d8ab8bcfdfdb237f4e932d2342083860870ce",
-    "ci": "https://github.com/phoben/product-docs/actions/runs/48845509018",
+    "candidate": "passed",
+    "candidate_source": "81d36420f1595e940e0178a712f8e1925409d8b5",
+    "application_code": "b71d8ab8bcfdfdb237f4e932d2342083860870ce",
+    "ci": "https://github.com/phoben/product-docs/actions/runs/48845992687",
+    "checked_at": "2026-12-11T18:27:57.669Z",
+    "platforms": [
+      {
+        "platform": "win32",
+        "artifact_id": 16556447155,
+        "artifact_name": "candidate-windows-latest",
+        "artifact_bytes": 1353348,
+        "archive_sha256": "da115535ccdfee060060822a47fa57eb2d3c77899b434ed96a1e681248d55c78",
+        "task_checkpoints": {
+          "run_id": "run_c0541df6-2e36-4247-9b43-44fb4f42db52",
+          "created_pending": true,
+          "submitted_removed": true,
+          "installed_guide_present": true,
+          "native_host_started": false
+        },
+        "traceability_links": {
+          "local_checked": 33,
+          "immutable_source_links": 33
+        },
+        "maintenance_rounds": [
+          {
+            "round": 1,
+            "update_id": "update_f032f541-ceac-4d86-ad92-c1aa4a48e09b",
+            "revision": 1,
+            "body_sha256": "d0084e6d0276aa6c6b09e955da2063dc9132eab4f993b5399b69585cea60213c",
+            "baseline_advanced": true,
+            "human_note_preserved": true,
+            "identities_and_assets_unchanged": true
+          },
+          {
+            "round": 2,
+            "update_id": "update_05f7acc6-2d11-479a-86a4-adedff4f6b26",
+            "revision": 2,
+            "body_sha256": "8e647eb84cf560c7549686e15b4de728e7943008197365bd8ec21f4d0f51fea4",
+            "baseline_advanced": true,
+            "human_note_preserved": true,
+            "identities_and_assets_unchanged": true
+          }
+        ],
+        "products": [
+          {
+            "format": "html",
+            "bytes": 7563,
+            "sha256": "d93cf67a0c1ae27a85bc41f7b50081a84bfb0f4b8555babfb51da8b40410da5e",
+            "renderer": "mkdocs-1.6.1"
+          },
+          {
+            "format": "pdf",
+            "bytes": 80822,
+            "sha256": "f4448b4a52a4101471c4c758be62ff95621e3e9db32acbd10c016ac78bdb84fe",
+            "renderer": "playwright-1.66.0"
+          },
+          {
+            "format": "pptx",
+            "bytes": 91535,
+            "sha256": "6c8e043b8ab02b6d474ba9a51c25d9b0e78d58a995dba29f998443500cd04bee",
+            "renderer": "pptxgenjs-4.0.1"
+          },
+          {
+            "format": "video",
+            "bytes": 92689,
+            "sha256": "916a39021fc80659f258150b2fd36c9105b8ea6e94713a24d66e2f8a69f3edbb",
+            "renderer": "playwright-recording-1.66.0"
+          }
+        ]
+      },
+      {
+        "platform": "linux",
+        "artifact_id": 16557300952,
+        "artifact_name": "candidate-ubuntu-latest",
+        "artifact_bytes": 1362572,
+        "archive_sha256": "43551123ecdeb55044363b62572618b39b25afd9d3db93f0b013461d63be1509",
+        "task_checkpoints": {
+          "run_id": "run_78d26068-974f-4944-8cdf-82d27e4368be",
+          "created_pending": true,
+          "submitted_removed": true,
+          "installed_guide_present": true,
+          "native_host_started": false
+        },
+        "traceability_links": {
+          "local_checked": 33,
+          "immutable_source_links": 33
+        },
+        "maintenance_rounds": [
+          {
+            "round": 1,
+            "update_id": "update_f46afd73-1b5d-406a-b080-551f651031c4",
+            "revision": 1,
+            "body_sha256": "a29f8d79eb97f14d3e85d0c8f0257193418e533cd91ba9280a750fc8905dab30",
+            "baseline_advanced": true,
+            "human_note_preserved": true,
+            "identities_and_assets_unchanged": true
+          },
+          {
+            "round": 2,
+            "update_id": "update_fd57a767-ca11-4ae0-a34d-d89b5dfed90d",
+            "revision": 2,
+            "body_sha256": "353396c50d4a66203cc7de7a1ea92cfacfac478cbc14aec29dc39dc907869060",
+            "baseline_advanced": true,
+            "human_note_preserved": true,
+            "identities_and_assets_unchanged": true
+          }
+        ],
+        "products": [
+          {
+            "format": "html",
+            "bytes": 7563,
+            "sha256": "bd70f50cc590e93abef5fb9a27c9a09b30e0f95e6fd4d18364702f2f2d324ff2",
+            "renderer": "mkdocs-1.6.1"
+          },
+          {
+            "format": "pdf",
+            "bytes": 53143,
+            "sha256": "8c64264bedffb002a7e7d59c5f4d342ae87ca4a901cb39a970f83de880282d58",
+            "renderer": "playwright-1.66.0"
+          },
+          {
+            "format": "pptx",
+            "bytes": 102948,
+            "sha256": "a94a6caba5cf241b62db86f388c5e2fefc2a09de7fa9eeec8ef3e09e24bb751e",
+            "renderer": "pptxgenjs-4.0.1"
+          },
+          {
+            "format": "video",
+            "bytes": 102936,
+            "sha256": "cdef4bac92e649194aef29ec501bb9d37e44eee9b9e1069cac6962b50ec5dd11",
+            "renderer": "playwright-recording-1.66.0"
+          }
+        ]
+      }
+    ],
     "requirements_matrix": "../需求与验收对照.md",
     "public_release": "not_requested"
   },
