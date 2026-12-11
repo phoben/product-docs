@@ -1,16 +1,30 @@
 ---
 name: manual-update
-description: 根据固定版本变化更新现有产品资料，执行正文块三方合并、保留人工内容，并记录冲突及受影响成品。
+description: 根据固定版本变化维护产品资料，登记完整来源分析，合并人工内容，并在同一事务中提交正文、JSON 和实际采集素材。
 ---
 
 # 维护现有手册
 
-1. 读取 pdocs impact 输出，逐项说明业务变化、影响依据、需要修改的正文块、操作核验和素材刷新。未归属变化须先调查，不能直接忽略。
-2. 从资料包 maintenance.json 读取当前 revision、功能范围及 analyzed_through。先完成相同目标版本的分析，再提交正文更新。无法确定范围或版本时保持待办。
-3. 读取 provenance/baselines 下对应正文文件的 .baseline 历史稿、用户当前正文，以及本次拟生成正文。历史文件名为正文相对路径的 UTF-8 十六进制加 .baseline。缺少可靠历史稿时只提出建议，保留当前正文。
-4. 使用 pdocs update 的请求文件提交 baseRevision、scopeId、changeId、target 和 files。每个正文文件包含 path、base 和 proposed，base 必须与持久生成基线完全一致。base 为 null 表示建议模式。具体 CLI 参数以 pdocs --help 的当前实现为准。
-5. 更新器仅合并稳定正文块。块外人工说明原样保留，同块冲突保留用户当前内容，把新稿及原因写入持久事务记录。未冲突的修改可先保存，整个范围仍保留冲突待办。
-6. 通过运行执行器单独核验所需操作，再提交新的步骤结果和素材。正文更新本身不会证明画面、业务条件或运行版本已通过核验。当前自动更新器尚未编排截图重拍，缺少结果时保留旧核验进度。
-7. 查看返回的 changed_blocks、conflicts 和 revision，打开受影响成品的过期清单。需要恢复中断事务时使用 update recover，恢复器先核对现场，额外人工修改会阻止覆盖。
+## 固定变化并登记分析
 
-成功更新会维护持久生成基线。冲突建议和事务保存在 provenance/updates 的 .journal 文件，删除临时运行目录不会丢失它们。变更计划不代表必须重写全部候选内容，每项无需更新的判断同样保留依据。
+1. 读取 `pdocs impact` 的持久报告，逐项判断业务变化、依据、需修改的正文块、需重跑的操作和需更新的素材。未归属变化保留调查结果，无法确认的内容保持待办。
+2. 多来源任务读取全部 `source_impacts`，收集每项的持久 output。目标 `target` 使用完整的来源编号到固定快照版本映射，包含未变化来源，不能只保留主来源。
+3. 从资料包 maintenance.json 读取 revision、scope_id 和现有三类进度。准备进度 JSON，包含 `baseRevision`、`event`、`reason` 和 `impact_files`。分析事件的 event 使用 `scope_id`、`change_id`、`phase: analyzed`、`outcome: passed` 和完整 `target`。reason 说明已判断的业务影响、无需修改的理由及未处理项，impact_files 引用资料包 provenance/impacts 中的全部固定报告。
+4. 执行 `pdocs progress <分析JSON> --package <资料根目录>`。只有报告覆盖完整目标向量时分析进度才会通过。使用返回的新 revision 接续更新，blocked 时保留原进度并补齐依据。
+
+## 准备正文、结构和真实素材
+
+1. 读取 provenance/baselines 对应正文的 .baseline、当前人工稿和本轮建议稿。基线文件名为正文相对路径的 UTF-8 十六进制加 .baseline。基线缺失或不可靠时仅输出建议，保留原稿。
+2. 需要重新核验或重拍时，先执行 `pdocs verify <流程JSON> --runner web --output <本机采集目录>`，非网页操作使用 cli 或 http 执行器。检查实际状态、角色、完整来源向量、构建版本和每步断言，不能把截图存在当作通过。
+3. 将真实执行结果转换成资料格式的 observation evidence、素材索引和流程引用。多来源证据按来源关联同一真实运行记录，完整记录来源版本，不能遗漏依赖来源或伪造通过。旧证据仍需保留时在对应来源 history_versions 登记其旧版本。旧环境保留原编号，新的构建环境使用新编号。
+4. 准备 `pdocs update` 请求 JSON，包含 baseRevision、scopeId、changeId、完整 target 和 files。每个正文项使用 path、base、proposed，base 必须与持久生成基线一致，null 表示建议模式。
+5. JSON 变更放入 structuredFiles，每项包含 path、base_sha256、proposed。图片放入 assetFiles，每项包含 path、base_sha256、data_base64、sha256。基线哈希来自当前文件原始字节，只有新文件使用 null。把 manifest 的完整目标、历史来源、环境档案、证据、流程引用、素材索引与对应新图片放入同一事务，保留仍被旧成品引用的素材和环境。
+
+## 提交与核验进度
+
+1. 执行 `pdocs update <更新JSON> --package <资料根目录>`，检查 changed_blocks、conflicts、revision 和事务编号。正文进度由更新事务推进，不能另行声称正文已完成。
+2. 生成块外的人工文字原样保留。同块冲突保存建议和待办。包含 JSON 或图片的混合请求一旦正文冲突，整批内容不提交。纯正文请求可保存无冲突部分，但整个范围继续保持冲突状态。
+3. 更新成功后执行 `pdocs validate <资料根目录>`。准备运行进度 JSON，event 的 phase 为 verified，包含 role_id、完整 target 和 environment，后者包含 sources、environment_id、environment_version。只有当前资料的实际 observation 对应同一角色、环境、构建及各来源目标时，`pdocs progress <核验JSON> --package <资料根目录>` 才推进核验进度。缺少证明时保留旧核验和 blocked 待办。
+4. 查看受影响成品的过期清单并重建所需输出。恢复中断事务使用 `pdocs recover-update <事务编号> --package <资料根目录>`，恢复器先核对现场，新增人工修改会阻止覆盖。
+
+决策及影响报告哈希保存在 provenance/progress，更新建议、事务和生成基线也随资料包保存。删除临时运行目录后仍能继续处理未完成事项。

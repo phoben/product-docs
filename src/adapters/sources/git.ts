@@ -90,9 +90,37 @@ export async function checkoutRemote(url: string, ref: string, parentDirectory: 
   }
 }
 
+export function githubRepositoryIdentity(remote: string): string | null {
+  let path: string;
+  const scp = remote.match(/^git@github\.com:([^?#]+)$/i);
+  if (scp) path = scp[1];
+  else {
+    try {
+      const url = new URL(remote);
+      if (url.hostname.toLowerCase() !== 'github.com' || !['https:', 'http:', 'ssh:'].includes(url.protocol) || url.search || url.hash) return null;
+      path = url.pathname.replace(/^\//, '');
+    } catch { return null; }
+  }
+  const match = path.replace(/\/$/, '').replace(/\.git$/i, '').match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
+}
+export async function assertPullRequestRepository(repository: string, identity: string) {
+  let names: string[];
+  try { names = (await git(repository, ['remote'])).split(/\r?\n/).filter(Boolean); }
+  catch { throw new Error('无法核对本地 Git 仓库的 GitHub 来源'); }
+  for (const name of names) {
+    if (name.startsWith('-')) continue;
+    let remote: string;
+    try { remote = await git(repository, ['remote', 'get-url', '--', name]); }
+    catch { continue; }
+    if (githubRepositoryIdentity(remote) === identity.toLowerCase()) return;
+  }
+  throw new Error('PR 所属 GitHub 仓库与本地明确远程不匹配，请核对 --repo 的来源归属');
+}
 export async function resolvePullRequest(url: string, repository: string): Promise<GitRange> {
   const parsed = url.match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/);
   if (!parsed) throw new Error('当前仅支持明确的 GitHub PR 地址');
+  await assertPullRequestRepository(repository, `${parsed[1]}/${parsed[2]}`);
   const result = await execute('gh', ['pr', 'view', url, '--json', 'url,number,baseRefOid,headRefOid'], { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024 });
   const pr = JSON.parse(result.stdout);
   if (![pr.baseRefOid, pr.headRefOid].every(value => typeof value === 'string' && /^[0-9a-f]{40,64}$/.test(value)) || pr.number !== Number(parsed[3])) throw new Error('PR 元数据缺少有效的固定版本');

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildSite } from '../src/adapters/renderers/site.ts';
 import { serveSite } from '../src/adapters/renderers/serve.ts';
+import { chromium } from 'playwright';
 
 test('站点构建仅导出正文和被引用素材，并可通过本地预览读取', async context => {
   const python = resolve('.product-docs/tools/site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -19,6 +20,19 @@ test('站点构建仅导出正文和被引用素材，并可通过本地预览�
     assert.equal((await fetch(preview.url + '/manifest.json')).status, 404);
     assert.ok(result.publication.input_hashes['README.md']);
     assert.ok(!result.publication.input_ids.some(id => id.startsWith('evidence_')));
+    assert.equal((await fetch(preview.url + '/THIRD-PARTY-NOTICES.txt')).status, 200);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const external: string[] = [];
+      await page.route('**/*', async route => {
+        if (new URL(route.request().url()).origin !== new URL(preview.url).origin) { external.push(route.request().url()); await route.abort(); }
+        else await route.continue();
+      });
+      await page.goto(preview.url, {waitUntil:'networkidle'});
+      assert.equal(await page.evaluate(async () => { const image = new Image(); image.src = '/media/illustration.svg'; await image.decode(); return image.naturalWidth > 0; }), true);
+      assert.deepEqual(external, []);
+    } finally { await browser.close(); }
   } finally { await new Promise<void>(resolve => preview.server.close(() => resolve())); }
 });
 

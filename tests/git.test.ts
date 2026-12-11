@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { checkoutRemote, compareGitRange, resolveGitRange, resolvePullRequest } from '../src/adapters/sources/git.ts';
+import { checkoutRemote, compareGitRange, resolveGitRange, resolvePullRequest, githubRepositoryIdentity, assertPullRequestRepository } from '../src/adapters/sources/git.ts';
 
 async function repository() {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-git-range-'));
@@ -80,4 +80,26 @@ test('独立克隆固定远程标签，仅读取 Git 对象而不执行检出流
     await rm(repo.root, { recursive: true, force: true });
     await rm(destination, { recursive: true, force: true });
   }
+});
+
+test('GitHub仓库身份统一HTTPS与SSH，归属比较不返回URL凭据', () => {
+  assert.equal(githubRepositoryIdentity('https://github.com/Octocat/Hello-World.git'), 'octocat/hello-world');
+  assert.equal(githubRepositoryIdentity('git@github.com:octocat/Hello-World.git'), 'octocat/hello-world');
+  assert.equal(githubRepositoryIdentity('ssh://git@github.com/Octocat/Hello-World'), 'octocat/hello-world');
+  assert.equal(githubRepositoryIdentity('https://username:dummy-token@github.com/Octocat/Hello-World.git'), 'octocat/hello-world');
+  assert.equal(githubRepositoryIdentity('https://github.com.example.invalid/Octocat/Hello-World.git'), null);
+  assert.equal(githubRepositoryIdentity('https://github.com/Octocat/Hello-World/pull/1'), null);
+});
+
+test('PR仓库不匹配或没有GitHub远程时，在读取PR元数据和fetch之前拒绝', async () => {
+  const repo = await repository();
+  try {
+    await assert.rejects(resolvePullRequest('https://github.com/octocat/Hello-World/pull/1', repo.root), /本地明确远程不匹配/);
+    repo.git('remote', 'add', 'origin', 'https://username:dummy-token@github.com/wrong/other.git');
+    await assert.rejects(resolvePullRequest('https://github.com/octocat/Hello-World/pull/1', repo.root), error => /本地明确远程不匹配/.test(error.message) && !/dummy-token|username/.test(error.message));
+    await assert.rejects(access(join(repo.root, '.git/FETCH_HEAD')));
+    repo.git('remote', 'add', 'upstream', 'git@github.com:octocat/Hello-World.git');
+    await assertPullRequestRepository(repo.root, 'octocat/hello-world');
+    await assert.rejects(access(join(repo.root, '.git/FETCH_HEAD')));
+  } finally { await rm(repo.root, { recursive: true, force: true }); }
 });

@@ -263,14 +263,8 @@ export async function submitRun(root: string, id: string, stagedPackage: string)
     await mkdir(resolve(archive, '..'), { recursive: true });
     await mkdir(archive);
     const assets = new Set([...validated.entities.values()].filter(entity => entity.kind === 'asset').map(entity => String(entity.value.file)));
-    const texts = new Set(['README.md', 'glossary.md']);
-    const references = (value: unknown) => {
-      if (!value || typeof value !== 'object') return;
-      if ('file' in value && 'block_id' in value && typeof value.file === 'string') texts.add(value.file);
-      for (const child of Object.values(value)) references(child);
-    };
-    for (const entity of validated.entities.values()) references(entity.value);
-    // 只归档当前正文、已校验结构和实际素材，不搬运临时聊天或任意历史文件。
+    // 当前资料包中的 Markdown 均按用户正文保留，不能因尚未建立引用而丢弃人工指南。
+    // 任意历史或会话文件不从候选 provenance 搬运，来源快照由任务自身持久记录。
     await cp(staging, archive, { recursive: true, filter: async (source) => {
       const relativeFile = relative(staging, source).split(sep).join('/');
       if (!relativeFile) return true;
@@ -278,7 +272,7 @@ export async function submitRun(root: string, id: string, stagedPackage: string)
       if (exclusionReason(relativeFile, [])) return false;
       const info = await lstat(source);
       if (info.isSymbolicLink()) throw new Error('归档资料不能包含符号链接');
-      return info.isDirectory() || relativeFile.endsWith('.json') || texts.has(relativeFile) || assets.has(relativeFile);
+      return info.isDirectory() || /\.(md|json)$/i.test(relativeFile) || assets.has(relativeFile);
     } });
     const archived = await validatePackage(archive);
     if (!archived.valid) throw new Error('候选资料持久归档校验失败');

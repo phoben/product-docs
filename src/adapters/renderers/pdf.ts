@@ -14,8 +14,33 @@ export { publicationDirectory, safePublicationPath } from './common.ts';
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export type CjkFontResult = { status: 'ready'; family: string; file: string; sha256: string; source: 'explicit' | 'fontconfig' | 'system' }
+export type CjkFontResult = { status: 'ready'; family: string; file: string; sha256: string; source: 'explicit' | 'fontconfig' | 'system'; strategy: 'font-face' | 'fontconfig' | 'system' }
   | { status: 'missing'; reason: string };
+
+async function fontconfigMatch(pattern: string) {
+  const { stdout } = await promisify(execFile)('fc-match', ['-f', '%{file}\n%{family}\n', pattern], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+  const [file, family] = stdout.trim().split('\n');
+  return file && family ? { file, family: family.split(',')[0] } : undefined;
+}
+
+/** 只有 fontconfig 实际选择同一字体文件及相同字节时才复用系统加载路径。 */
+async function explicitFontconfig(file: string, expectedHash: string) {
+  if (process.platform !== 'linux') return undefined;
+  const expected = await realpath(file);
+  async function sameFile(match: { file: string; family: string } | undefined) {
+    return match && await realpath(match.file) === expected && hash(await readFile(match.file)) === expectedHash ? match : undefined;
+  }
+  try {
+    const selected = await sameFile(await fontconfigMatch(':lang=zh-cn'));
+    if (selected) return selected;
+  } catch { /* 默认字体未选择该文件时，继续按其真实 family 查找。 */ }
+  try {
+    const { stdout } = await promisify(execFile)('fc-query', ['-f', '%{family}\n', file], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const family = stdout.trim().split('\n')[0]?.split(',')[0];
+    if (family) return await sameFile(await fontconfigMatch(`${family}:lang=zh-cn`));
+  } catch { /* 未注册的显式字体仍需通过浏览器 FontFace 验证，不能假定系统可用。 */ }
+  return undefined;
+}
 
 /** 读取 SFNT/TTC 的 Unicode cmap，避免把仅含拉丁字母的字体误报成中文能力。 */
 function containsChinese(font: Buffer) {
@@ -74,9 +99,8 @@ export async function detectCjkFont(): Promise<CjkFontResult> {
     } else if (process.platform === 'darwin') candidates.push({ file: '/System/Library/Fonts/PingFang.ttc', family: 'PingFang SC', source: 'system' });
     else {
       try {
-        const { stdout } = await promisify(execFile)('fc-match', ['-f', '%{file}\n%{family}\n', ':lang=zh-cn'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
-        const [file, family] = stdout.trim().split('\n');
-        if (file && family) candidates.push({ file, family: family.split(',')[0], source: 'fontconfig' });
+        const match = await fontconfigMatch(':lang=zh-cn');
+        if (match) candidates.push({ ...match, source: 'fontconfig' });
       } catch { /* 无 fontconfig 时继续检查常见系统字体位置。 */ }
       if (!process.env.FONTCONFIG_FILE) candidates.push(
         { file: '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc', family: 'WenQuanYi Zen Hei', source: 'system' },
@@ -86,7 +110,15 @@ export async function detectCjkFont(): Promise<CjkFontResult> {
   for (const candidate of candidates) {
     try {
       const bytes = await readFile(candidate.file);
-      if (containsChinese(bytes)) return { status: 'ready', ...candidate, sha256: hash(bytes) };
+      if (containsChinese(bytes)) {
+        const sha256 = hash(bytes);
+        if (candidate.source === 'explicit') {
+          const match = await explicitFontconfig(candidate.file, sha256);
+          if (match) return { status: 'ready', ...candidate, family: match.family, sha256, strategy: 'fontconfig' };
+          return { status: 'ready', ...candidate, sha256, strategy: 'font-face' };
+        }
+        return { status: 'ready', ...candidate, sha256, strategy: candidate.source === 'fontconfig' ? 'fontconfig' : 'system' };
+      }
     } catch { /* 不可读或损坏的字体不能作为渲染前提。 */ }
   }
   return { status: 'missing', reason: '当前环境缺少可用中文字体，已停止 PDF 输出。请配置已有 CJK 字体或通过 PDOCS_CJK_FONT 指定字体文件，隔离 Linux 环境也可配置 FONTCONFIG_FILE。' };
@@ -149,7 +181,7 @@ export async function buildPdf(project: string, packageDirectory: string, htmlOu
       if (!head) head = extracted.head;
       sections.push(`<section class="print-chapter">${extracted.body}</section>`);
     }
-    const embeddedFont = font?.source === 'explicit' ? `@font-face { font-family: ProductDocsExplicitCJK; src: url(data:font/ttf;base64,${(await readFile(font.file)).toString('base64')}); }` : '';
+    const embeddedFont = font?.strategy === 'font-face' ? `@font-face { font-family: ProductDocsExplicitCJK; src: url(data:font/ttf;base64,${(await readFile(font.file)).toString('base64')}); }` : '';
     await page.setContent(`<!doctype html><html lang="zh-CN"><head>${head}<style>
       ${embeddedFont}
       @page { size: A4; margin: 18mm 16mm; }
@@ -160,7 +192,7 @@ export async function buildPdf(project: string, packageDirectory: string, htmlOu
       nav,.navbar,.bs-sidebar { display:none!important; } a { color: inherit; }
     </style></head><body>${sections.join('\n')}</body></html>`, { waitUntil: 'load' });
     await page.evaluate(() => document.fonts.ready);
-    if (font?.source === 'explicit') {
+    if (font?.strategy === 'font-face') {
       try { await page.evaluate(() => document.fonts.load('11pt ProductDocsExplicitCJK', '中文申请')); }
       catch { throw Object.assign(new Error('显式指定的中文字体无法由 Chromium 加载，请使用支持的 TTF/OTF 字体或将字体加入隔离 FONTCONFIG_FILE。'), { code: 'PDF_CJK_FONT_UNAVAILABLE' }); }
     }
@@ -174,7 +206,7 @@ export async function buildPdf(project: string, packageDirectory: string, htmlOu
     documentation_version: manifest.documentation_version, audience: input.audience, input_ids: input.input_ids, input_files: input.input_files, input_hashes: input.input_hashes,
     html_input_hashes,
     output_files: ['manual.pdf'], output_hashes: { 'manual.pdf': hash(await readFile(join(output, 'manual.pdf'))) },
-    font: font ? { family: font.family, file_name: basename(font.file), sha256: font.sha256, source: font.source, cjk_required: needsCjk }
+    font: font ? { family: font.family, file_name: basename(font.file), sha256: font.sha256, source: font.source, strategy: font.strategy, cjk_required: needsCjk }
       : { family: 'sans-serif', source: 'system-default', cjk_required: false }, checks };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
   return { status: 'completed', output, publication, message: 'PDF 已生成，自动检查了正文与图片，分页记录待人工复核。' };

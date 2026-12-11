@@ -3,6 +3,7 @@ import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeF
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { safePublicationPath } from '../adapters/renderers/common.ts';
 import { validatePackage } from '../schema/index.ts';
+import { assertMaintenance } from './state.ts';
 
 export interface RendererPublication {
   renderer: string;
@@ -56,7 +57,7 @@ async function listFiles(directory: string, prefix = ''): Promise<string[]> {
 function publicFile(file: string, format: string) {
   if (file.split('/').some(part => ['provenance', 'runbooks', 'publications', '.product-docs'].includes(part))) return false;
   if (basename(file) === 'publication.json' || basename(file) === 'storyboard.json') return false;
-  if (format === 'html') return /\.(html|css|js|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|webmanifest)$/i.test(file) || file === 'search/search_index.json';
+  if (format === 'html') return /\.(html|css|js|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|webmanifest)$/i.test(file) || file === 'search/search_index.json' || file === 'THIRD-PARTY-NOTICES.txt' || file.startsWith('notices/') && file.endsWith('.txt');
   if (format === 'pdf') return /\.pdf$/i.test(file);
   if (format === 'pptx') return /\.pptx$/i.test(file);
   return /\.(mp4|webm|vtt|srt|wav|mp3)$/i.test(file);
@@ -80,62 +81,110 @@ async function outputFiles(result: RendererResult, project: string) {
   return { directory, files, hashes: output, format };
 }
 
+async function maintenanceLock<T>(root: string, writerId: string, operation: () => Promise<T>): Promise<T> {
+  const lockPath = await safePackagePath(root, 'maintenance.json.lock');
+  let lock;
+  try { lock = await open(lockPath, 'wx'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('共享维护写锁已被占用，请等待原任务完成或通过维护恢复入口核实中断状态');
+    throw error;
+  }
+  try {
+    // 与更新和批次写入共享同一路径及进程归属协议，不能另建成品专用锁。
+    await lock.writeFile(JSON.stringify({ pid: process.pid, writer_id: writerId, acquired_at: new Date().toISOString(), operation: 'record_publication' }));
+    return await operation();
+  } finally { await lock.close(); await rm(lockPath); }
+}
+
 /** 将已构建成品的实际输入与项目相对输出登记为资料包内的持久实体。 */
 export async function recordPublication(root: string, project: string, result: RendererResult, audience: string[]) {
   if ((await lstat(resolve(root))).isSymbolicLink()) throw new Error('资料根目录不能是符号链接。');
   const packageRoot = await realpath(root);
   const projectRoot = await realpath(project);
-  const before = await validatePackage(packageRoot);
-  if (!before.valid) throw new Error('资料包已存在问题，应先修复再登记成品。');
-  const manifest = JSON.parse(await readFile(join(packageRoot, 'manifest.json'), 'utf8'));
-  const catalog = JSON.parse(await readFile(join(packageRoot, 'catalog.json'), 'utf8'));
-  if (audience.length === 0 || new Set(audience).size !== audience.length || audience.some(id => !catalog.roles.some((role: any) => role.id === id))) throw new Error('成品受众应使用资料包中的角色编号。');
-  const input = result.publication;
-  if (Array.isArray(input.audience) && (input.audience.length !== audience.length || input.audience.some(id => !audience.includes(String(id)))))
-    throw new Error('登记受众与实际构建受众不一致，请按同一范围重新构建');
-  if (input.documentation_version !== manifest.documentation_version || !Array.isArray(input.input_ids) || !input.input_ids.length) throw new Error('构建资料版本或输入范围无效。');
-  for (const id of input.input_ids) if (!before.entities.has(id) && !before.blocks.has(id)) throw new Error(`成品引用的输入不存在：${id}`);
-  const inputHashes: Record<string, string> = {};
-  if (!Array.isArray(input.input_files) || input.input_files.length === 0) throw new Error('成品缺少输入文件清单。');
-  for (const file of input.input_files) {
-    const path = await safePackagePath(packageRoot, file);
-    const actual = hash(await readFile(path));
-    if (input.input_hashes?.[file] !== actual) throw new Error(`成品输入已变化，请重新构建：${file}`);
-    inputHashes[file] = actual;
-  }
-  const rendered = await outputFiles(result, projectRoot);
   const id = `publication_${randomUUID()}`;
-  const outputHashes: Record<string, string> = {};
-  for (const file of rendered.files) outputHashes[portable(relative(projectRoot, join(rendered.directory, file)))] = rendered.hashes[file];
-  const publication = { schema_version: '1.0', kind: 'publication', id, audience, language: manifest.language,
-    input_ids: [...new Set(input.input_ids)], input_hashes: inputHashes, documentation_version: input.documentation_version,
-    template_version: input.template_version ?? 'mkdocs-default-1.6.1', renderer_version: input.renderer,
-    output_base: 'project', outputs: Object.keys(outputHashes), output_hashes: outputHashes, freshness: 'current' };
-  const file = await safePackagePath(packageRoot, `publications/${id}.json`);
-  const temporary = await safePackagePath(packageRoot, `publications/${id}.tmp`);
-  const provenance = await safePackagePath(packageRoot, `provenance/publications/${id}.json`);
-  const lockPath = await safePackagePath(packageRoot, '.publication.lock');
-  const lock = await open(lockPath, 'wx');
-  let wroteCurrent = false, wroteHistory = false;
-  try {
-    await lock.writeFile(JSON.stringify({ pid: process.pid, writer_id: id, acquired_at: new Date().toISOString() }));
-    await mkdir(dirname(file), { recursive: true });
-    await mkdir(dirname(provenance), { recursive: true });
-    const details = { ...input };
-    delete details.output;
-    await writeFile(provenance, JSON.stringify({ ...details, output_root: portable(relative(projectRoot, rendered.directory)), actual_output_hashes: outputHashes }, null, 2) + '\n', { flag: 'wx' });
-    wroteHistory = true;
-    await writeFile(temporary, JSON.stringify(publication, null, 2) + '\n', { flag: 'wx' });
-    await rename(temporary, file);
-    wroteCurrent = true;
-    const after = await validatePackage(packageRoot);
-    if (!after.valid) throw new Error(`成品登记后资料校验失败：${JSON.stringify(after.diagnostics)}`);
-  } catch (error) {
-    if (wroteCurrent) await rm(file);
-    if (wroteHistory) await rm(provenance);
-    throw error;
-  } finally { await rm(temporary, { force: true }); await lock.close(); await rm(lockPath); }
-  return { status: 'completed', id, file, publication, output: rendered.directory };
+  const selectedAudience = [...audience];
+  const frozenResult = { ...result, publication: structuredClone(result.publication) };
+  return maintenanceLock(packageRoot, id, async () => {
+    // 版本、维护修订和输入哈希的首次读取都在共享锁内，避免验后才加锁。
+    const maintenancePath = await safePackagePath(packageRoot, 'maintenance.json');
+    const maintenanceRaw = await readFile(maintenancePath, 'utf8');
+    const maintenance: unknown = JSON.parse(maintenanceRaw);
+    assertMaintenance(maintenance);
+    const revision = maintenance.revision;
+    const before = await validatePackage(packageRoot);
+    if (!before.valid) throw new Error('资料包已存在问题，应先修复再登记成品。');
+    const manifestPath = await safePackagePath(packageRoot, 'manifest.json');
+    const catalogPath = await safePackagePath(packageRoot, 'catalog.json');
+    const manifestRaw = await readFile(manifestPath, 'utf8'), catalogRaw = await readFile(catalogPath, 'utf8');
+    const manifest = JSON.parse(manifestRaw), catalog = JSON.parse(catalogRaw);
+    if (selectedAudience.length === 0 || new Set(selectedAudience).size !== selectedAudience.length || selectedAudience.some(role => !catalog.roles.some((item: any) => item.id === role))) throw new Error('成品受众应使用资料包中的角色编号。');
+    const input = frozenResult.publication;
+    if (Array.isArray(input.audience) && (input.audience.length !== selectedAudience.length || input.audience.some(role => !selectedAudience.includes(String(role)))))
+      throw new Error('登记受众与实际构建受众不一致，请按同一范围重新构建');
+    if (input.documentation_version !== manifest.documentation_version || !Array.isArray(input.input_ids) || !input.input_ids.length) throw new Error('构建资料版本或输入范围无效。');
+    for (const item of input.input_ids) if (!before.entities.has(item) && !before.blocks.has(item)) throw new Error(`成品引用的输入不存在：${item}`);
+    const inputHashes: Record<string, string> = {};
+    if (!Array.isArray(input.input_files) || input.input_files.length === 0) throw new Error('成品缺少输入文件清单。');
+    for (const file of input.input_files) {
+      const path = await safePackagePath(packageRoot, file);
+      const actual = hash(await readFile(path));
+      if (input.input_hashes?.[file] !== actual) throw new Error(`成品输入已变化，请重新构建：${file}`);
+      inputHashes[file] = actual;
+    }
+    const rendered = await outputFiles(frozenResult, projectRoot);
+    const outputHashes: Record<string, string> = {};
+    for (const file of rendered.files) outputHashes[portable(relative(projectRoot, join(rendered.directory, file)))] = rendered.hashes[file];
+    const assertCurrent = async () => {
+      const currentRaw = await readFile(await safePackagePath(packageRoot, 'maintenance.json'), 'utf8');
+      const current: unknown = JSON.parse(currentRaw);
+      assertMaintenance(current);
+      if (current.revision !== revision || currentRaw !== maintenanceRaw) throw new Error('维护修订或进度在登记期间发生变化，停止登记');
+      const currentManifest = await readFile(await safePackagePath(packageRoot, 'manifest.json'), 'utf8');
+      if (currentManifest !== manifestRaw || JSON.parse(currentManifest).documentation_version !== input.documentation_version
+        || await readFile(await safePackagePath(packageRoot, 'catalog.json'), 'utf8') !== catalogRaw) throw new Error('资料版本或受众目录在登记期间发生变化，停止登记');
+      for (const [file, expected] of Object.entries(inputHashes)) {
+        if (hash(await readFile(await safePackagePath(packageRoot, file))) !== expected) throw new Error(`成品输入已变化，请重新构建：${file}`);
+      }
+      for (const [file, expected] of Object.entries(rendered.hashes)) {
+        if (hash(await readFile(await safePublicationPath(projectRoot, join(rendered.directory, file)))) !== expected) throw new Error(`成品输出在登记期间发生变化：${file}`);
+      }
+    };
+    const publication = { schema_version: '1.0', kind: 'publication', id, audience: selectedAudience, language: manifest.language,
+      input_ids: [...new Set(input.input_ids)], input_hashes: inputHashes, documentation_version: input.documentation_version,
+      template_version: input.template_version ?? 'mkdocs-default-1.6.1', renderer_version: input.renderer,
+      output_base: 'project', outputs: Object.keys(outputHashes), output_hashes: outputHashes, freshness: 'current' };
+    const file = await safePackagePath(packageRoot, `publications/${id}.json`);
+    const temporary = await safePackagePath(packageRoot, `publications/${id}.tmp`);
+    const provenance = await safePackagePath(packageRoot, `provenance/publications/${id}.json`);
+    const publicationText = JSON.stringify(publication, null, 2) + '\n';
+    const details = { ...input }; delete details.output;
+    const historyText = JSON.stringify({ ...details, output_root: portable(relative(projectRoot, rendered.directory)), actual_output_hashes: outputHashes }, null, 2) + '\n';
+    let wroteCurrent = false, wroteHistory = false;
+    try {
+      await assertCurrent();
+      await mkdir(dirname(file), { recursive: true });
+      await mkdir(dirname(provenance), { recursive: true });
+      await writeFile(provenance, historyText, { flag: 'wx' });
+      wroteHistory = true;
+      await writeFile(temporary, publicationText, { flag: 'wx' });
+      await assertCurrent();
+      // 提交前再做完整 CAS，随机新实体也不能替换已有同名文件。
+      try { await lstat(file); throw new Error('成品编号目标已存在，停止覆盖'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      await rename(await safePackagePath(packageRoot, `publications/${id}.tmp`), await safePackagePath(packageRoot, `publications/${id}.json`));
+      wroteCurrent = true;
+      const after = await validatePackage(packageRoot);
+      if (!after.valid) throw new Error(`成品登记后资料校验失败：${JSON.stringify(after.diagnostics)}`);
+      await assertCurrent();
+      if (await readFile(file, 'utf8') !== publicationText) throw new Error('新成品登记内容已被其他写入修改');
+    } catch (error) {
+      // 仅撤销仍与本次写入一致的新记录，人工接管的内容保留现场。
+      if (wroteCurrent && await readFile(file, 'utf8').catch(() => null) === publicationText) await rm(file);
+      if (wroteHistory && await readFile(provenance, 'utf8').catch(() => null) === historyText) await rm(provenance);
+      throw error;
+    } finally { await rm(temporary, { force: true }); }
+    return { status: 'completed', id, file, publication, output: rendered.directory };
+  });
 }
 
 function projectForOutput(output: string) {

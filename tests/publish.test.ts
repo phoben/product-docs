@@ -27,7 +27,7 @@ async function prepared(docsDirectory = 'docs/product') {
   await fix(run.task.allowed_output);
   await writeFile(join(run.task.allowed_output, '.env'), '不应归档的凭据');
   await writeFile(join(run.task.allowed_output, 'provenance/chat.txt'), '不应归档的聊天');
-  await writeFile(join(run.task.allowed_output, 'chat.md'), '# 不应归档的会话草稿');
+  await writeFile(join(run.task.allowed_output, 'supplement.md'), '# 未引用的人工补充说明');
   const submitted = await submitRun(root, run.run_id, run.task.allowed_output);
   assert.equal(submitted.status, 'completed');
   return { root, run: submitted };
@@ -46,9 +46,45 @@ test('首次发布保留历史、正文基线及持久来源，不复制候选�
     await assert.rejects(readFile(join(run.durable_result!, '.env')));
     await assert.rejects(readFile(join(result.output, '.env')));
     await assert.rejects(readFile(join(result.output, 'provenance/chat.txt')));
-    await assert.rejects(readFile(join(result.output, 'chat.md')));
+    assert.equal(await readFile(join(result.output, 'supplement.md'), 'utf8'), '# 未引用的人工补充说明');
     assert.equal((await recoverPublish(root, run.run_id)).status, 'committed');
     await assert.rejects(publishRun(root, run.run_id), /已有现行资料/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('未被JSON引用的人工FAQ、功能说明和培训正文在提交后均保留', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-publish-faq-'));
+  try {
+    await mkdir(join(root, 'source'));
+    await writeFile(join(root, 'source/app.js'), '业务来源');
+    const run = await createRun(root, 'source');
+    await cp('examples/minimal', run.task.allowed_output, { recursive: true });
+    async function fix(directory: string) {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const file = join(directory, entry.name);
+        if (entry.isDirectory()) await fix(file);
+        else if (entry.name.endsWith('.json')) await writeFile(file, (await readFile(file, 'utf8'))
+          .replaceAll('source_00000000-0000-4000-8000-000000000001', run.source.source_id).replaceAll('fixture-v1', run.source.snapshot_id));
+      }
+    }
+    await fix(run.task.allowed_output);
+    const manual = {
+      'features/requests/guides/faq.md': '# 常见问题\n审批失败时先检查申请状态。\n',
+      'features/requests/README.md': '# 人工补充的功能说明\n',
+      'training/employee.md': '# 员工培训讲稿\n',
+      '说明.MD': '# 尚未建立引用的人工说明\n',
+    };
+    for (const [file, text] of Object.entries(manual)) {
+      await mkdir(join(run.task.allowed_output, file, '..'), { recursive: true });
+      await writeFile(join(run.task.allowed_output, file), text);
+    }
+    const submitted = await submitRun(root, run.run_id, run.task.allowed_output);
+    assert.equal(submitted.status, 'completed');
+    for (const [file, text] of Object.entries(manual)) assert.equal(await readFile(join(submitted.durable_result!, file), 'utf8'), text);
+    await rm(join(root, '.product-docs/runs'), { recursive: true });
+    const published = await publishRun(root, run.run_id);
+    for (const [file, text] of Object.entries(manual)) assert.equal(await readFile(join(published.output, file), 'utf8'), text);
+    assert.equal((await readRun(root, run.run_id)).source.source_id, run.source.source_id);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

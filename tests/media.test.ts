@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { buildPdf, detectCjkFont } from '../src/adapters/renderers/pdf.ts';
@@ -97,6 +97,22 @@ test('PDF生成后能实际抽取中文正文，并记录图片加载和分页�
     await explicitTask.destroy();
     assert.match(explicitText, /采购办公用品/);
     assert.equal(explicit.publication.font.source, 'explicit');
+    assert.equal(explicit.publication.font.sha256, font.sha256);
+    if (process.platform === 'linux' && font.source === 'fontconfig') {
+      assert.equal(explicit.publication.font.strategy, 'fontconfig');
+      assert.equal(explicit.publication.font.family, font.family);
+    } else assert.ok(['font-face', 'fontconfig'].includes(explicit.publication.font.strategy));
+    const isolatedFonts = join(project, 'unregistered-font');
+    await mkdir(isolatedFonts);
+    const isolatedFile = join(isolatedFonts, basename(font.file));
+    await cp(font.file, isolatedFile);
+    process.env.PDOCS_CJK_FONT = isolatedFile;
+    const isolated = await detectCjkFont();
+    assert.equal(isolated.status, 'ready');
+    assert.equal(isolated.strategy, 'font-face', '相同文件名和字节不能冒充系统实际注册的字体路径');
+    if (process.platform === 'linux' && font.family === 'WenQuanYi Zen Hei' && /\.ttc$/i.test(font.file)) {
+      await assert.rejects(buildPdf(project, directory, html), (error: any) => error.code === 'PDF_CJK_FONT_UNAVAILABLE');
+    }
   } finally {
     if (previous === undefined) delete process.env.PDOCS_CJK_FONT;
     else process.env.PDOCS_CJK_FONT = previous;

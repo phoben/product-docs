@@ -29,6 +29,7 @@ import { videoAffectedScenes } from '../core/video-impact.ts';
 import { fileURLToPath } from 'node:url';
 import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks } from '../adapters/hosts/hook-install.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
+import { recordProgress } from '../core/progress.ts';
 
 export async function run(args: string[]) {
   const [command, ...rawRest] = args;
@@ -42,7 +43,7 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log('Product Docs\n项目：init [目录] --host codex | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <目录> | run resume <编号> | run submit <编号> --package <资料目录>\n维护：impact --from-run <编号> | update <请求JSON> --package <资料目录> | audit --package <资料目录> --expectations <清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n成品：deps prepare site | build --package <资料目录> --format html|pdf|pptx|video | serve <成品目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON>\n关键命令支持 --json。');
+    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录>，原生Hook信任由用户审核\n关键命令支持 --json。");
     return;
   }
   try {
@@ -52,7 +53,7 @@ export async function run(args: string[]) {
       init: ['--host'], upgrade: ['--host'], doctor: ['--host'], recover: [], uninstall: [], validate: [],
       run: ['--source', '--remote', '--ref', '--package', '--intent'], deps: ['--python', '--license-use'],
       build: ['--format', '--package', '--course', '--storyboard', '--renderer', '--audience'], pack: ['--results', '--output'], serve: [], verify: ['--runner', '--output'],
-      impact: ['--from-run', '--to-run', '--source', '--source-id', '--package', '--repo', '--commit', '--from', '--to', '--pr', '--release-from', '--release-to'], update: ['--package'], 'recover-update': ['--package'], status: ['--package'], audit: ['--package', '--expectations'], batch: [], event: [], 'video-impact': ['--changed'], hooks: ['--root'],
+      impact: ['--from-run', '--to-run', '--source', '--source-id', '--package', '--repo', '--commit', '--from', '--to', '--pr', '--release-from', '--release-to'], update: ['--package'], progress: ['--package'], 'recover-update': ['--package'], status: ['--package'], audit: ['--package', '--expectations'], batch: [], event: [], 'video-impact': ['--changed'], hooks: ['--root'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -66,7 +67,43 @@ export async function run(args: string[]) {
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
     rest = positionals;
-    const oneTarget = ['init', 'upgrade', 'doctor', 'recover', 'uninstall', 'validate', 'update', 'recover-update', 'verify', 'serve', 'event', 'video-impact'];
+    const subcommandShape: Record<string, { count: number; flags: string[] }> = {
+      'run/create': { count: 1, flags: ['--source', '--remote', '--ref', '--intent'] },
+      'run/resume': { count: 2, flags: [] }, 'run/submit': { count: 2, flags: ['--package'] },
+      'run/publish': { count: 2, flags: [] }, 'run/recover-publish': { count: 2, flags: [] },
+      'deps/probe': { count: 1, flags: ['--python'] }, 'deps/probe-ego': { count: 1, flags: [] }, 'deps/plan': { count: 2, flags: [] },
+      'deps/prepare/site': { count: 2, flags: [] }, 'deps/prepare/video': { count: 2, flags: ['--license-use'] }, 'deps/prepare/ego': { count: 2, flags: [] },
+      'hooks/install': { count: 1, flags: ['--root'] }, 'hooks/remove': { count: 1, flags: ['--root'] }, 'hooks/recover': { count: 1, flags: ['--root'] },
+      'batch/create': { count: 2, flags: [] }, 'batch/resume': { count: 2, flags: [] }, 'batch/report': { count: 2, flags: [] },
+      'batch/claim': { count: 3, flags: [] }, 'batch/finish': { count: 5, flags: [] }, 'batch/merge': { count: 3, flags: [] },
+    };
+    const assertFlags = (flags: string[]) => {
+      for (const flag of used) if (flag !== '--json' && !flags.includes(flag)) throw new Error(`当前子命令不支持参数 ${flag}`);
+    };
+    if (['run', 'deps', 'hooks', 'batch'].includes(command)) {
+      const key = command === 'deps' && rest[0] === 'prepare' ? `deps/prepare/${rest[1]}` : `${command}/${rest[0]}`;
+      const shape = subcommandShape[key];
+      if (!shape) throw new Error('子命令无效或不完整，请使用 --help');
+      if (rest.length !== shape.count) throw new Error('子命令位置参数不完整或包含多余目标，Hook 项目请使用 --root 明确指定');
+      assertFlags(shape.flags);
+    }
+    if (command === 'run' && rest[0] === 'create' && used.has('--ref') && !used.has('--remote')) throw new Error('--ref 需要明确的 --remote 来源，本地任务请使用固定版本比较入口');
+    if (command === 'build') {
+      const format = option('--format', 'html');
+      const formatFlags: Record<string, string[]> = { html: ['--audience'], pdf: ['--audience'], pptx: ['--course', '--audience'], video: ['--storyboard', '--renderer', '--audience'] };
+      if (format && formatFlags[format]) assertFlags(['--format', '--package', ...formatFlags[format]]);
+    }
+    if (command === 'verify' && option('--runner', 'web') !== 'web') assertFlags(['--runner']);
+    if (command === 'impact') {
+      if (used.has('--from-run')) assertFlags(['--from-run', '--to-run', '--source', '--package']);
+      else {
+        assertFlags(['--commit', '--from', '--to', '--release-from', '--release-to', '--pr', '--repo', '--source-id', '--package']);
+        const modes = [used.has('--commit'), used.has('--from') || used.has('--to'), used.has('--release-from') || used.has('--release-to'), used.has('--pr')].filter(Boolean).length;
+        if (modes !== 1) throw new Error('版本比较需要且只能选择一种来源范围');
+        if (used.has('--from') !== used.has('--to') || used.has('--release-from') !== used.has('--release-to')) throw new Error('版本比较范围需要同时指定起点和终点');
+      }
+    }
+    const oneTarget = ['init', 'upgrade', 'doctor', 'recover', 'uninstall', 'validate', 'update', 'progress', 'recover-update', 'verify', 'serve', 'event', 'video-impact'];
     if (oneTarget.includes(command) && rest.length > 1 || ['build', 'status', 'audit', 'impact', 'pack'].includes(command) && rest.length > 0)
       throw new Error('目标或位置参数过多，包含空格的路径请加引号');
     const directory = resolve(rest[0] ?? '.');
@@ -175,6 +212,10 @@ export async function run(args: string[]) {
       case 'update':
         if (!rest[0]) throw new Error('请指定更新请求 JSON 文件');
         result = await applyUpdate(await docsDirectory(), JSON.parse(await readFile(directory, 'utf8')));
+        break;
+      case 'progress':
+        if (!rest[0]) throw new Error('请指定带依据的进度请求 JSON');
+        result = await recordProgress(await docsDirectory(), JSON.parse(await readFile(directory, 'utf8')));
         break;
       case 'recover-update':
         if (!rest[0]) throw new Error('请指定更新事务编号');

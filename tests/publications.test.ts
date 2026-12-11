@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { recordPublication, packOffline, type RendererResult } from '../src/core/publications.ts';
 import { validatePackage } from '../src/schema/index.ts';
 import { planImpact } from '../src/core/impact.ts';
+import { applyUpdate, recordGeneratedBaselines } from '../src/core/update.ts';
+import { watch, readFileSync, writeFileSync } from 'node:fs';
 
 async function fixture(t: any) {
   const project = await mkdtemp(join(tmpdir(), 'pdocs publications '));
@@ -102,4 +104,68 @@ test('成品与资料登记目录的符号链接和篡改输出哈希被拒绝',
   await symlink(outside, join(raw.output, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
   raw.publication.format = 'html';
   await assert.rejects(packOffline([raw], join(project, 'build/product-docs/offline/bad')), /符号链接/);
+});
+
+test('真实更新与成品登记并发时共享维护锁，不留下旧输入的current登记', async t => {
+  const { project, root, audience, make } = await fixture(t);
+  const base = await readFile(join(root, 'README.md'), 'utf8');
+  await recordGeneratedBaselines(root, [{ path: 'README.md', text: base }]);
+  const raw = await make('race');
+  const request = { baseRevision: 0, scopeId: 'feature_00000000-0000-4000-8000-000000000001',
+    changeId: 'publication-race', target: { 'source_00000000-0000-4000-8000-000000000001': 'fixture-v1' },
+    files: [{ path: 'README.md', base, proposed: base.replace('预期提交后进入', '预期提交后立即进入') }] };
+  const [registered, updated] = await Promise.allSettled([
+    recordPublication(root, project, raw, audience), applyUpdate(root, request),
+  ]);
+  assert.ok(registered.status === 'fulfilled' || updated.status === 'fulfilled');
+  const checked = await validatePackage(root);
+  assert.equal(checked.valid, true, JSON.stringify(checked.diagnostics));
+  const currentHash = createHash('sha256').update(await readFile(join(root, 'README.md'))).digest('hex');
+  for (const entity of checked.entities.values()) {
+    if (entity.kind !== 'publication' || entity.value.freshness !== 'current' || !entity.value.input_hashes) continue;
+    assert.equal((entity.value.input_hashes as Record<string, string>)['README.md'], currentHash);
+  }
+  if (registered.status === 'fulfilled') {
+    if (updated.status !== 'fulfilled') await applyUpdate(root, request);
+    const metadata = JSON.parse(await readFile(registered.value.file, 'utf8'));
+    assert.equal(metadata.freshness, 'stale');
+  } else {
+    assert.match(String(registered.reason), /维护写锁|输入已变化/);
+    assert.equal((await readdir(join(root, 'publications'))).length, 1);
+  }
+  await assert.rejects(readFile(join(root, '.publication.lock')), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+  await assert.rejects(readFile(join(root, 'maintenance.json.lock')), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+});
+
+test('登记准备后输入或修订被外部编辑时最后CAS撤销本次记录并保留用户变更', async t => {
+  for (const mode of ['input', 'revision']) {
+    const { project, root, audience, make } = await fixture(t);
+    const raw = await make('cas-' + mode);
+    const current = await readdir(join(root, 'publications'));
+    const history = join(root, 'provenance/publications');
+    await mkdir(history, { recursive: true });
+    const beforeInput = await readFile(join(root, 'README.md'), 'utf8');
+    let changed = false;
+    const watcher = watch(history, (_event, filename) => {
+      if (!changed && filename?.toString().endsWith('.json')) {
+        changed = true;
+        if (mode === 'input') writeFileSync(join(root, 'README.md'), beforeInput.replace('预期提交后进入', '人工编辑后进入'));
+        else {
+          const path = join(root, 'maintenance.json');
+          const state = JSON.parse(readFileSync(path, 'utf8'));
+          state.revision++;
+          writeFileSync(path, JSON.stringify(state, null, 2));
+        }
+      }
+    });
+    try {
+      await assert.rejects(recordPublication(root, project, raw, audience), mode === 'input' ? /输入已变化/ : /维护修订或进度/);
+    } finally { watcher.close(); }
+    assert.equal(changed, true);
+    assert.deepEqual(await readdir(join(root, 'publications')), current);
+    assert.deepEqual(await readdir(history), []);
+    if (mode === 'input') assert.match(await readFile(join(root, 'README.md'), 'utf8'), /人工编辑后进入/);
+    else assert.equal(JSON.parse(await readFile(join(root, 'maintenance.json'), 'utf8')).revision, 1);
+    await assert.rejects(readFile(join(root, 'maintenance.json.lock')), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+  }
 });

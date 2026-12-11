@@ -119,7 +119,7 @@ export async function buildSite(project: string, packageDirectory: string, forma
     await writeFile(join(docs, 'README.md'), `# ${manifest.name}\n\n` + files.filter(file => file.endsWith('.md')).map(file => `- [操作指南](${file})`).join('\n') + '\n');
     files.unshift('README.md');
   }
-  const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs' }, nav: files.filter(path => path.endsWith('.md')).map(path => ({ [path]: path })) };
+  const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: files.filter(path => path.endsWith('.md')).map(path => ({ [path]: path })) };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
   const python = resolve(project, '.product-docs', 'tools', 'site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -127,6 +127,8 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const output = await outputPath(project, 'build/product-docs/html/' + work.split(sep).at(-1)!);
   await mkdir(resolve(output, '..'), { recursive: true });
   await cp(join(work, 'html'), output, { recursive: true });
+  await cp(fileURLToPath(new URL('../../../third-party/notices', import.meta.url)), join(output, 'notices'), { recursive: true });
+  await cp(fileURLToPath(new URL('../../../third-party/NOTICE.md', import.meta.url)), join(output, 'THIRD-PARTY-NOTICES.txt'));
   const hashes: Record<string, string> = {};
   const inputFiles = scoped ? [...new Set(['manifest.json', 'catalog.json', ...[...selectedIds].map(id => checked.entities.get(id)!.file), ...publicTexts, ...[...publicAssets].map(String)])] : files;
   for (const file of inputFiles) hashes[file] = createHash('sha256').update(await readFile(join(root, file))).digest('hex');
