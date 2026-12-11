@@ -1,0 +1,47 @@
+{
+  "code_commit": "3fb5638ef07c261ef80c8d1f34015a161e772c26",
+  "platform": "Windows 11 / Node.js 24",
+  "tests": {
+    "tests": 193,
+    "pass": 193,
+    "fail": 0,
+    "skipped": 0
+  },
+  "enabled_real_checks": [
+    "RUN_REMOTION_TEST",
+    "RUN_RUNTIME_LIFECYCLE_TEST",
+    "RUN_HISTORICAL_RUNTIME_TEST"
+  ],
+  "verified_versions": {
+    "mkdocs": [
+      "1.6.0",
+      "1.6.1"
+    ],
+    "remotion": [
+      "4.0.548",
+      "4.0.549"
+    ],
+    "react": "19.0.0"
+  },
+  "verified_scenarios": [
+    "新环境准备后切换",
+    "失败保留旧环境",
+    "跨版本回退后实际HTML与MP4输出",
+    "卸载在解除指针及部分删除后恢复",
+    "新增改动的用户内容保留",
+    "外部跨盘只读复用",
+    "独立项目借用SDK前后字节树相同"
+  ],
+  "remaining": [
+    "共享项目依赖锁联动",
+    "Claude真实宿主调用",
+    "原生Hook审核与触发",
+    "完整依赖与发行集成验收"
+  ],
+  "ci": {
+    "url": "https://github.com/phoben/product-docs/actions/runs/48785132175",
+    "conclusion": "success",
+    "windows": "success",
+    "ubuntu": "success"
+  }
+}
