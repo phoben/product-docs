@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { documentationDirectory } from './config.ts';
+import { optionalDependencyFile, withProjectDependencyLock } from '../dependencies/project-lock.ts';
 
 export interface Suggestion {
   business_impact: string;
@@ -57,11 +58,14 @@ async function stateFile(root: string) {
   return file;
 }
 async function changeState<T>(root: string, action: (state: EventState) => T): Promise<T> {
+  const recovering = () => optionalDependencyFile(root, '.product-docs/dependencies/project-recovery.lock');
+  if (await recovering() !== null) throw new Error('项目正在恢复，请稍后重试事件');
   const file = await stateFile(root);
   const lock = await open(file + '.lock', 'wx');
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
     await lock.writeFile(JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }));
+    if (await recovering() !== null) throw new Error('项目正在恢复，请稍后重试事件');
     let state: EventState = { schema_version: '1.0', reminders: [], checkpoints: {}, shown: {} };
     try {
       state = JSON.parse(await readFile(file, 'utf8'));
@@ -76,6 +80,24 @@ async function changeState<T>(root: string, action: (state: EventState) => T): P
     try { await rm(temporary, { force: true }); }
     finally { await lock.close(); await rm(file + '.lock'); }
   }
+}
+
+/** 显式恢复与普通事件共用项目恢复门；仅清理能确认已退出且内容未变的拥有者锁。 */
+export async function recoverEventState(root: string) {
+  return withProjectDependencyLock(root, async () => {
+    const file = (await stateFile(root)) + '.lock';
+    let original: string;
+    try { original = await readFile(file, 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { recovered: false }; throw error; }
+    let pid: number;
+    try { pid = JSON.parse(original).pid; } catch { throw new Error('事件锁归属未知，请保留现场并核实'); }
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('事件锁归属未知，请保留现场并核实');
+    try { process.kill(pid, 0); throw new Error('事件写入进程仍在运行，保留锁'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    if (await readFile(file, 'utf8') !== original) throw new Error('事件锁已变化，停止恢复');
+    await rm(file);
+    return { recovered: true };
+  }, true);
 }
 
 /** 只处理已计算的指纹和建议，事件回调不扫描代码、不启动浏览器或模型。 */

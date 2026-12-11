@@ -3,7 +3,7 @@ import { realpath, rm } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { documentationDirectory } from './config.ts';
 import { optionalDependencyFile, dependencyFile, withProjectDependencyLock, writeDependencyFile } from '../dependencies/project-lock.ts';
-import { handleLifecycleEvent, resolveReminder, type LifecycleEvent } from './events.ts';
+import { handleLifecycleEvent, recoverEventState, resolveReminder, type LifecycleEvent } from './events.ts';
 
 export const checkpointJournal = '.product-docs/checkpoint-journal.json';
 type Checkpoint = Partial<LifecycleEvent> & { source_versions?: Record<string, string> };
@@ -88,9 +88,10 @@ export async function saveCheckpoint(root: string, input: unknown) {
 }
 
 export async function recoverCheckpoint(root: string) {
+  const events = await recoverEventState(root);
   return withProjectDependencyLock(root, async () => {
     const raw = await optionalDependencyFile(root, checkpointJournal);
-    if (raw === null) return { status: 'completed', recovered: false };
+    if (raw === null) return { status: 'completed', recovered: false, events_recovered: events.recovered };
     const journal = JSON.parse(raw);
     if (!journal || journal.schema_version !== '1.0' || journal.file !== await location(root)
       || !/^run_[0-9a-f-]{36}$/.test(journal.run_id) || journal.before !== null && typeof journal.before !== 'string' || typeof journal.after !== 'string') throw new Error('检查点恢复记录无效，请保留现场');
@@ -106,6 +107,6 @@ export async function recoverCheckpoint(root: string) {
     const recovered = task ? withTask(before, task) : before;
     await writeDependencyFile(root, journal.file, encode(recovered), current);
     await rm(await dependencyFile(root, checkpointJournal));
-    return { status: 'completed', recovered: true, checkpoint: recovered };
+    return { status: 'completed', recovered: true, events_recovered: events.recovered, checkpoint: recovered };
   }, true);
 }
