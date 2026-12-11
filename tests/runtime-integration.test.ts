@@ -15,6 +15,10 @@ test('真实建站环境两代准备、回退及接管保护，卸载后不暗�
     const page = await buildSite(root, resolve('examples/minimal'));
     assert.match(await readFile(join(page.output, 'index.html'), 'utf8'), /申请管理/);
     assert.equal((await manageRuntimeCapability(root, 'site', 'inspect')).status, 'ready');
+    const interrupted = join(root, '.product-docs/dependencies/environments/site/transaction.json');
+    await writeFile(interrupted, '{}');
+    await assert.rejects(prepareRuntimeCapability(root, 'site'), /未恢复事务/);
+    await rm(interrupted);
     const unchanged = await manageRuntimeCapability(root, 'site', 'upgrade');
     assert.equal(unchanged.current?.generation, first.environment.current!.generation);
     const repaired = await manageRuntimeCapability(root, 'site', 'repair');

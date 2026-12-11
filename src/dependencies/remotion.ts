@@ -182,16 +182,30 @@ export async function prepareRemotion(project: string, options: { licenseUse?: R
 
 /** 仅核对运行包、锁和官方技能，不把它当成一次视频实测。 */
 export async function probeRemotionEnvironment(project: string) {
+  return probeRemotion(project, true);
+}
+/** 历史环境只接受已验证的 SDK 与官方技能组合，按该代自身锁核对实际安装。 */
+export async function probeInstalledRemotionEnvironment(project: string) {
+  return probeRemotion(project, false);
+}
+async function probeRemotion(project: string, current: boolean) {
   try {
     const runtime = await rawRemotionRuntimePath(project);
     const record = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8'));
     const lock = await readFile(join(runtime, 'package-lock.json'), 'utf8');
     const baseline = await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
-    if (lock !== baseline || record.version !== REMOTION_VERSION || record.package_lock_sha256 !== hash(lock)) throw new Error('运行包锁与已验证组合不一致');
-    const require = createRequire(join(runtime, 'package.json'));
-    for (const [dependency, version] of Object.entries(remotionPackage.dependencies)) if (require(`${dependency}/package.json`).version !== version) throw new Error(`运行包版本不符 ${dependency}`);
+    if (record.package_lock_sha256 !== hash(lock) || (current && (lock !== baseline || record.version !== REMOTION_VERSION))) throw new Error('运行包锁与已验证组合不一致');
+    if (!['4.0.548', '4.0.549'].includes(record.version)) throw new Error('该 Remotion 版本尚未验证适配器兼容性');
+    const expected = { ...remotionPackage.dependencies, '@remotion/bundler': record.version, '@remotion/renderer': record.version, remotion: record.version };
+    const manifest = JSON.parse(await readFile(join(runtime, 'package.json'), 'utf8'));
+    const locked = JSON.parse(lock);
+    if (Object.keys(manifest.dependencies ?? {}).length !== Object.keys(expected).length || Object.entries(expected).some(([name, version]) => manifest.dependencies[name] !== version)) throw new Error('运行包声明与该代版本组合不一致');
+    for (const [dependency, version] of Object.entries(expected)) {
+      const actual = JSON.parse(await readFile(join(runtime, 'node_modules', dependency, 'package.json'), 'utf8'));
+      if (locked.packages?.['']?.dependencies?.[dependency] !== version || locked.packages?.[`node_modules/${dependency}`]?.version !== version || actual.version !== version) throw new Error(`运行包版本不符 ${dependency}`);
+    }
     const skillRoot = join(project, '.product-docs/remotion-host/.agents/skills/remotion-best-practices');
     if (record.official_skill?.commit !== REMOTION_SKILL_COMMIT || record.official_skill.content_sha256 !== await skillTreeHash(skillRoot)) throw new Error('官方技能来源或内容已变化');
-    return { status: 'ready' as const, version: REMOTION_VERSION, details: { lock_hash: hash(lock), official_skill_commit: REMOTION_SKILL_COMMIT, license_use: resolveRemotionLicenseUse(undefined, record), rendering: 'not_run', browser: record.browser } };
+    return { status: 'ready' as const, version: record.version as string, details: { lock_hash: hash(lock), official_skill_commit: record.official_skill.commit, license_use: resolveRemotionLicenseUse(undefined, record), rendering: 'not_run', browser: record.browser } };
   } catch (error) { return { status: 'blocked' as const, version: 'missing', details: { reason: (error as Error).message } }; }
 }

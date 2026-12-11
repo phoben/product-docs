@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile, access, readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, resolve, parse } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, recoverEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, fingerprintEnvironment, type PrepareEnvironmentOptions } from '../src/dependencies/environments.ts';
+import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, recoverEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, fingerprintEnvironment, externalEnvironmentLocation, type PrepareEnvironmentOptions } from '../src/dependencies/environments.ts';
 
 const execute = promisify(execFile);
 const lockHash = (version: string) => version.repeat(64).slice(0, 64);
@@ -249,6 +249,138 @@ test('伪造完整自有标记仍不能删除未在当前或历史指针登记�
     assert.equal(removed.retained[0].generation, fake.reference.generation);
     assert.equal(await readFile(join(fake.directory, 'user.txt'), 'utf8'), '用户目录，未授权由工具卸载');
     await assert.rejects(access(prepared.current!.project_root));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Windows跨盘外部位置明确存为本机绝对引用，同盘继续使用相对位置', () => {
+  assert.deepEqual(externalEnvironmentLocation('D:\\project', 'E:\\shared\\python', 'win32'), { path: 'E:\\shared\\python', location: { kind: 'absolute', path: 'E:\\shared\\python' } });
+  assert.deepEqual(externalEnvironmentLocation('D:\\project', 'D:\\project\\legacy', 'win32'), { path: 'legacy' });
+});
+
+test('真实不同盘符外部环境可复用、回退且卸载不删除它', { skip: process.platform !== 'win32' }, async context => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-cross-volume-'));
+  const alternate = resolve('.product-docs/cross-volume-environment-tests');
+  let external: string | undefined;
+  try {
+    if (parse(root).root.toLowerCase() === parse(alternate).root.toLowerCase()) { context.skip('当前工作区和系统临时目录位于同一盘符'); return; }
+    await mkdir(alternate, { recursive: true }); external = await mkdtemp(join(alternate, 'external-'));
+    await plan('1').build(external);
+    const borrowed = await adoptExternalEnvironment(root, 'site', { root: external, version: '1', probe: plan('1').probe });
+    assert.equal(borrowed.current?.location?.kind, 'absolute');
+    assert.equal((await inspectEnvironment(root, 'site', { probe: plan('1').probe })).status, 'ready');
+    await prepareEnvironment(root, 'site', plan('2'));
+    assert.equal((await rollbackEnvironment(root, 'site', { probe: plan('1').probe })).current?.ownership, 'external');
+    await uninstallEnvironment(root, 'site');
+    assert.equal(JSON.parse(await readFile(join(external, 'tool.json'), 'utf8')).version, '1');
+  } finally { await rm(root, { recursive: true, force: true }); if (external) await rm(external, { recursive: true, force: true }); }
+});
+
+async function removableEnvironment(root: string) {
+  return prepareEnvironment(root, 'site', { ...plan('1'), build: async directory => {
+    await plan('1').build(directory);
+    await Promise.all(Array.from({ length: 64 }, (_value, index) => writeFile(join(directory, `a-${String(index).padStart(3, '0')}.txt`), `原始文件${index}`)));
+  } });
+}
+async function interruptRemoval(root: string, generationRoot: string, phase: 'detached' | 'partial') {
+  const module = pathToFileURL(resolve('src/dependencies/environments.ts')).href;
+  const capability = join(root, '.product-docs/dependencies/environments/site');
+  const script = `import {uninstallEnvironment} from ${JSON.stringify(module)};
+import {watch,readFileSync,existsSync} from 'node:fs';
+const root=${JSON.stringify(root)},directory=${JSON.stringify(generationRoot)},capability=${JSON.stringify(capability)},phase=${JSON.stringify(phase)};
+const watcher=watch(phase==='partial'?directory:capability,{recursive:phase==='partial'},()=>{
+  if(phase==='partial'&&!existsSync(directory+'/a-000.txt'))process.exit(45);
+  if(phase==='detached')try{const state=JSON.parse(readFileSync(capability+'/current.json','utf8'));if(state.current===null&&state.pending_removal?.length&&!existsSync(capability+'/transaction.json')&&existsSync(directory+'/a-000.txt'))process.exit(44);}catch{}
+});
+await uninstallEnvironment(root,'site');watcher.close();process.exit(99);`;
+  await assert.rejects(execute(process.execPath, ['--input-type=module', '-e', script]), error => (error as { code: number }).code === (phase === 'partial' ? 45 : 44));
+}
+
+test('断开环境指针后进程退出，已登记清理队列仍可恢复完成', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-detach-crash-'));
+  try {
+    const prepared = await removableEnvironment(root);
+    await interruptRemoval(root, prepared.current!.project_root, 'detached');
+    const interrupted = await inspectEnvironment(root, 'site');
+    assert.equal(interrupted.current, null); assert.equal(interrupted.cleanup_pending, true);
+    assert.equal(interrupted.transaction_pending, false);
+    await access(join(prepared.current!.project_root, 'a-000.txt'));
+    const recovered = await recoverEnvironment(root, 'site');
+    assert.equal(recovered.status, 'completed');
+    assert.deepEqual(recovered.removed, [prepared.current!.generation]);
+    assert.equal((await inspectEnvironment(root, 'site')).cleanup_pending, false);
+    await assert.rejects(access(prepared.current!.project_root));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('删到部分文件后硬退出，不依赖已删标记也能按原始清单继续卸载', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-partial-crash-'));
+  try {
+    const prepared = await removableEnvironment(root), directory = prepared.current!.project_root;
+    await interruptRemoval(root, directory, 'partial');
+    await assert.rejects(access(join(directory, 'a-000.txt')));
+    assert.ok((await readdir(directory)).some(file => file.startsWith('a-')));
+    const recovered = await recoverEnvironment(root, 'site');
+    assert.equal(recovered.status, 'completed');
+    assert.deepEqual(recovered.removed, [prepared.current!.generation]);
+    await assert.rejects(access(directory));
+    assert.equal((await inspectEnvironment(root, 'site')).pending_removal.length, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('部分清理后新增或改动用户文件会停止续删，旧清理队列不阻塞新的可用代', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-cleanup-takeover-'));
+  try {
+    const prepared = await removableEnvironment(root), directory = prepared.current!.project_root;
+    await interruptRemoval(root, directory, 'partial');
+    await writeFile(join(directory, 'user-note.txt'), '用户新增资料');
+    const added = await recoverEnvironment(root, 'site');
+    assert.equal(added.status, 'blocked'); assert.match(added.retained[0].reason, /新增或被修改/);
+    assert.equal(await readFile(join(directory, 'user-note.txt'), 'utf8'), '用户新增资料');
+    await rm(join(directory, 'user-note.txt'));
+    const remaining = (await readdir(directory)).find(file => file.startsWith('a-'))!;
+    await writeFile(join(directory, remaining), '用户修改的原文件');
+    const changed = await uninstallEnvironment(root, 'site');
+    assert.equal(changed.status, 'blocked'); assert.match(changed.retained[0].reason, /新增或被修改/);
+    assert.equal(await readFile(join(directory, remaining), 'utf8'), '用户修改的原文件');
+    const fresh = await prepareEnvironment(root, 'site', plan('2'));
+    assert.equal(fresh.current?.version, '2');
+    const available = await inspectEnvironment(root, 'site', { probe: plan('2').probe });
+    assert.equal(available.status, 'ready'); assert.equal(available.cleanup_pending, true); assert.equal(available.transaction_pending, false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('未知拥有者的空写锁不会被自动抢占，并有明确核实提示', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-empty-lock-'));
+  try {
+    await prepareEnvironment(root, 'site', plan('1'));
+    const lock = join(root, '.product-docs/dependencies/environments/site/write.lock');
+    await writeFile(lock, '');
+    await assert.rejects(recoverEnvironment(root, 'site'), /没有拥有者记录.*手工核实/);
+    assert.equal(await readFile(lock, 'utf8'), '');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('待清理旧代改为外部只读引用后，连续恢复与卸载都不会重新取得删除权', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-env-cleanup-external-optout-'));
+  try {
+    const prepared = await removableEnvironment(root), directory = prepared.current!.project_root;
+    await interruptRemoval(root, directory, 'partial');
+    await writeFile(join(directory, 'keep-user-note.txt'), '用户已接管待清理目录');
+    assert.equal((await recoverEnvironment(root, 'site')).status, 'blocked');
+    const borrowed = await adoptExternalEnvironment(root, 'site', { root: directory, version: '1', probe: plan('1').probe });
+    assert.equal(borrowed.current?.ownership, 'external');
+    const recovered = await recoverEnvironment(root, 'site');
+    assert.equal(recovered.status, 'completed');
+    assert.equal(recovered.current?.ownership, 'external');
+    assert.equal(recovered.pending_removal.length, 0);
+    assert.ok(recovered.retained.some(item => item.generation === prepared.current!.generation));
+    assert.equal((await recoverEnvironment(root, 'site')).status, 'completed');
+    const first = await uninstallEnvironment(root, 'site');
+    assert.deepEqual(first.removed, []);
+    assert.equal((await uninstallEnvironment(root, 'site')).removed.length, 0);
+    assert.equal((await recoverEnvironment(root, 'site')).removed.length, 0);
+    assert.equal(JSON.parse(await readFile(join(directory, 'tool.json'), 'utf8')).version, '1');
+    assert.equal(await readFile(join(directory, 'keep-user-note.txt'), 'utf8'), '用户已接管待清理目录');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

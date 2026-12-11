@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, readlink, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstat, mkdir, open, readFile, readdir, readlink, rename, rmdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep, win32, posix } from 'node:path';
 import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 
 export type EnvironmentCapability = 'site' | 'remotion';
@@ -15,10 +15,14 @@ export interface EnvironmentReference {
   version: string;
   lock_hash: string | null;
   fingerprint: EnvironmentFingerprint | null;
+  location?: { kind: 'absolute'; path: string };
 }
+interface RemovalEntry { path: string; kind: 'directory' | 'file' | 'link'; ino: string; dev: string; birthtime: number; sha256?: string; bytes?: number; mtime?: number; target?: string }
+export interface PendingEnvironmentRemoval { reference: EnvironmentReference; inventory_file: string; inventory_sha256: string }
 export interface EnvironmentState {
   schema_version: '1.0'; capability: EnvironmentCapability; revision: number;
   current: EnvironmentReference | null; history: EnvironmentReference[];
+  pending_removal?: PendingEnvironmentRemoval[];
 }
 export interface PrepareEnvironmentOptions {
   version: string; lock_hash: string;
@@ -60,18 +64,27 @@ async function context(project: string, id: EnvironmentCapability, create = true
 type Context = Awaited<ReturnType<typeof context>>;
 async function controlPath(ctx: Context, path: string) { return canonicalProjectPath(ctx.root, path); }
 function parseState(raw: string | null, id: EnvironmentCapability): EnvironmentState {
-  if (raw === null) return { schema_version: '1.0', capability: id, revision: 0, current: null, history: [] };
+  if (raw === null) return { schema_version: '1.0', capability: id, revision: 0, current: null, history: [], pending_removal: [] };
   const state = JSON.parse(raw) as EnvironmentState;
   if (state.schema_version !== '1.0' || state.capability !== id || !Number.isSafeInteger(state.revision) || state.revision < 0 || !Array.isArray(state.history)
     || !Object.hasOwn(state, 'current') || !(state.current === null || typeof state.current === 'object')) throw new Error('环境指针格式不受支持');
-  for (const ref of [state.current, ...state.history].filter(Boolean) as EnvironmentReference[]) {
-    if (!ref || !['managed', 'external'].includes(ref.ownership) || typeof ref.path !== 'string' || !ref.path || isAbsolute(ref.path)
+  state.pending_removal ??= [];
+  if (!Array.isArray(state.pending_removal) || new Set(state.pending_removal.map(item => item.reference?.generation)).size !== state.pending_removal.length) throw new Error('待清理环境登记无效');
+  for (const pending of state.pending_removal) {
+    if (!pending.reference || pending.reference.ownership !== 'managed' || !/^removals\/removal_[0-9a-f-]{36}\.json$/.test(pending.inventory_file)
+      || !/^[0-9a-f]{64}$/.test(pending.inventory_sha256)) throw new Error('待清理环境必须有原始受管登记及完整删除清单');
+  }
+  for (const ref of [state.current, ...state.history, ...state.pending_removal.map(item => item.reference)].filter(Boolean) as EnvironmentReference[]) {
+    if (!ref || !['managed', 'external'].includes(ref.ownership) || typeof ref.path !== 'string' || !ref.path
       || typeof ref.version !== 'string' || !ref.version) throw new Error('环境归属记录无效');
     if (ref.ownership === 'managed') {
       generationId(ref.generation);
-      if (ref.path !== `.product-docs/dependencies/environments/${id}/${ref.generation}` || !ref.fingerprint || !/^[0-9a-f]{64}$/.test(ref.fingerprint.sha256)
+      if (ref.location !== undefined || isAbsolute(ref.path) || ref.path !== `.product-docs/dependencies/environments/${id}/${ref.generation}` || !ref.fingerprint || !/^[0-9a-f]{64}$/.test(ref.fingerprint.sha256)
         || !/^[0-9a-f]{64}$/.test(ref.lock_hash ?? '')) throw new Error('受管环境指纹或位置无效');
-    } else if (ref.fingerprint !== null || ref.lock_hash !== null) throw new Error('外部环境不能被声明为本工具完整拥有');
+    } else {
+      if (ref.fingerprint !== null || ref.lock_hash !== null) throw new Error('外部环境不能被声明为本工具完整拥有');
+      if (ref.location ? ref.location.kind !== 'absolute' || !isAbsolute(ref.location.path) || ref.path !== ref.location.path : isAbsolute(ref.path)) throw new Error('外部环境绝对位置必须明确登记');
+    }
   }
   return state;
 }
@@ -130,10 +143,13 @@ export async function fingerprintEnvironment(directory: string, id: EnvironmentC
 async function referencePath(ctx: Context, ref: EnvironmentReference) {
   if (ref.ownership === 'managed') return canonicalProjectPath(ctx.root, ref.path);
   // 外部引用只读使用，可以位于项目之外；不据此取得任何删除归属。
-  return canonicalPath(join(ctx.root, ref.path));
+  return canonicalPath(ref.location?.kind === 'absolute' ? ref.location.path : join(ctx.root, ref.path));
 }
 async function verifyOwned(ctx: Context, ref: EnvironmentReference) {
-  if (ref.ownership === 'external') return;
+  if (ref.ownership === 'external') {
+    if (!(await lstat(await referencePath(ctx, ref))).isDirectory()) throw new Error('外部环境目录不可用');
+    return;
+  }
   const root = await referencePath(ctx, ref);
   const marker = JSON.parse(await readFile(await canonicalProjectPath(root, markerName), 'utf8')) as GenerationMarker;
   if (marker.schema_version !== '1.0' || marker.capability !== ctx.id || marker.generation !== ref.generation || marker.status !== 'ready'
@@ -149,8 +165,11 @@ async function probeReference(ctx: Context, ref: EnvironmentReference, probe: Pr
   return result;
 }
 function result(ctx: Context, state: EnvironmentState, status: string, registered = true) {
-  return { status, registered, capability: ctx.id, revision: state.revision, current: state.current ? { ...state.current, project_root: join(ctx.root, state.current.path) } : null,
-    history: state.history.map(ref => ({ ...ref, project_root: join(ctx.root, ref.path) })) };
+  const location = (ref: EnvironmentReference) => ref.location?.kind === 'absolute' ? ref.location.path : join(ctx.root, ref.path);
+  return { status, registered, capability: ctx.id, revision: state.revision, current: state.current ? { ...state.current, project_root: location(state.current) } : null,
+    history: state.history.map(ref => ({ ...ref, project_root: location(ref) })),
+    cleanup_pending: !!state.pending_removal?.length,
+    pending_removal: (state.pending_removal ?? []).map(item => ({ generation: item.reference.generation, version: item.reference.version, project_root: location(item.reference) })) };
 }
 async function pointerCommit(ctx: Context, beforeRaw: string | null, state: EnvironmentState, generation: string | null, initialJournal?: Journal) {
   const afterRaw = JSON.stringify(state, null, 2) + '\n';
@@ -227,11 +246,18 @@ async function prepare(project: string, id: EnvironmentCapability, options: Prep
 }
 export async function prepareEnvironment(project: string, id: EnvironmentCapability, options: PrepareEnvironmentOptions) { return prepare(project, id, options, false); }
 export async function repairEnvironment(project: string, id: EnvironmentCapability, options: PrepareEnvironmentOptions) { return prepare(project, id, options, true); }
+/** 相同盘符优先存相对路径，跨盘位置只保存在本机外部引用中。 */
+export function externalEnvironmentLocation(project: string, directory: string, platform: string = process.platform): Pick<EnvironmentReference, 'path' | 'location'> {
+  const paths = platform === 'win32' ? win32 : posix;
+  const nested = paths.relative(project, directory);
+  if (paths.isAbsolute(nested)) return { path: directory, location: { kind: 'absolute', path: directory } };
+  return { path: nested.split(paths.sep).join('/') || '.' };
+}
 export async function adoptExternalEnvironment(project: string, id: EnvironmentCapability, options: { root: string; version: string; probe: ProbeEnvironment }) {
   const ctx = await context(project, id);
   return locked(ctx, async () => {
     const before = await load(ctx), root = await canonicalPath(options.root);
-    const ref: EnvironmentReference = { generation: `external_${randomUUID()}`, ownership: 'external', path: relative(ctx.root, root).split(sep).join('/') || '.', version: options.version, lock_hash: null, fingerprint: null };
+    const ref: EnvironmentReference = { generation: `external_${randomUUID()}`, ownership: 'external', ...externalEnvironmentLocation(ctx.root, root), version: options.version, lock_hash: null, fingerprint: null };
     await probeReference(ctx, ref, options.probe);
     if (before.state.current?.ownership === 'external' && before.state.current.path === ref.path && before.state.current.version === ref.version) return result(ctx, before.state, 'reused_external');
     const state: EnvironmentState = { ...before.state, revision: before.state.revision + 1, current: ref, history: before.state.current ? [...before.state.history, before.state.current] : before.state.history };
@@ -242,7 +268,7 @@ export async function adoptExternalEnvironment(project: string, id: EnvironmentC
 export async function inspectEnvironment(project: string, id: EnvironmentCapability, options: { probe?: ProbeEnvironment } = {}) {
   const ctx = await context(project, id, false), { state, raw } = await load(ctx);
   const transactionPending = await optional(await controlPath(ctx, ctx.journal)) !== null;
-  if (!state.current) return result(ctx, state, 'missing', raw !== null);
+  if (!state.current) return { ...result(ctx, state, 'missing', raw !== null), transaction_pending: transactionPending };
   try {
     await verifyOwned(ctx, state.current);
     const observed = options.probe ? await options.probe(await referencePath(ctx, state.current)) : undefined;
@@ -266,11 +292,132 @@ export async function rollbackEnvironment(project: string, id: EnvironmentCapabi
     return result(ctx, state, 'rolled_back');
   });
 }
+
+function removalPath(path: string) {
+  if (typeof path !== 'string' || isAbsolute(path) || /[\0\\:]/.test(path) || path.split('/').some(part => path !== '' && (!part || part === '.' || part === '..'))) throw new Error('删除清单含不安全的相对路径');
+}
+async function removalEntry(file: string, path: string): Promise<RemovalEntry> {
+  const stat = await lstat(file);
+  const identity = { path, ino: String(stat.ino), dev: String(stat.dev), birthtime: stat.birthtimeMs };
+  if (stat.isSymbolicLink()) return { ...identity, kind: 'link', target: await readlink(file) };
+  if (stat.isDirectory()) return { ...identity, kind: 'directory' };
+  if (!stat.isFile()) throw new Error('环境清理仅支持普通文件、目录和链接');
+  const digest = createHash('sha256'); let bytes = 0;
+  for await (const chunk of createReadStream(file)) { const data = chunk as Buffer; digest.update(data); bytes += data.length; }
+  const after = await lstat(file);
+  if (!after.isFile() || after.ino !== stat.ino || after.dev !== stat.dev || after.mtimeMs !== stat.mtimeMs || after.size !== bytes) throw new Error('环境文件在清理核对期间发生变化');
+  return { ...identity, kind: 'file', sha256: digest.digest('hex'), bytes, mtime: stat.mtimeMs };
+}
+async function removalTree(root: string): Promise<RemovalEntry[]> {
+  const entries: RemovalEntry[] = [];
+  async function visit(file: string, path: string) {
+    removalPath(path);
+    const entry = await removalEntry(file, path); entries.push(entry);
+    if (entry.kind === 'directory') {
+      const children = await readdir(file);
+      children.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+      for (const child of children) await visit(join(file, child), path ? `${path}/${child}` : child);
+    }
+  }
+  await visit(root, '');
+  if (entries[0].kind !== 'directory') throw new Error('环境代际根目录已被替换');
+  return entries;
+}
+interface RemovalInventory { schema_version: '1.0'; capability: EnvironmentCapability; reference: EnvironmentReference; entries: RemovalEntry[] }
+async function createRemoval(ctx: Context, reference: EnvironmentReference): Promise<PendingEnvironmentRemoval> {
+  if (reference.ownership !== 'managed') throw new Error('外部环境不能进入删除清单');
+  await verifyOwned(ctx, reference);
+  const root = await referencePath(ctx, reference);
+  const inventory: RemovalInventory = { schema_version: '1.0', capability: ctx.id, reference, entries: await removalTree(root) };
+  await verifyOwned(ctx, reference);
+  const inventory_file = `removals/removal_${randomUUID()}.json`;
+  const file = await canonicalProjectPath(ctx.base, inventory_file), content = JSON.stringify(inventory);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, content, { flag: 'wx' });
+  return { reference, inventory_file, inventory_sha256: hash(content) };
+}
+async function readRemoval(ctx: Context, pending: PendingEnvironmentRemoval) {
+  const content = await readFile(await canonicalProjectPath(ctx.base, pending.inventory_file), 'utf8');
+  if (hash(content) !== pending.inventory_sha256) throw new Error('原始环境删除清单已变化，保留现场');
+  const inventory = JSON.parse(content) as RemovalInventory;
+  if (inventory.schema_version !== '1.0' || inventory.capability !== ctx.id || JSON.stringify(inventory.reference) !== JSON.stringify(pending.reference)
+    || !Array.isArray(inventory.entries) || inventory.entries.length === 0 || new Set(inventory.entries.map(entry => entry.path)).size !== inventory.entries.length
+    || inventory.entries[0].path !== '' || inventory.entries[0].kind !== 'directory') throw new Error('原始环境删除登记不完整');
+  for (const entry of inventory.entries) {
+    removalPath(entry.path);
+    if (!['file', 'directory', 'link'].includes(entry.kind) || typeof entry.ino !== 'string' || typeof entry.dev !== 'string' || typeof entry.birthtime !== 'number'
+      || entry.kind === 'file' && (!/^[0-9a-f]{64}$/.test(entry.sha256 ?? '') || !Number.isSafeInteger(entry.bytes) || typeof entry.mtime !== 'number')
+      || entry.kind === 'link' && typeof entry.target !== 'string') throw new Error('原始删除条目无效');
+  }
+  return inventory;
+}
+async function externalProtects(ctx: Context, reference: EnvironmentReference, state: EnvironmentState) {
+  const root = await referencePath(ctx, reference);
+  for (const ref of [state.current, ...state.history]) {
+    if (ref?.ownership !== 'external') continue;
+    const external = await referencePath(ctx, ref), nested = relative(root, external);
+    if (!isAbsolute(nested) && nested !== '..' && !nested.startsWith('..' + sep)) return true;
+  }
+  return false;
+}
+async function deleteRemaining(ctx: Context, pending: PendingEnvironmentRemoval) {
+  const reference = pending.reference;
+  if (reference.ownership !== 'managed') throw new Error('只允许清理原先登记的自有环境');
+  const root = await canonicalProjectPath(ctx.root, reference.path);
+  if (dirname(root) !== ctx.base) throw new Error('环境清理目标必须是已登记代际');
+  try { await lstat(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  const inventory = await readRemoval(ctx, pending), expected = new Map(inventory.entries.map(entry => [entry.path, entry]));
+  const remaining = await removalTree(root);
+  for (const entry of remaining) {
+    if (JSON.stringify(entry) !== JSON.stringify(expected.get(entry.path))) throw new Error(`环境清理发现新增或被修改的用户内容，停止续删 ${entry.path || '代际根目录'}`);
+  }
+  // 仅逐项删除仍匹配的原始文件，目录使用非递归 rmdir，新增文件永不被递归吞掉。
+  const ordered = remaining.filter(entry => entry.kind !== 'directory').concat(remaining.filter(entry => entry.kind === 'directory').sort((left, right) => right.path.split('/').length - left.path.split('/').length || right.path.length - left.path.length));
+  for (const original of ordered) {
+    const target = original.path ? join(root, original.path) : root;
+    await canonicalProjectPath(ctx.root, dirname(target));
+    let current: RemovalEntry;
+    try { current = await removalEntry(target, original.path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+    if (JSON.stringify(current) !== JSON.stringify(expected.get(original.path))) throw new Error(`删除前环境条目已被用户修改 ${original.path}`);
+    if (current.kind === 'directory') await rmdir(target);
+    else await rm(target, { force: true });
+  }
+}
+async function resumeRemovals(ctx: Context) {
+  const removed: string[] = [], retained: Array<{ generation: string; reason: string }> = [];
+  let saved = await load(ctx);
+  for (const pending of [...(saved.state.pending_removal ?? [])]) {
+    try {
+      if (await externalProtects(ctx, pending.reference, saved.state)) {
+        const state = { ...saved.state, revision: saved.state.revision + 1, pending_removal: saved.state.pending_removal!.filter(item => item.reference.generation !== pending.reference.generation) };
+        await pointerCommit(ctx, saved.raw, state, null);
+        retained.push({ generation: pending.reference.generation, reason: '外部只读引用正在使用该目录，已撤销删除登记并永久保留' });
+        saved = await load(ctx);
+        continue;
+      }
+      await deleteRemaining(ctx, pending);
+      saved = await load(ctx);
+      const current = saved.state.pending_removal?.find(item => item.reference.generation === pending.reference.generation);
+      if (!current || JSON.stringify(current) !== JSON.stringify(pending)) throw new Error('待清理登记已变化，停止提交');
+      const state = { ...saved.state, revision: saved.state.revision + 1, pending_removal: saved.state.pending_removal!.filter(item => item !== current) };
+      await pointerCommit(ctx, saved.raw, state, null);
+      removed.push(pending.reference.generation);
+      await rm(await canonicalProjectPath(ctx.base, pending.inventory_file), { force: true });
+      saved = await load(ctx);
+    } catch (error) { retained.push({ generation: pending.reference.generation, reason: (error as Error).message }); }
+  }
+  return { removed, retained, saved: await load(ctx) };
+}
 export async function uninstallEnvironment(project: string, id: EnvironmentCapability) {
   const ctx = await context(project, id);
   return locked(ctx, async () => {
     const before = await load(ctx);
-    const owned: EnvironmentReference[] = [], retained: Array<{ generation: string; reason: string }> = [];
+    const pending: PendingEnvironmentRemoval[] = [], retained: Array<{ generation: string; reason: string }> = [];
+    for (const item of before.state.pending_removal ?? []) {
+      if (await externalProtects(ctx, item.reference, before.state)) retained.push({ generation: item.reference.generation, reason: '外部只读引用正在使用该目录，已保留' });
+      else pending.push(item);
+    }
     const registered = new Map<string, EnvironmentReference>();
     for (const ref of [before.state.current, ...before.state.history]) {
       if (!ref || ref.ownership !== 'managed') continue;
@@ -280,35 +427,31 @@ export async function uninstallEnvironment(project: string, id: EnvironmentCapab
     }
     for (const entry of await readdir(ctx.base, { withFileTypes: true })) {
       if (!entry.name.startsWith('gen_')) continue;
+      if (pending.some(item => item.reference.generation === entry.name)) continue;
       try {
         generationId(entry.name);
         const reference = registered.get(entry.name);
         if (!reference || reference.ownership !== 'managed') throw new Error('代际未在当前或历史指针登记，不能仅凭目录标记取得删除归属');
-        await verifyOwned(ctx, reference);
-        owned.push(reference);
+        if (await externalProtects(ctx, reference, before.state)) throw new Error('外部只读引用正在使用该目录，已保留');
+        pending.push(await createRemoval(ctx, reference));
       } catch (error) { retained.push({ generation: entry.name, reason: (error as Error).message }); }
     }
-    const state: EnvironmentState = { ...before.state, revision: before.state.revision + 1, current: null, history: [] };
+    const state: EnvironmentState = { ...before.state, revision: before.state.revision + 1, current: null, history: [], pending_removal: pending };
     // 先解除指针，再删除已逐项验证的自有代；外部引用永不进入删除集合。
     await pointerCommit(ctx, before.raw, state, null);
-    for (const ref of owned) {
-      try {
-        if (ref.ownership !== 'managed' || registered.get(ref.generation) !== ref) throw new Error('环境不在本次受管删除集合内');
-        await verifyOwned(ctx, ref);
-        const root = await canonicalProjectPath(ctx.root, ref.path);
-        if (dirname(root) !== ctx.base) throw new Error('环境删除目标不在代际目录内');
-        await rm(root, { recursive: true, force: true });
-      } catch (error) { retained.push({ generation: ref.generation, reason: (error as Error).message }); }
-    }
-    return { ...result(ctx, state, 'uninstalled'), removed: owned.filter(ref => !retained.some(item => item.generation === ref.generation)).map(ref => ref.generation), retained, retained_external: [before.state.current, ...before.state.history].filter(ref => ref?.ownership === 'external').map(ref => ref!.path) };
+    const cleanup = await resumeRemovals(ctx);
+    return { ...result(ctx, cleanup.saved.state, cleanup.saved.state.pending_removal?.length ? 'blocked' : 'uninstalled'), removed: cleanup.removed,
+      retained: [...retained, ...cleanup.retained], retained_external: [before.state.current, ...before.state.history].filter(ref => ref?.ownership === 'external').map(ref => ref!.location?.path ?? ref!.path) };
   });
 }
 export async function recoverEnvironment(project: string, id: EnvironmentCapability) {
   const ctx = await context(project, id);
   const recoveryPath = await controlPath(ctx, ctx.recovery);
   const previousRecovery = await optional(recoveryPath);
-  if (previousRecovery) {
-    const pid = JSON.parse(previousRecovery).pid;
+  if (previousRecovery !== null) {
+    if (!previousRecovery.trim()) throw new Error('环境恢复锁没有拥有者记录，请先手工核实，不能自动抢占');
+    let pid: number;
+    try { pid = JSON.parse(previousRecovery).pid; } catch { throw new Error('环境恢复锁拥有者记录无效，请先手工核实'); }
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('环境恢复锁归属未知');
     try { process.kill(pid, 0); throw new Error('环境恢复进程仍在运行'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
@@ -320,8 +463,10 @@ export async function recoverEnvironment(project: string, id: EnvironmentCapabil
   try {
     await recovery.writeFile(recoveryOwner);
     const ownerRaw = await optional(await controlPath(ctx, ctx.lock));
-    if (ownerRaw) {
-      const pid = JSON.parse(ownerRaw).pid;
+    if (ownerRaw !== null) {
+      if (!ownerRaw.trim()) throw new Error('环境写锁没有拥有者记录，请先手工核实，不能自动抢占');
+      let pid: number;
+      try { pid = JSON.parse(ownerRaw).pid; } catch { throw new Error('环境写锁拥有者记录无效，请先手工核实'); }
       if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('环境锁归属未知');
       try { process.kill(pid, 0); throw new Error('环境准备进程仍在运行，停止恢复'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
@@ -333,7 +478,11 @@ export async function recoverEnvironment(project: string, id: EnvironmentCapabil
     try {
       await lock.writeFile(lockOwner);
       const raw = await optional(await controlPath(ctx, ctx.journal));
-      if (!raw) { const saved = await load(ctx); return { ...result(ctx, saved.state, 'completed', saved.raw !== null), message: '没有中断的环境事务' }; }
+      if (!raw) {
+        const cleanup = await resumeRemovals(ctx);
+        return { ...result(ctx, cleanup.saved.state, cleanup.saved.state.pending_removal?.length ? 'blocked' : 'completed', cleanup.saved.raw !== null),
+          removed: cleanup.removed, retained: cleanup.retained, message: cleanup.saved.state.pending_removal?.length ? '有清理条目发生变化，已保留现场' : '环境事务及待清理代际已检查' };
+      }
       const journal = JSON.parse(raw) as Journal;
       if (journal.schema_version !== '1.0' || journal.capability !== id || !['building', 'prepared', 'committed'].includes(journal.phase)
         || !(typeof journal.before === 'string' || journal.before === null) || !(typeof journal.after === 'string' || journal.after === null)
@@ -346,8 +495,9 @@ export async function recoverEnvironment(project: string, id: EnvironmentCapabil
         if (current !== journal.after) throw new Error('已提交的环境指针不一致');
       } else if (current === journal.after && current !== journal.before) await atomic(ctx.pointer, journal.before, current);
       await rm(await controlPath(ctx, ctx.journal));
-      const saved = await load(ctx);
-      return { ...result(ctx, saved.state, 'recovered', saved.raw !== null), retained_generation: journal.generation, probe: 'not_run', message: '已恢复环境指针，独立候选仍保留供检查' };
+      const cleanup = await resumeRemovals(ctx);
+      return { ...result(ctx, cleanup.saved.state, cleanup.saved.state.pending_removal?.length ? 'blocked' : 'recovered', cleanup.saved.raw !== null), removed: cleanup.removed, retained: cleanup.retained,
+        retained_generation: journal.generation, probe: 'not_run', message: '已恢复环境指针并检查待清理代际，未确认候选继续保留' };
     } finally { await lock.close(); if (await optional(await controlPath(ctx, ctx.lock)) === lockOwner) await rm(ctx.lock); }
   } finally { await recovery.close(); if (await optional(recoveryPath) === recoveryOwner) await rm(recoveryPath); }
 }

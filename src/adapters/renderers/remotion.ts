@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
-import { REMOTION_VERSION, remotionRuntimePath, resolveRemotionLicenseUse } from '../../dependencies/remotion.ts';
+import { remotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
 import { publicationDirectory } from './common.ts';
 import type { Storyboard } from './video.ts';
 
@@ -39,9 +39,11 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   let prepared;
   try { prepared = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8')); }
   catch { throw new Error('Remotion 尚未准备，请先执行 pdocs deps prepare video'); }
-  if (prepared.version !== REMOTION_VERSION || prepared.package_lock_sha256 !== hash(await readFile(join(runtime, 'package-lock.json')))) throw new Error('Remotion 运行时锁已变化，请重新准备并核验');
   const licenseUse = resolveRemotionLicenseUse(undefined, prepared);
   if (licenseUse === 'unconfirmed') throw new Error('尚未声明 Remotion 使用情境，请执行 deps prepare video --license-use individual-research 或 commercial-licensed；程序不会代为确认商业许可');
+  const runtimeProject = join(runtime, '../../..');
+  const selectedRuntime = await probeInstalledRemotionEnvironment(runtimeProject);
+  if (selectedRuntime.status !== 'ready') throw new Error(`Remotion 运行时未通过组合探测：${JSON.stringify(selectedRuntime.details)}`);
   const catalog = JSON.parse(await readFile(join(packageDirectory, 'catalog.json'), 'utf8'));
   if (storyboard.audience.some(role => !catalog.roles.some((item: { id: string }) => item.id === role))) throw new Error('分镜受众不存在');
   const scenes: Array<{ caption: string; image: string; frames: number }> = [];
@@ -86,7 +88,7 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   await writeFile(join(output, 'captions.vtt'), 'WEBVTT\n\n' + captions.join('\n'));
   await writeFile(join(output, 'storyboard.json'), JSON.stringify(storyboard, null, 2));
   const manifest = JSON.parse(await readFile(join(packageDirectory, 'manifest.json'), 'utf8'));
-  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${REMOTION_VERSION}`, template_version: 'frame-caption-1.0',
+  const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.0',
     documentation_version: manifest.documentation_version, input_ids: [...inputIds], input_files: [...inputFiles], input_hashes: inputHashes,
     output_files: ['training.mp4', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.mp4': hash(await readFile(join(output, 'training.mp4'))) },
     runtime_lock_sha256: prepared.package_lock_sha256, official_skill_commit: prepared.official_skill.commit, scenes: storyboard.scenes, audience: storyboard.audience,

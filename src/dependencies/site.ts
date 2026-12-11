@@ -17,6 +17,13 @@ function execute(command: string, args: string[]) {
 }
 /** 核对当前平台适用的全部锁定包，不修改复用的 Python 环境。 */
 export async function probeSiteEnvironment(project: string): Promise<EnvironmentProbe> {
+  return probeSite(project, true);
+}
+/** 历史代按自身封存的锁验证，仅支持经过构建验证的适配器版本。 */
+export async function probeInstalledSiteEnvironment(project: string): Promise<EnvironmentProbe> {
+  return probeSite(project, false);
+}
+async function probeSite(project: string, current: boolean): Promise<EnvironmentProbe> {
   const root = await canonicalProjectPath(project, '.product-docs/tools/site');
   const python = sitePython(project);
   const source = `import json,sys,importlib.metadata as m
@@ -36,10 +43,15 @@ for line in text.splitlines():
 print(json.dumps({'version':packages.get('mkdocs','missing'),'python':sys.version.split()[0],'packages':packages,'errors':errors}))`;
   try {
     await lstat(root);
-    const details = JSON.parse(execute(python, ['-c', source, bundleLock]));
+    const installedLock = await canonicalProjectPath(project, '.product-docs/tools/site-requirements.txt');
+    const lockText = await readFile(installedLock, 'utf8');
+    if (current && lockText !== await readFile(bundleLock, 'utf8')) throw new Error('网页环境自身锁与当前配方不一致');
+    if (!/^mkdocs==1\.6\.[01](?:\s|$)/m.test(lockText)) throw new Error('网页锁未登记受支持的固定 MkDocs 版本');
+    const details = JSON.parse(execute(python, ['-c', source, installedLock]));
     const commandVersion = execute(python, ['-m', 'mkdocs', '--version']).match(/version\s+(\d+\.\d+\.\d+)/)?.[1];
     if (commandVersion !== details.version) details.errors.push('mkdocs executable version mismatch');
-    return { status: details.errors.length === 0 && details.version === SITE_VERSION ? 'ready' : 'blocked', version: details.version, details };
+    details.lock_hash = createHash('sha256').update(lockText).digest('hex');
+    return { status: details.errors.length === 0 && (current ? details.version === SITE_VERSION : ['1.6.0', '1.6.1'].includes(details.version)) ? 'ready' : 'blocked', version: details.version, details };
   } catch (error) { return { status: 'blocked', version: 'missing', details: { reason: (error as Error).message } }; }
 }
 

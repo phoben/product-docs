@@ -40,6 +40,7 @@ node dist/index.js doctor <目标项目> --json
 - `impact` 计算提交、PR 或本地任务之间的影响候选，未归属变化交宿主判断。
 - `update` 对稳定正文块执行三方合并，冲突保留原稿和建议。
 - `batch` 保存范围、预算、认领和恢复点，`audit` 对照独立业务清单统计覆盖。
+- `deps inspect|upgrade|repair|rollback|uninstall|recover site` 管理建站环境，视频环境将末尾 `site` 换为 `video`。新代先验证再切换，旧环境和接管内容按归属保留。
 - `build --format pdf` 生成中文打印版。`build --format pptx --course examples/course.json` 生成可编辑课件和备注。
 - `build --format video --storyboard examples/storyboard.json` 使用真实截图制作字幕 WebM。Remotion 在独立环境中准备，版本、用途和验证见[第三方接入记录](docs/第三方接入记录.md)。
 

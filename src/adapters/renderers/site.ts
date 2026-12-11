@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validatePackage } from '../../schema/index.ts';
 import { activeRuntimeProject, prepareRuntimeCapability } from '../../dependencies/runtime.ts';
-import { sitePython } from '../../dependencies/site.ts';
+import { sitePython, probeInstalledSiteEnvironment } from '../../dependencies/site.ts';
 
 function execute(command: string, args: string[]) {
   const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 180000 });
@@ -119,7 +119,10 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
-  const python = sitePython(await activeRuntimeProject(project, 'site'));
+  const runtimeProject = await activeRuntimeProject(project, 'site');
+  const selectedRuntime = await probeInstalledSiteEnvironment(runtimeProject);
+  if (selectedRuntime.status !== 'ready') throw new Error(`网页运行环境未通过探测：${JSON.stringify(selectedRuntime.details)}`);
+  const python = sitePython(runtimeProject);
   execute(python, ['-m', 'mkdocs', 'build', '--strict', '--config-file', configFile]);
   const output = await outputPath(project, 'build/product-docs/html/' + work.split(sep).at(-1)!);
   await mkdir(resolve(output, '..'), { recursive: true });
@@ -130,7 +133,7 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const inputFiles = scoped ? [...new Set(['manifest.json', 'catalog.json', ...[...selectedIds].map(id => checked.entities.get(id)!.file), ...publicTexts, ...[...publicAssets].map(String)])] : files;
   for (const file of inputFiles) hashes[file] = createHash('sha256').update(await readFile(join(root, file))).digest('hex');
   const consumed = [...checked.entities.values()].filter(item => scoped ? selectedIds.has(item.id) : ['feature', 'journey', 'step'].includes(item.kind) || item.kind === 'asset' && files.includes(String(item.value.file)));
-  const publication = { schema_version: '1.0', renderer: 'mkdocs-1.6.1', documentation_version: manifest.documentation_version, audience: scoped ? audience : undefined,
+  const publication = { schema_version: '1.0', renderer: `mkdocs-${selectedRuntime.version}`, runtime: selectedRuntime.details, documentation_version: manifest.documentation_version, audience: scoped ? audience : undefined,
     input_files: inputFiles, input_hashes: hashes, input_ids: [...consumed.map(item => item.id), ...(scoped ? [...selectedBlocks] : [...checked.blocks.values()].filter(item => files.includes(item.file)).map(item => item.id))], output };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
   return { status: 'completed', output, publication, message: '网页构建完成。内容核验状态以资料包记录为准。' };
