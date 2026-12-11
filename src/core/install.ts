@@ -3,6 +3,8 @@ import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { hosts, probeHost, convertRole, completionRules, type HostName } from '../adapters/hosts/index.ts';
+import { inspectEnvironment } from '../dependencies/environments.ts';
+import { sitePython } from '../dependencies/site.ts';
 import { probeDependencies } from '../dependencies/catalog.ts';
 import { detectEgo } from '../dependencies/ego.ts';
 
@@ -305,14 +307,21 @@ export async function doctor(directory: string, options: { host?: HostName } = {
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   } catch (error) { issues.push(`无法诊断安装恢复状态：${(error as Error).message}`); }
   const host = probeHost(selected);
-  const sitePython = join(root, '.product-docs', 'tools', 'site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const siteEnvironment = await inspectEnvironment(root, 'site');
+  const selectedPython = siteEnvironment.current && siteEnvironment.status !== 'blocked' ? sitePython(siteEnvironment.current.project_root)
+    : !siteEnvironment.registered ? sitePython(root) : undefined;
   let python: string | undefined;
-  try { await lstat(sitePython); python = sitePython; }
+  try { if (selectedPython) { await lstat(selectedPython); python = selectedPython; } }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  const dependencies = await probeDependencies({ python });
+  const remotionEnvironment = await inspectEnvironment(root, 'remotion');
+  const remotionProject = remotionEnvironment.current && remotionEnvironment.status !== 'blocked' ? remotionEnvironment.current.project_root
+    : !remotionEnvironment.registered ? root : undefined;
+  const dependencies = await probeDependencies({ python,
+    remotionRuntime: remotionProject ? join(remotionProject, '.product-docs/tools/remotion') : undefined,
+    skillPaths: remotionProject ? { 'remotion-skill': join(remotionProject, '.product-docs/remotion-host/.agents/skills/remotion-best-practices/SKILL.md') } : undefined });
   const ego = await detectEgo();
   if (Number(process.versions.node.split('.')[0]) !== 24) issues.push('当前仅验证 Node.js 24');
-  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego,
+  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
     capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues,
     message: '已分项探测依赖。浏览器文件存在仍需启动核验，技能已安装仍需宿主加载。复用的外部环境不会因本项目卸载而删除。' };
 }

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { REMOTION_VERSION } from './remotion.ts';
 
 export interface DependencyDefinition {
   id: string;
@@ -27,7 +28,7 @@ export const dependencyCatalog: Record<string, DependencyDefinition> = {
   'ego-skill': { id: 'ego-skill', kind: 'skill', source: 'https://github.com/citrolabs/ego-lite', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: false },
   'ego-runtime': { id: 'ego-runtime', kind: 'runtime', source: 'https://github.com/citrolabs/ego-lite', version: '独立探测应用版本', license: '应用分发许可需独立核对', required: false },
   'remotion-skill': { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: true },
-  'remotion-runtime': { id: 'remotion-runtime', kind: 'runtime', source: 'https://www.remotion.dev/', version: '视频阶段固定', license: 'Remotion 许可', required: true },
+  'remotion-runtime': { id: 'remotion-runtime', kind: 'runtime', source: 'https://www.remotion.dev/', version: REMOTION_VERSION, license: 'Remotion 许可', required: true },
 };
 export function resolveCapability(capabilities: string[]): DependencyDefinition[] {
   const ids = new Set<string>();
@@ -58,7 +59,7 @@ async function installedPackageVersion(name: string) {
   } catch { /* 没有安装时返回缺失，不下载或改变现有环境。 */ }
   return undefined;
 }
-export async function probeDependencies(options: { python?: string; skillPaths?: Record<string, string> } = {}): Promise<ProbeResult[]> {
+export async function probeDependencies(options: { python?: string; skillPaths?: Record<string, string>; remotionRuntime?: string } = {}): Promise<ProbeResult[]> {
   const results: ProbeResult[] = [];
   results.push({ id: 'node', kind: 'runtime', version: process.version, location: process.execPath,
     status: Number(process.versions.node.split('.')[0]) === 24 ? 'compatible' : 'blocked' });
@@ -91,7 +92,11 @@ export async function probeDependencies(options: { python?: string; skillPaths?:
   const pptxVersion = await installedPackageVersion('pptxgenjs');
   results.push({ id: 'pptxgenjs', kind: 'runtime', version: pptxVersion,
     status: !pptxVersion ? 'missing' : pptxVersion === dependencyCatalog.pptxgenjs.version ? 'compatible' : 'blocked' });
-  const remotionVersion = await installedPackageVersion('remotion');
+  let remotionVersion = await installedPackageVersion('remotion');
+  if (options.remotionRuntime) {
+    try { remotionVersion = createRequire(join(options.remotionRuntime, 'package.json'))('remotion/package.json').version; }
+    catch { remotionVersion = undefined; }
+  }
   results.push({ id: 'ego-runtime', kind: 'runtime', status: 'blocked', reason: '应用操作由独立的 ego 探测和真实探索验证' },
     { id: 'remotion-runtime', kind: 'runtime', version: remotionVersion, status: remotionVersion ? 'installed' : 'missing', reason: '包版本探测不代表渲染器、配套浏览器及许可条件已核验' });
   return results;

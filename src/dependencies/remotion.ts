@@ -46,7 +46,7 @@ async function skillTreeHash(directory: string): Promise<string> {
   await visit(directory); return hash(JSON.stringify(files));
 }
 
-export async function remotionRuntimePath(project: string) {
+export async function rawRemotionRuntimePath(project: string) {
   const root = resolve(project);
   let target = root;
   for (const part of ['.product-docs', 'tools', 'remotion']) {
@@ -80,7 +80,7 @@ async function cli(module: 'npm' | 'npx', args: string[], cwd: string) {
   return execute(process.execPath, [file, ...args], { cwd, windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024 });
 }
 async function prepareRuntime(project: string, options: { licenseUse?: RemotionLicenseUse }) {
-  const runtime = await remotionRuntimePath(project);
+  const runtime = await rawRemotionRuntimePath(project);
   await mkdir(runtime, { recursive: true });
   const content = JSON.stringify(remotionPackage, null, 2) + '\n';
   const packageFile = join(runtime, 'package.json');
@@ -159,13 +159,39 @@ async function probeExistingBrowser() {
   } catch { return { status: 'missing', executable: null, version: null, compatibility: 'not_verified' }; }
 }
 
-export async function prepareRemotion(project: string, options: { licenseUse?: RemotionLicenseUse } = {}) {
+export async function prepareRemotionInProject(project: string, options: { licenseUse?: RemotionLicenseUse } = {}) {
   resolveRemotionLicenseUse(options.licenseUse);
-  const runtime = await remotionRuntimePath(project);
+  const runtime = await rawRemotionRuntimePath(project);
   await mkdir(runtime, { recursive: true });
   const lockPath = join(runtime, 'prepare.lock');
   await noLink(lockPath);
   const lock = await open(lockPath, 'wx');
   try { await lock.writeFile(JSON.stringify({ pid: process.pid })); return await prepareRuntime(project, options); }
   finally { await lock.close(); await rm(lockPath, { force: true }); }
+}
+
+export async function remotionRuntimePath(project: string) {
+  const { activeRuntimeProject } = await import('./runtime.ts');
+  return rawRemotionRuntimePath(await activeRuntimeProject(project, 'remotion'));
+}
+
+export async function prepareRemotion(project: string, options: { licenseUse?: RemotionLicenseUse } = {}) {
+  const { prepareRuntimeCapability } = await import('./runtime.ts');
+  return prepareRuntimeCapability(project, 'remotion', options);
+}
+
+/** 仅核对运行包、锁和官方技能，不把它当成一次视频实测。 */
+export async function probeRemotionEnvironment(project: string) {
+  try {
+    const runtime = await rawRemotionRuntimePath(project);
+    const record = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8'));
+    const lock = await readFile(join(runtime, 'package-lock.json'), 'utf8');
+    const baseline = await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
+    if (lock !== baseline || record.version !== REMOTION_VERSION || record.package_lock_sha256 !== hash(lock)) throw new Error('运行包锁与已验证组合不一致');
+    const require = createRequire(join(runtime, 'package.json'));
+    for (const [dependency, version] of Object.entries(remotionPackage.dependencies)) if (require(`${dependency}/package.json`).version !== version) throw new Error(`运行包版本不符 ${dependency}`);
+    const skillRoot = join(project, '.product-docs/remotion-host/.agents/skills/remotion-best-practices');
+    if (record.official_skill?.commit !== REMOTION_SKILL_COMMIT || record.official_skill.content_sha256 !== await skillTreeHash(skillRoot)) throw new Error('官方技能来源或内容已变化');
+    return { status: 'ready' as const, version: REMOTION_VERSION, details: { lock_hash: hash(lock), official_skill_commit: REMOTION_SKILL_COMMIT, license_use: resolveRemotionLicenseUse(undefined, record), rendering: 'not_run', browser: record.browser } };
+  } catch (error) { return { status: 'blocked' as const, version: 'missing', details: { reason: (error as Error).message } }; }
 }

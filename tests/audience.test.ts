@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildSite } from '../src/adapters/renderers/site.ts';
+import { activeRuntimeProject } from '../src/dependencies/runtime.ts';
+import { sitePython } from '../src/dependencies/site.ts';
 import { buildPdf } from '../src/adapters/renderers/pdf.ts';
 import { buildSlides } from '../src/adapters/renderers/slides.ts';
 
@@ -36,7 +38,7 @@ async function fixture(t: any) {
   return root;
 }
 async function requireMkDocs(t: any) {
-  try { await access(resolve('.product-docs/tools/site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')); return true; }
+  try { await access(sitePython(await activeRuntimeProject(process.cwd(), 'site'))); return true; }
   catch { t.skip('需要先准备 MkDocs 环境'); return false; }
 }
 

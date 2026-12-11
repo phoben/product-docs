@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { buildSite } from '../src/adapters/renderers/site.ts';
 import { serveSite } from '../src/adapters/renderers/serve.ts';
 import { chromium } from 'playwright';
+import { activeRuntimeProject } from '../src/dependencies/runtime.ts';
+import { sitePython } from '../src/dependencies/site.ts';
 
 test('站点构建仅导出正文和被引用素材，并可通过本地预览读取', async context => {
-  const python = resolve('.product-docs/tools/site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const python = sitePython(await activeRuntimeProject(process.cwd(), 'site'));
   try { await access(python); } catch { context.skip('先运行 pdocs deps prepare site 准备 MkDocs'); return; }
   const result = await buildSite(process.cwd(), resolve('examples/minimal'));
   const preview = await serveSite(result.output);

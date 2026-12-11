@@ -27,5 +27,8 @@ jobs:
       - run: npm run build
       - run: node dist/index.js deps prepare site
       - run: npm test
+      - run: node --test tests/runtime-integration.test.ts
+        env:
+          RUN_RUNTIME_LIFECYCLE_TEST: '1'
       - run: node scripts/demo.mjs
       - run: node dist/index.js build --package examples/generated-web --format html

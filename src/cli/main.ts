@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks } from '../adapters/hosts/hook-install.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
+import { manageRuntimeCapability } from '../dependencies/runtime.ts';
 
 export async function run(args: string[]) {
   const [command, ...rawRest] = args;
@@ -43,7 +44,7 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录>，原生Hook信任由用户审核\n关键命令支持 --json。");
+    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n独立环境：deps inspect|upgrade|repair|rollback|uninstall|recover site|video\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录>，原生Hook信任由用户审核\n关键命令支持 --json。");
     return;
   }
   try {
@@ -73,6 +74,9 @@ export async function run(args: string[]) {
       'run/publish': { count: 2, flags: [] }, 'run/recover-publish': { count: 2, flags: [] },
       'deps/probe': { count: 1, flags: ['--python'] }, 'deps/probe-ego': { count: 1, flags: [] }, 'deps/plan': { count: 2, flags: [] },
       'deps/prepare/site': { count: 2, flags: [] }, 'deps/prepare/video': { count: 2, flags: ['--license-use'] }, 'deps/prepare/ego': { count: 2, flags: [] },
+      'deps/inspect': { count: 2, flags: [] }, 'deps/upgrade': { count: 2, flags: ['--license-use'] },
+      'deps/repair': { count: 2, flags: ['--license-use'] }, 'deps/rollback': { count: 2, flags: [] },
+      'deps/uninstall': { count: 2, flags: [] }, 'deps/recover': { count: 2, flags: [] },
       'hooks/install': { count: 1, flags: ['--root'] }, 'hooks/remove': { count: 1, flags: ['--root'] }, 'hooks/recover': { count: 1, flags: ['--root'] },
       'batch/create': { count: 2, flags: [] }, 'batch/resume': { count: 2, flags: [] }, 'batch/report': { count: 2, flags: [] },
       'batch/claim': { count: 3, flags: [] }, 'batch/finish': { count: 5, flags: [] }, 'batch/merge': { count: 3, flags: [] },
@@ -138,7 +142,14 @@ export async function run(args: string[]) {
         else throw new Error('请指定 run create、resume 或 submit 及其参数');
         break;
       case 'deps':
-        if (rest[0] === 'probe') result = await probeDependencies({ python: option('--python') });
+        if (['inspect', 'upgrade', 'repair', 'rollback', 'uninstall', 'recover'].includes(rest[0])) {
+          const capability = rest[1] === 'video' || rest[1] === 'remotion' ? 'remotion' : rest[1] === 'site' ? 'site' : undefined;
+          if (!capability) throw new Error('独立环境管理支持 site 或 video（Remotion），外部共享依赖不由项目删除');
+          const licenseUse = option('--license-use');
+          if (licenseUse && (capability !== 'remotion' || !['individual-research', 'commercial-licensed'].includes(licenseUse))) throw new Error('使用情境仅适用于 video，并需明确个人研究或商业许可声明');
+          result = await manageRuntimeCapability(process.cwd(), capability, rest[0] as 'inspect' | 'upgrade' | 'repair' | 'rollback' | 'uninstall' | 'recover', { licenseUse: licenseUse as 'individual-research' | 'commercial-licensed' | undefined });
+        }
+        else if (rest[0] === 'probe') result = await probeDependencies({ python: option('--python') });
         else if (rest[0] === 'prepare' && rest[1] === 'site') result = await prepareSite(process.cwd());
         else if (rest[0] === 'prepare' && rest[1] === 'video') {
           const licenseUse = option('--license-use');

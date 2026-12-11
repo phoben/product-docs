@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validatePackage } from '../../schema/index.ts';
+import { activeRuntimeProject, prepareRuntimeCapability } from '../../dependencies/runtime.ts';
+import { sitePython } from '../../dependencies/site.ts';
 
 function execute(command: string, args: string[]) {
   const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 180000 });
@@ -25,18 +27,7 @@ async function outputPath(project: string, path: string) {
   return current;
 }
 export async function prepareSite(project: string) {
-  const environment = await outputPath(project, '.product-docs/tools/site');
-  const python = join(environment, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  await mkdir(resolve(project, '.product-docs', 'tools'), { recursive: true });
-  if (!await exists(python)) execute('uv', ['venv', '--python', 'python', environment]);
-  // 固定构建工具版本，首次准备时解析并保存传递依赖。
-  const lock = resolve(project, '.product-docs', 'tools', 'site-requirements.txt');
-  const input = resolve(project, '.product-docs', 'tools', 'site-requirements.in');
-  if (!await exists(lock)) {
-    await cp(fileURLToPath(new URL('../../../third-party/locks/site.txt', import.meta.url)), lock);
-  }
-  execute('uv', ['pip', 'sync', '--python', python, '--require-hashes', lock]);
-  return { python, version: execute(python, ['-m', 'mkdocs', '--version']), lock };
+  return prepareRuntimeCapability(project, 'site');
 }
 export interface AudienceOptions { audience?: string[] }
 export async function buildSite(project: string, packageDirectory: string, format: 'html' | 'pdf' = 'html', options: AudienceOptions = {}) {
@@ -128,7 +119,7 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const config = { site_name: manifest.name, docs_dir: docs, site_dir: join(work, 'html'), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
-  const python = resolve(project, '.product-docs', 'tools', 'site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const python = sitePython(await activeRuntimeProject(project, 'site'));
   execute(python, ['-m', 'mkdocs', 'build', '--strict', '--config-file', configFile]);
   const output = await outputPath(project, 'build/product-docs/html/' + work.split(sep).at(-1)!);
   await mkdir(resolve(output, '..'), { recursive: true });
