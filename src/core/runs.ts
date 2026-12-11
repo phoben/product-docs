@@ -5,6 +5,7 @@ import { captureLocalSource, exclusionReason, type LocalSnapshot } from '../adap
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
 import { documentationDirectory } from './config.ts';
 import { sameSources } from './state.ts';
+import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
 import { assertNoSymbolicPath, identityWriteLock, sharedGitSourceIdentity, sourceIdentityContext } from './source-identity.ts';
 
@@ -46,6 +47,7 @@ async function runDirectory(root: string, id: string) {
   return current;
 }
 async function save(root: string, record: RunRecord) {
+  return saveTaskCheckpoint(root, record, async () => {
   const directory = await runDirectory(root, record.run_id);
   await mkdir(directory, { recursive: true });
   const temporary = join(directory, `${randomUUID()}.tmp`);
@@ -54,6 +56,7 @@ async function save(root: string, record: RunRecord) {
   finally { await rm(temporary, { force: true }); }
   if (record.durable) await saveDurableRun(root, record);
   return record;
+  });
 }
 
 async function durablePath(root: string, relativeFile: string) {

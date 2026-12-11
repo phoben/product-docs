@@ -30,8 +30,10 @@ test('原生事件只处理既有检查点，输出正确协议并去重，不�
     const input = { session_id: 'session-1', cwd: root, hook_event_name: 'SessionStart', transcript_path: '不应读取的聊天文件' };
     const started = await executeCodexHook(root, input);
     assert.match(JSON.parse(started.stdout).hookSpecificOutput.additionalContext, /1 项/);
+    assert.match(JSON.parse(started.stdout).hookSpecificOutput.additionalContext, /申请条件/);
     const stopped = await executeCodexHook(root, { ...input, hook_event_name: 'Stop', last_assistant_message: '不得记录的聊天原文' });
-    assert.match(JSON.parse(stopped.stdout).systemMessage, /申请条件/);
+    assert.equal(stopped.result.status, 'deduplicated');
+    assert.equal(JSON.parse(stopped.stdout).systemMessage, undefined);
     assert.equal((await executeCodexHook(root, { ...input, hook_event_name: 'Stop' })).result.status, 'deduplicated');
     const ended = await executeCodexHook(root, { ...input, hook_event_name: 'SessionEnd' });
     assert.equal(ended.stdout, '');

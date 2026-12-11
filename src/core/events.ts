@@ -81,7 +81,7 @@ async function changeState<T>(root: string, action: (state: EventState) => T): P
 /** 只处理已计算的指纹和建议，事件回调不扫描代码、不启动浏览器或模型。 */
 export async function handleLifecycleEvent(root: string, event: LifecycleEvent) {
   if (!event.project_id || !event.worktree_id || !event.session_id || !['Stop', 'SessionEnd', 'SessionStart', 'manual'].includes(event.kind)) throw new Error('事件身份或类型无效');
-  if (event.stop_hook_active || event.origin === 'product-docs') return { status: 'ignored', reminders: [], pending_runs: [], reason: '跳过事件重入或资料自身变化' };
+  if (event.stop_hook_active || event.origin === 'product-docs' && event.pending_runs === undefined && event.kind !== 'SessionStart') return { status: 'ignored', reminders: [], pending_runs: [], reason: '跳过事件重入或资料自身变化' };
   return changeState(root, state => {
     const identity = digest([event.project_id, event.worktree_id]);
     const session = digest([event.project_id, event.worktree_id, event.session_id]);
@@ -90,7 +90,22 @@ export async function handleLifecycleEvent(root: string, event: LifecycleEvent) 
       if (event.pending_runs.some(id => typeof id !== 'string' || !id)) throw new Error('未完成任务编号无效');
       state.checkpoints[identity] = { project_id: event.project_id, worktree_id: event.worktree_id, pending_runs: [...new Set(event.pending_runs)] };
     }
+    if (event.kind !== 'SessionEnd' && event.origin !== 'product-docs' && event.fingerprint && event.suggestion) {
+      const scope = [...new Set(event.scope ?? [])].sort();
+      const key = digest([event.project_id, event.worktree_id, event.fingerprint, scope]);
+      if (state.reminders.some(reminder => reminder.key === key)) result.status = 'deduplicated';
+      else {
+        const value = event.suggestion;
+        if (!value.business_impact || !value.reason || !value.source_version || !value.environment || !Array.isArray(value.actions) || !value.actions.length) throw new Error('维护建议缺少业务影响、依据、动作或版本环境');
+        const reminder: Reminder = { ...value, actions: [...value.actions], id: `reminder_${randomUUID()}`, key,
+          project_id: event.project_id, worktree_id: event.worktree_id, scope, fingerprint: event.fingerprint, status: 'pending' };
+        state.reminders.push(reminder);
+        result.reminders.push(reminder);
+      }
+    }
     if (event.kind === 'SessionStart') {
+      // 首次启动也吸收已保存的语义检查点，恢复不依赖先执行 Stop。
+      result.status = 'completed';
       const shown = new Set(state.shown[session] ?? []);
       result.reminders = state.reminders.filter(reminder => reminder.project_id === event.project_id && reminder.worktree_id === event.worktree_id && reminder.status === 'pending' && !shown.has(reminder.id));
       for (const reminder of result.reminders) shown.add(reminder.id);
@@ -98,24 +113,14 @@ export async function handleLifecycleEvent(root: string, event: LifecycleEvent) 
       result.pending_runs = state.checkpoints[identity]?.pending_runs ?? [];
       return result;
     }
-    if (event.kind === 'SessionEnd' || !event.fingerprint || !event.suggestion) return result;
-    const scope = [...new Set(event.scope ?? [])].sort();
-    const key = digest([event.project_id, event.worktree_id, event.fingerprint, scope]);
-    if (state.reminders.some(reminder => reminder.key === key)) return { ...result, status: 'deduplicated' };
-    const value = event.suggestion;
-    if (!value.business_impact || !value.reason || !value.source_version || !value.environment || !value.actions.length) throw new Error('维护建议缺少业务影响、依据、动作或版本环境');
-    const reminder: Reminder = { ...value, actions: [...value.actions], id: `reminder_${randomUUID()}`, key,
-      project_id: event.project_id, worktree_id: event.worktree_id, scope, fingerprint: event.fingerprint, status: 'pending' };
-    state.reminders.push(reminder);
-    result.reminders.push(reminder);
     return result;
   });
 }
 
-export async function resolveReminder(root: string, id: string, reason: string) {
+export async function resolveReminder(root: string, id: string, reason: string, identity?: { project_id: string; worktree_id: string }) {
   if (!reason.trim()) throw new Error('解决维护建议时必须说明依据');
   return changeState(root, state => {
-    const reminder = state.reminders.find(item => item.id === id);
+    const reminder = state.reminders.find(item => item.id === id && (!identity || item.project_id === identity.project_id && item.worktree_id === identity.worktree_id));
     if (!reminder) throw new Error('找不到维护建议');
     reminder.status = 'completed';
     reminder.resolved_reason = reason;

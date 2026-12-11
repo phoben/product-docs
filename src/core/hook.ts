@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { assertCodexHookInput } from '../adapters/hosts/hooks.ts';
 import { handleLifecycleEvent, type LifecycleEvent } from './events.ts';
 import { documentationDirectory } from './config.ts';
+import { optionalDependencyFile } from '../dependencies/project-lock.ts';
+import { checkpointJournal } from './checkpoint.ts';
 
 /** 只读取预先保存的检查点，不扫描代码或启动浏览器、模型和渲染器。 */
 export async function executeCodexHook(project: string, input: unknown) {
@@ -30,9 +32,11 @@ export async function executeCodexHook(project: string, input: unknown) {
   await mkdir(directory, { recursive: true });
   await appendFile(join(directory, 'native-events.jsonl'), JSON.stringify({ schema_version: '1.0', event: event.kind, session_id: event.session_id, received_at: new Date().toISOString(), status: result.status }) + '\n');
   if (event.kind === 'SessionEnd') return { stdout: '', result };
-  const reminders = result.reminders.map(reminder => `${reminder.business_impact} 建议${reminder.actions.join('、')}。`);
+  const reminders = result.reminders.map(reminder => `${reminder.business_impact} 建议${reminder.actions.join('、')}。（建议编号：${reminder.id}）`);
   const pending = result.pending_runs.length ? `仍有 ${result.pending_runs.length} 项产品资料任务待处理。` : '';
-  const message = [...reminders, pending].filter(Boolean).join('\n').slice(0, 2000);
+  const interrupted = await optionalDependencyFile(root, checkpointJournal) !== null
+    ? '任务检查点同步中断，待办可能尚未更新；请显式执行 pdocs checkpoint recover。' : '';
+  const message = [...reminders, pending, interrupted].filter(Boolean).join('\n').slice(0, 2000);
   const output = event.kind === 'SessionStart' && message
     ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: message } }
     : message ? { continue: true, systemMessage: message } : { continue: true };

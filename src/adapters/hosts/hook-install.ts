@@ -3,6 +3,7 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { planCodexHooks, planClaudeHooks, removeCodexHooks, type CodexHooksConfig, type HookOwnership } from './hooks.ts';
 import { optionalDependencyFile, withProjectDependencyLock } from '../../dependencies/project-lock.ts';
+import { assertCheckpointSettled } from '../../core/checkpoint.ts';
 
 function hookInstaller(host: 'codex' | 'claude') {
   const hookPath = host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json';
@@ -172,6 +173,7 @@ function hookInstaller(host: 'codex' | 'claude') {
 
   async function coordinated<T>(project: string, operation: () => Promise<T>, recover = false) {
     return withProjectDependencyLock(project, async () => {
+      await assertCheckpointSettled(project);
       if (await optionalDependencyFile(project, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
       if (!recover && await optionalDependencyFile(project, '.product-docs/install-journal.json') !== null) throw new Error('项目安装存在未完成事务，请先执行 recover');
       const otherHost = host === 'codex' ? 'claude' : 'codex';

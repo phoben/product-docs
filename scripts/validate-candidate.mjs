@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, mkdir, readFile, writeFile, access, realpath } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, access, realpath, readdir } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -80,6 +80,26 @@ async function pdocs(args) {
 await writeFile(join(consumer, 'AGENTS.md'), '# 原有规则\n保留已有开发规则。\n');
 await writeFile(join(consumer, 'CLAUDE.md'), '# 原有规则\n保留已有业务约定。\n');
 await pdocs(['init', '.', '--host', 'codex']);
+// 从已安装候选包核对新任务桥接及指南交付，不伪装原生宿主事件。
+await access(join(consumer, '.product-docs/checkpoint-guide.md'));
+const checkpointSource = join(consumer, 'checkpoint-source');
+await mkdir(checkpointSource);
+await writeFile(join(checkpointSource, 'app.js'), 'export const purpose = "候选任务检查点样例";\n');
+const checkpointTask = await pdocs(['run', 'create', '--source', checkpointSource]);
+assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, [checkpointTask.run_id]);
+await cp(join(installed, 'examples/minimal'), checkpointTask.task.allowed_output, { recursive: true });
+async function stampCheckpointDraft(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const file = join(directory, entry.name);
+    if (entry.isDirectory()) await stampCheckpointDraft(file);
+    else if (entry.name.endsWith('.json')) await writeFile(file, (await readFile(file, 'utf8'))
+      .replaceAll('source_00000000-0000-4000-8000-000000000001', checkpointTask.source.source_id)
+      .replaceAll('fixture-v1', checkpointTask.source.snapshot_id));
+  }
+}
+await stampCheckpointDraft(checkpointTask.task.allowed_output);
+await pdocs(['run', 'submit', checkpointTask.run_id, '--package', checkpointTask.task.allowed_output]);
+assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, []);
 await pdocs(['init', '.', '--host', 'claude']);
 await pdocs(['init', '.', '--host', 'codex']);
 // 仅验证安装包的配置事务，不启动原生宿主，不生成或修改任何真实信任记录。
@@ -146,7 +166,7 @@ assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有�
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
 await access(join(consumer, 'docs/product/manifest.json'));
 const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, package: metadata.name,
-  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, traceability_links: { local_checked: localEvidenceLinks, immutable_source_links: immutableSourceLinks }, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
+  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, task_checkpoints: { run_id: checkpointTask.run_id, created_pending: true, submitted_removed: true, installed_guide_present: true, native_host_started: false }, traceability_links: { local_checked: localEvidenceLinks, immutable_source_links: immutableSourceLinks }, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
   limitations: ['本检查不在 CI 中调用模型或模拟宿主信任审核', 'Remotion 可选组合由单独的真实运行检查验收'] };
 await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

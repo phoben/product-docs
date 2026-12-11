@@ -3,6 +3,7 @@ import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { hosts, probeHost, convertRole, completionRules, type HostName } from '../adapters/hosts/index.ts';
+import { assertCheckpointSettled } from './checkpoint.ts';
 import { inspectEnvironment } from '../dependencies/environments.ts';
 import { sitePython } from '../dependencies/site.ts';
 import { probeDependencies } from '../dependencies/catalog.ts';
@@ -12,7 +13,7 @@ import { parseProjectDependencyLock, readProjectDependencyLock, optionalDependen
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
-const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', ...Object.values(hosts).flatMap(host => [
+const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
   `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
 ])];
@@ -177,6 +178,7 @@ async function initializeFiles(directory: string, options: { host?: HostName } =
     // 项目共享锁是可移交数据，版本更新不视为用户接管，也不随宿主入口卸载。
     owned.delete('product-docs.lock.json');
     const inputs = [['product-docs.config.json', config], ['product-docs.lock.json', lockContent]];
+    inputs.push(['.product-docs/checkpoint-guide.md', await readFile(fileURLToPath(new URL('../../docs/会话检查点.md', import.meta.url)), 'utf8')]);
     for (const name of skillNames) inputs.push([`${host.skills_directory}/${name}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${name}/SKILL.md`, import.meta.url)), 'utf8')]);
     const role = convertRole(host.name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
     inputs.push([role.path, role.content]);
@@ -267,6 +269,7 @@ async function uninstallFiles(directory: string) {
 
 async function installWithDependencyLock<T>(directory: string, operation: () => Promise<T>, recover = false) {
   return withProjectDependencyLock(directory, async () => {
+    await assertCheckpointSettled(directory);
     if (await optionalDependencyFile(directory, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
     for (const host of ['codex', 'claude']) if (await optionalDependencyFile(directory, `.product-docs/${host}-hooks-journal.json`) !== null)
       throw new Error(`存在未完成的 ${host} Hook 事务，请先执行 hooks recover --host ${host} --root <项目目录>`);

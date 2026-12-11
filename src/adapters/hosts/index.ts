@@ -49,5 +49,5 @@ export function convertRole(host: HostName, role: StandardRole) {
 
 export function completionRules(host: HostName) {
   const entry = definition(host);
-  return { path: entry.rules, content: '完成开发回复前运行轻量的资料影响检查。仅报告有依据的业务影响和维护建议。会话退出只保存检查点，重新开始时查询未完成任务。事件未注册时通过显式命令执行这些步骤。\n', hooks_registered: false };
+  return { path: entry.rules, content: '资料任务：使用 pdocs run create、resume、submit 维护真实任务；待处理和受阻任务自动记入检查点，提交校验通过后自动移除。启动或接续时执行 pdocs checkpoint show --json 查询。开发阶段完成且发现有依据的业务影响时，按 .product-docs/checkpoint-guide.md 保存维护建议；无相关变化无需生成建议。同步中断时先执行 pdocs checkpoint recover --json，再继续任务。Hook 只读取已有检查点，未启用时仍使用这些显式命令。\n', hooks_registered: false };
 }

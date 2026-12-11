@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-12",
+  "method": "built-cli-and-trusted-native-codex",
+  "run_id": "run_2b3147f0-77d4-47fe-a547-d6078d99dd03",
+  "source_versions": {
+    "source_7a779172-f979-412e-a30a-d291e7fe4a3f": "snapshot_2e5bb9bae8544436a625d7a4b302c8193c5977fb225edae45630045833402b90"
+  },
+  "manually_written_checkpoint": false,
+  "trust_records_modified": false,
+  "hook_definition_hashes_unchanged": true,
+  "preserved_previous_pending_task": true,
+  "pending": {
+    "session_id": "01a26642-8316-7e92-abff-4126b6d0a713",
+    "expected_pending": 2,
+    "reply": "启动上下文显示，仍有 **2 项产品资料任务**待处理。\n\nTASK_BRIDGE_2_OK",
+    "receipts": [
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "01a26642-8316-7e92-abff-4126b6d0a713",
+        "received_at": "2026-12-11T17:59:31.055Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "01a26642-8316-7e92-abff-4126b6d0a713",
+        "received_at": "2026-12-11T17:59:33.893Z",
+        "status": "deduplicated"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "01a26642-8316-7e92-abff-4126b6d0a713",
+        "received_at": "2026-12-11T17:59:35.036Z",
+        "status": "completed"
+      }
+    ],
+    "raw_sha256": "5d74b76c0f3088faa9b4d915c285de3b0fb209225083039110465df06e9039c1"
+  },
+  "completed": {
+    "session_id": "01a26642-d168-72d2-b4b8-6cf8f27d0250",
+    "expected_pending": 1,
+    "reply": "启动上下文中有 **1 项**产品资料任务待处理。\n\nTASK_BRIDGE_1_OK",
+    "receipts": [
+      {
+        "schema_version": "1.0",
+        "event": "SessionStart",
+        "session_id": "01a26642-d168-72d2-b4b8-6cf8f27d0250",
+        "received_at": "2026-12-11T17:59:50.173Z",
+        "status": "completed"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "Stop",
+        "session_id": "01a26642-d168-72d2-b4b8-6cf8f27d0250",
+        "received_at": "2026-12-11T17:59:52.681Z",
+        "status": "deduplicated"
+      },
+      {
+        "schema_version": "1.0",
+        "event": "SessionEnd",
+        "session_id": "01a26642-d168-72d2-b4b8-6cf8f27d0250",
+        "received_at": "2026-12-11T17:59:53.395Z",
+        "status": "completed"
+      }
+    ],
+    "raw_sha256": "94330ee7d062951b3b0c3a600f7b83a268240a134a5a10b567dba46901d0cb97"
+  },
+  "scope": "生成独立最小资料草稿并提交校验；不宣称业务操作已核验或资料已发布",
+  "claude": "沿用用户已完成的原生触发验收；本次未启动或控制用户Claude窗口"
+}
