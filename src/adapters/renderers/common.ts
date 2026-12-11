@@ -5,8 +5,16 @@ import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 
 /** 成品中的讲解保留可读文字，图片已由独立素材显示，不再把 Markdown 地址读进字幕。 */
 export function plainMarkdown(text: string) {
-  return text.replace(/<!--.*?-->/gs, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '').replace(/\*\*|__|`/g, '').trim();
+  const clean = (value: string) => value.replace(/<!--.*?-->/gs, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '').replace(/\*\*([^\n]+?)\*\*/g, '$1').replace(/(?<![\p{L}\p{N}_])__([^\n]+?)__(?![\p{L}\p{N}_])/gu, '$1');
+  const parts: string[] = [];
+  let offset = 0;
+  // 行内代码里的文件名、运算符和字段是字面值，不参加格式清理。
+  for (const match of text.matchAll(/(`+)([\s\S]*?)\1(?!`)/g)) {
+    parts.push(clean(text.slice(offset, match.index)), match[2]);
+    offset = match.index + match[0].length;
+  }
+  return [...parts, clean(text.slice(offset))].join('').trim();
 }
 
 /** 只允许访问项目 build/product-docs 下的真实目录，逐级拒绝符号链接。 */
