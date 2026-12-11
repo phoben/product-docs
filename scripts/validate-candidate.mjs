@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, writeFile, access, realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const execute = promisify(execFile);
@@ -31,6 +31,20 @@ async function run(command, args, cwd) { return execute(command, args, { ...opti
 await mkdir(stage, { recursive: true });
 await mkdir(consumer, { recursive: true });
 for (const file of ['package.json', ...metadata.files]) await cp(join(repository, file), join(stage, file), { recursive: true, errorOnExist: true, force: false });
+const traceability = join(stage, 'docs/需求与验收对照.md');
+let localEvidenceLinks = 0, immutableSourceLinks = 0;
+for (const match of (await readFile(traceability, 'utf8')).matchAll(/\]\(([^)]+)\)/g)) {
+  const href = match[1];
+  if (href.startsWith('https://github.com/phoben/product-docs/blob/')) {
+    assert.match(href, /\/blob\/[0-9a-f]{40}\//, '源码证据须固定到提交，而不是可变分支');
+    immutableSourceLinks++; continue;
+  }
+  if (/^(?:https?:|#)/.test(href)) continue;
+  const file = resolve(dirname(traceability), decodeURIComponent(href.split('#')[0]));
+  const nested = relative(stage, file);
+  assert.ok(!isAbsolute(nested) && nested !== '..' && !nested.startsWith('../') && !nested.startsWith('..\\'), '随包证据不能依赖包外目录');
+  await access(file); localEvidenceLinks++;
+}
 // CI 会在打包前重拍真实截图，示例分镜需引用该步骤当前的已核验素材，而非旧截图编号。
 const storyboardPath = join(stage, 'examples/storyboard.json');
 const storyboard = JSON.parse(await readFile(storyboardPath, 'utf8'));
@@ -132,7 +146,7 @@ assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有�
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
 await access(join(consumer, 'docs/product/manifest.json'));
 const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, package: metadata.name,
-  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
+  archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, traceability_links: { local_checked: localEvidenceLinks, immutable_source_links: immutableSourceLinks }, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
   limitations: ['本检查不在 CI 中调用模型或模拟宿主信任审核', 'Remotion 可选组合由单独的真实运行检查验收'] };
 await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

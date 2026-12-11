@@ -12,8 +12,8 @@ Product Docs 只提供适配代码。Remotion 的软件许可独立于本仓库 
 
 | 位置 | 用途 |
 | --- | --- |
-| `tools/remotion/` | 独立 package.json、完整 package-lock.json、node_modules 和实际版本记录 |
-| `remotion-host/` | 通过 npx skills 安装的项目级 Codex 技能及 skills-lock.json |
+| `.product-docs/tools/remotion/` | 独立 package.json、完整 package-lock.json、node_modules 和实际版本记录 |
+| `.product-docs/remotion-host/` | 通过 npx skills 安装的项目级 Codex 技能及 skills-lock.json |
 | 业务项目 `.product-docs/render-jobs/remotion/<编号>/` | 当前使用者的 React composition、参数、打包缓存和渲染脚本；不写进借用的 SDK |
 
 Remotion、@remotion/bundler、@remotion/renderer 固定为 4.0.549，React 与 react-dom 固定为 19.0.0。third-party/locks 保存版本清单和不含本机路径的完整依赖锁，准备时使用 npm ci 并检查实际版本。兼容环境直接复用，保留已下载的浏览器。运行时依赖按 npm 安全审计默认行为处理，安装脚本通过 ignore-scripts 禁用。
