@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { initialize, upgrade, recoverInstallation, uninstall } from '../src/core/install.ts';
 import { installCodexHooks, installClaudeHooks, uninstallCodexHooks, uninstallClaudeHooks } from '../src/adapters/hosts/hook-install.ts';
+import { withProjectDependencyLock } from '../src/dependencies/project-lock.ts';
 
 test('完整卸载先解除自己注册的回调，未解除时保留项目配置避免孤立Hook', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs uninstall hooks '));
@@ -13,6 +14,14 @@ test('完整卸载先解除自己注册的回调，未解除时保留项目配�
     await initialize(root, { host: 'codex' });
     await initialize(root, { host: 'claude' });
     const config = await readFile(join(root, 'product-docs.config.json'), 'utf8');
+    await writeFile(join(root, '.product-docs/claude-hooks-journal.json'), '{"schema_version":"1.0","status":"prepared"}');
+    await assert.rejects(uninstall(root), /claude Hook 事务/);
+    assert.equal(await readFile(join(root, 'product-docs.config.json'), 'utf8'), config);
+    await rm(join(root, '.product-docs/claude-hooks-journal.json'));
+    await withProjectDependencyLock(root, async () => {
+      await assert.rejects(installCodexHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') }), /项目依赖正在写入/);
+      await assert.rejects(installClaudeHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') }), /项目依赖正在写入/);
+    });
     await installCodexHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') });
     await installClaudeHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') });
     await assert.rejects(uninstall(root), /先执行 hooks remove/);

@@ -268,6 +268,8 @@ async function uninstallFiles(directory: string) {
 async function installWithDependencyLock<T>(directory: string, operation: () => Promise<T>, recover = false) {
   return withProjectDependencyLock(directory, async () => {
     if (await optionalDependencyFile(directory, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
+    for (const host of ['codex', 'claude']) if (await optionalDependencyFile(directory, `.product-docs/${host}-hooks-journal.json`) !== null)
+      throw new Error(`存在未完成的 ${host} Hook 事务，请先执行 hooks recover --host ${host} --root <项目目录>`);
     return operation();
   }, recover);
 }

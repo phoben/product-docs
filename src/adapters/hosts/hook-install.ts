@@ -2,6 +2,7 @@ import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/pro
 import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { planCodexHooks, planClaudeHooks, removeCodexHooks, type CodexHooksConfig, type HookOwnership } from './hooks.ts';
+import { optionalDependencyFile, withProjectDependencyLock } from '../../dependencies/project-lock.ts';
 
 function hookInstaller(host: 'codex' | 'claude') {
   const hookPath = host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json';
@@ -169,7 +170,21 @@ function hookInstaller(host: 'codex' | 'claude') {
     } finally { await recovery.close(); await rm(recoveryPath); }
   }
 
-  return { installHooks, uninstallHooks, recoverHooks };
+  async function coordinated<T>(project: string, operation: () => Promise<T>, recover = false) {
+    return withProjectDependencyLock(project, async () => {
+      if (await optionalDependencyFile(project, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
+      if (!recover && await optionalDependencyFile(project, '.product-docs/install-journal.json') !== null) throw new Error('项目安装存在未完成事务，请先执行 recover');
+      const otherHost = host === 'codex' ? 'claude' : 'codex';
+      if (!recover && await optionalDependencyFile(project, `.product-docs/${otherHost}-hooks-journal.json`) !== null) throw new Error(`存在未完成的 ${otherHost} Hook 事务，请先恢复`);
+      return operation();
+    }, recover);
+  }
+  // 回调注册和项目卸载必须互斥，否则卸载预检后仍可能被另一个进程新增回调。
+  return {
+    installHooks: (project: string, options: { cli_entry: string; node_executable?: string }) => coordinated(project, () => installHooks(project, options)),
+    uninstallHooks: (project: string) => coordinated(project, () => uninstallHooks(project)),
+    recoverHooks: (project: string) => coordinated(project, () => recoverHooks(project), true),
+  };
 }
 const codex = hookInstaller('codex'), claude = hookInstaller('claude');
 export const installCodexHooks = codex.installHooks;
