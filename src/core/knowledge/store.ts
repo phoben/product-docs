@@ -132,10 +132,10 @@ export async function readKnowledge(root: string, identity?: string, options?: {
 
 const failed = (...args: Parameters<typeof blocked>) => ({ failure: blocked(...args) });
 
-type ReplayRequest = { valid_at: string; known_at: string; conditions?: unknown };
-type PublishedRevision = { raw: Record<string, unknown>; digest: string; location: string };
+export type ReplayRequest = { valid_at: string; known_at: string; conditions?: unknown };
+export type PublishedRevision = { raw: Record<string, unknown>; digest: string; location: string };
 
-export async function replayKnowledge(root: string, id: string, request: ReplayRequest) {
+export function validateReplayRequest(id: string, request: ReplayRequest) {
   const validAt = knowledgeInstant(request.valid_at);
   const knownAt = knowledgeInstant(request.known_at);
   if (!Number.isFinite(validAt)) return blocked('INVALID_TIME', id, '/valid_at', '业务时点须是带时区的有效时间');
@@ -144,18 +144,55 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
   if (conditions !== undefined && (!object(conditions) || Object.values(conditions).some(value => typeof value !== 'string' || !value.trim()))) {
     return blocked('INVALID_REPLAY_CONDITIONS', id, '/conditions', '回放条件须为限定项名称及取值组成的对象');
   }
-  const query = { id, ...request };
-  const unknown = (reason: string, location?: string) => ({ status: 'completed', answer: 'unknown', query, reason, ...(location ? { location } : {}) });
+}
+
+export async function queryRevisions(root: string, history: boolean) {
   const files = await listRevisions(root);
-  let previousDigest: string | null = null;
+  if (!files.length) return { failure: blocked('KNOWLEDGE_NOT_FOUND', 'project', revisions, '项目尚无已采纳的知识修订') };
+  const snapshots: PublishedRevision[] = [];
+  for (const [index, file] of (history ? files : files.slice(-1)).entries()) {
+    const snapshot = await readRevision(root, file);
+    if (snapshot.failure) return { failure: snapshot.failure };
+    if (history && (file !== versionFile(index + 1) || snapshot.raw.previous_digest !== (snapshots.at(-1)?.digest ?? null))) {
+      return { failure: blocked('HISTORY_GAP', 'project', revisions + '/' + versionFile(index + 1), '已采纳知识修订缺失或历史摘要链不一致') };
+    }
+    snapshots.push(snapshot);
+  }
+  return { snapshots };
+}
+
+export async function inspectQueryRevision(root: string, snapshot: PublishedRevision) {
+  const validation = await validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false });
+  if (validation.diagnostics.length) return { failure: rejected(validation.diagnostics) };
+  if (!object(snapshot.raw.models) || digest(snapshot.raw.models) !== digest(pins(snapshot.raw as unknown as ProjectData))) {
+    return { failure: blocked('MODEL_PIN_MISMATCH', String(snapshot.raw.revision), snapshot.location, '已采纳修订的模型与版本摘要不符') };
+  }
+  try {
+    return { documents: snapshot.raw.submission ? await readDocuments(root, snapshot.raw.documents as DocumentPin[]) : [] };
+  } catch {
+    return { failure: blocked('MARKDOWN_MISMATCH', String(snapshot.raw.revision), snapshot.location, '已采纳 Markdown 缺失或与修订摘要不符') };
+  }
+}
+
+export async function replayKnowledge(root: string, id: string, request: ReplayRequest, snapshots?: PublishedRevision[]) {
+  const invalid = validateReplayRequest(id, request);
+  if (invalid) return invalid;
+  const validAt = knowledgeInstant(request.valid_at);
+  const knownAt = knowledgeInstant(request.known_at);
+  const { conditions } = request;
+  const query = { id, ...request };
+  const unknown = (reason: string, location?: string) => ({ status: 'completed', answer: 'unknown' as const, query, reason, ...(location ? { location } : {}) });
+  if (!snapshots) {
+    const history = await queryRevisions(root, true);
+    if (history.failure) {
+      const issue = history.failure.diagnostics[0];
+      return issue.code === 'KNOWLEDGE_NOT_FOUND' ? unknown('no_record_at_time') : unknown('history_gap', issue.location);
+    }
+    snapshots = history.snapshots;
+  }
   let previousClaim: Claim | undefined;
   let selected: { claim: Claim; snapshot: PublishedRevision; to: string | null } | undefined;
-  for (const [index, file] of files.entries()) {
-    const snapshot = await readRevision(root, file);
-    if (snapshot.failure || file !== versionFile(index + 1) || snapshot.raw.previous_digest !== previousDigest) {
-      return unknown('history_gap', revisions + '/' + versionFile(index + 1));
-    }
-    previousDigest = snapshot.digest;
+  for (const snapshot of snapshots) {
     const claim = (snapshot.raw.records as Claim[]).find(item => item.id === id && item.kind === 'claim');
     // 同一结论修订沿用首次采纳时的快照和依据。
     if (!claim || claim.revision === previousClaim?.revision) continue;
@@ -172,7 +209,7 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
   }
   if (!selected || selected.to !== null && knownAt >= knowledgeInstant(selected.to)) return unknown('no_record_at_time');
   const { claim, snapshot, to } = selected;
-  if (claim.lifecycle !== 'active' || conditions && !matchesScope(claim.conditions, conditions)) return unknown('no_applicable_record');
+  if (claim.lifecycle !== 'active' || object(conditions) && !matchesScope(claim.conditions, conditions)) return unknown('no_applicable_record');
   const effective = claim.valid_time;
   if ('state' in effective) return unknown('valid_time_unknown', snapshot.location);
   if (validAt < knowledgeInstant(effective.from) || effective.to !== null && validAt >= knowledgeInstant(effective.to)) {
@@ -191,7 +228,7 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
     return unknown('historical_evidence_unavailable', snapshot.location);
   }
   return {
-    ...receipt(snapshot.raw, snapshot.digest), answer: 'known', query, location: snapshot.location,
+    ...receipt(snapshot.raw, snapshot.digest), answer: 'known' as const, query, location: snapshot.location,
     record: { ...claim, record_time: { ...claim.record_time, to } },
     evidence_trace: trace,
   };
