@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
+import { compareKnowledgeImpact } from '../query/semantic-impact.ts';
 import { validatePackage } from '../../schema/index.ts';
 import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
@@ -303,8 +304,9 @@ async function prepareKnowledge(root: string, candidate: unknown, submissionId?:
     return { failure: rejected([...meta.diagnostics, ...markdown.diagnostics]) };
   }
   const changes = { ...meta.data };
+  const published = { ...body, ...changes, documents: markdown.pins, submission: { id: submissionId, request_digest: digest(candidate) } };
   return {
-    body: { ...body, ...changes, documents: markdown.pins, submission: { id: submissionId, request_digest: digest(candidate) } },
+    body: published,
     conflicts: markdown.reviewed.some(item => item.conflicts.length),
     blobs: markdown.blobs,
     diff: {
@@ -313,6 +315,7 @@ async function prepareKnowledge(root: string, candidate: unknown, submissionId?:
       previous_dependencies: previous?.raw.dependencies ?? [],
       previous_scopes: previous?.raw.scopes ?? [],
       ...changes,
+      ...(previous ? { impact: compareKnowledgeImpact(previous, { raw: published, digest: digest(published), location: '' }) } : {}),
       documents: markdown.reviewed,
     },
   };

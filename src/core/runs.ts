@@ -10,6 +10,8 @@ import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
 import { assertNoSymbolicPath, identityWriteLock, sharedGitSourceIdentity, sourceIdentityContext } from './source-identity.ts';
 import { sourceContentStore } from './source-content.ts';
+import { qualityCheckPin } from './knowledge/quality.ts';
+import { queryRevisions } from './knowledge/store.ts';
 
 export interface RunRecord {
   schema_version: '1.0';
@@ -29,6 +31,8 @@ export interface RunRecord {
   };
   diagnostics: Diagnostic[];
   content_status?: 'available' | 'degraded';
+  impact_baseline?: { checked_at: string; check_set: Awaited<ReturnType<typeof qualityCheckPin>> | null;
+    knowledge?: { revision: number; digest: string } };
   source_drift?: Array<{ source_id: string; changed_paths: string[]; coverage: 'paths' | 'source' }>;
   validated_result?: string;
   durable?: boolean;
@@ -218,9 +222,14 @@ export async function createSnapshotRun(root: string, snapshots: LocalSnapshot[]
   const snapshot = snapshots[0];
   const run_id = `run_${randomUUID()}`;
   const directory = await runDirectory(root, run_id);
+  const [knowledge, checkSet] = await Promise.all([queryRevisions(root, false).catch(() => undefined),
+    qualityCheckPin(root).catch(() => null)]);
+  const published = knowledge?.snapshots?.[0];
   const record: RunRecord = {
     schema_version: '1.0', run_id, status: 'needs_agent', source: snapshot, sources: snapshots,
     intent: options.intent || 'full', scope: options.scope || [], diagnostics: [], content_status: 'available',
+    impact_baseline: { checked_at: new Date().toISOString(), check_set: checkSet,
+      ...(published ? { knowledge: { revision: Number(published.raw.revision), digest: published.digest } } : {}) },
     task: {
       source_version: snapshot.snapshot_id,
       source_versions: Object.fromEntries(snapshots.map(source => [source.source_id, source.snapshot_id])),

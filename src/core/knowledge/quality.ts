@@ -48,6 +48,11 @@ export async function loadQualityVersion(root: string) {
   return data.version;
 }
 
+export async function qualityCheckPin(root: string) {
+  const { version, stage, digest } = versionPin(await loadQualityVersion(root), 'development');
+  return { version, stage, digest };
+}
+
 type Validation = Awaited<ReturnType<typeof validateKnowledge>>;
 
 function receiptRule(claim: Claim, validation: Validation, definition: string): ReceiptRule | undefined {

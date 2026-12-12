@@ -163,9 +163,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   let impact;
   if (request.impactFrom) {
     const projection = projections.get(selected.digest)!;
-    const { records, walk } = traceProjection({ ...projection, edges: projection.edges.filter(({ valid_time }) =>
+    const graph = traceProjection({ ...projection, edges: projection.edges.filter(({ valid_time }) =>
       !valid_time || knowledgeInstant(valid_time.from) <= at && (valid_time.to === null || at < knowledgeInstant(valid_time.to))) });
-    impact = await queryImpact(root, request.impactFrom, selected, records, walk, at);
+    impact = await queryImpact(root, request.impactFrom, selected, graph, at);
     if (impact.status === 'blocked') return impact;
   }
   const makeHit = (snapshot: PublishedRevision, match: Match, record: KnowledgeRecord) => {
