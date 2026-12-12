@@ -14,6 +14,7 @@ import { readMaintenance } from '../core/state.ts';
 import { runWebJourney } from '../adapters/runners/web.ts';
 import { runCliJourney } from '../adapters/runners/cli.ts';
 import { runHttpJourney } from '../adapters/runners/http.ts';
+import { verifyObservation } from '../core/observation.ts';
 import { auditPackage } from '../core/audit.ts';
 import { buildPdf } from '../adapters/renderers/pdf.ts';
 import { buildSlides } from '../adapters/renderers/slides.ts';
@@ -326,12 +327,16 @@ export async function run(args: string[]) {
         result = { status: 'completed', url: preview.url, message: '按 Ctrl+C 结束预览' };
         break;
       }
-      case 'verify':
-        if (option('--runner', 'web') === 'cli') result = await runCliJourney(await readInput('verify'));
-        else if (option('--runner', 'web') === 'http') result = await runHttpJourney(await readInput('verify'));
-        else if (option('--runner', 'web') === 'web') result = await runWebJourney(await readInput('verify'), await canonicalProjectPath(root, '.product-docs/evidence'));
+      case 'verify': {
+        const runner = option('--runner', 'web')!;
+        const input = await readInput('verify');
+        if (input && Object.hasOwn(input, 'target')) result = await verifyObservation(root, runner, input);
+        else if (runner === 'cli') result = await runCliJourney(input);
+        else if (runner === 'http') result = await runHttpJourney(input);
+        else if (runner === 'web') result = await runWebJourney(input, await canonicalProjectPath(root, '.product-docs/evidence'));
         else throw new Error('执行器支持 web、cli、http');
         break;
+      }
       case 'audit':
         result = await auditPackage(await docsDirectory(), await readInput('audit'));
         break;

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { ObservationBlock } from './observation-context.ts';
 
 export interface NonWebReference { file: string; block_id: string }
 export interface NonWebCheck {
@@ -13,7 +14,7 @@ export interface NonWebCheck {
 export interface NonWebStepResult {
   step_id: string;
   status: 'passed' | 'failed' | 'not_run';
-  assertions: { id: string; text_ref: NonWebReference; passed: boolean }[];
+  assertions: { id: string; text_ref: NonWebReference; passed: boolean; observed_scope?: string }[];
   exit_code?: number | null;
   http_status?: number;
   stdout_sha256?: string;
@@ -34,6 +35,7 @@ export interface NonWebResult {
   collected_at: string;
   steps: NonWebStepResult[];
   reason?: string;
+  observation_block?: ObservationBlock;
 }
 export const responseHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export function responseCheck(text: string, check: NonWebCheck): boolean {

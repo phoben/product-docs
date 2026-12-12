@@ -2,6 +2,7 @@ import { chromium, type Page } from 'playwright';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { checkRuntimeBuild, runtimeContextMismatch, type ObservationBlock, type ObservationExecution } from './observation-context.ts';
 
 export interface WebTextReference { file: string; block_id: string }
 export type WebAction = { type: 'goto'; path: string } | { type: 'fill'; selector: string; value: string } | { type: 'click'; selector: string };
@@ -38,7 +39,7 @@ export interface WebAsset {
 export interface WebStepResult {
   step_id: string;
   status: 'passed' | 'failed' | 'not_run';
-  assertions: { id: string; text_ref: WebTextReference; passed: boolean; message?: string }[];
+  assertions: { id: string; text_ref: WebTextReference; passed: boolean; message?: string; observed_scope?: string }[];
   asset_id?: string;
   message?: string;
 }
@@ -54,6 +55,7 @@ export interface WebJourneyResult {
   steps: WebStepResult[];
   assets: WebAsset[];
   reason?: string;
+  observation_block?: ObservationBlock;
 }
 
 export async function detectWebRunner(): Promise<{ status: 'ready' | 'missing'; reason?: string }> {
@@ -84,7 +86,7 @@ async function perform(page: Page, action: WebAction, base: string) {
 }
 
 /** 执行显式配置的演示流程；运行版本未知时在业务操作前停止。 */
-export async function runWebJourney(plan: WebJourneyPlan, outputDir: string): Promise<WebJourneyResult> {
+export async function runWebJourney(plan: WebJourneyPlan, outputDir: string, expectedContext?: ObservationExecution): Promise<WebJourneyResult> {
   const result: WebJourneyResult = {
     run_id: `run_${randomUUID()}`, journey_id: plan.id, status: 'blocked', role: plan.role,
     environment_id: plan.environment.id, source_versions: plan.environment.source_versions,
@@ -112,14 +114,24 @@ export async function runWebJourney(plan: WebJourneyPlan, outputDir: string): Pr
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'zh-CN' });
     // 构建版本必须来自实际环境，不能只把计划中的版本抄入证据。
-    const response = await context.request.get(environmentURL(plan.environment.version_path, plan.environment.base_url));
-    if (!response.ok()) { result.reason = '无法读取实际运行环境版本。'; return result; }
-    const version = (await response.json())[plan.environment.version_field];
-    result.observed_build_version = typeof version === 'string' ? version : null;
-    if (result.observed_build_version !== plan.environment.expected_build_version) {
-      result.reason = '实际运行构建版本未知或与配置目标不一致。';
-      return result;
+    async function probe() {
+      const response = await context.request.get(environmentURL(plan.environment.version_path, plan.environment.base_url),
+        expectedContext ? { maxRedirects: 0, timeout: 5000 } : undefined);
+      if (!response.ok()) { result.reason = '无法读取实际运行环境版本。'; return false; }
+      const value: unknown = await response.json();
+      result.observed_build_version = checkRuntimeBuild(value, plan.environment.version_field);
+      if (result.observed_build_version !== plan.environment.expected_build_version) {
+        result.reason = '实际运行构建版本未知或与配置目标不一致。';
+        if (expectedContext) result.observation_block = result.observed_build_version ? 'STALE_EVIDENCE' : 'RUNTIME_CONTEXT_UNAVAILABLE';
+        return false;
+      }
+      if (expectedContext) {
+        result.observation_block = runtimeContextMismatch(value, expectedContext);
+        if (result.observation_block) return false;
+      }
+      return true;
     }
+    if (!await probe()) return result;
     await mkdir(outputDir, { recursive: true });
     const page = await context.newPage();
     page.setDefaultTimeout(3000);
@@ -127,11 +139,27 @@ export async function runWebJourney(plan: WebJourneyPlan, outputDir: string): Pr
     for (const [index, step] of plan.steps.entries()) {
       const state = result.steps[index];
       try {
-        for (const action of step.actions) await perform(page, action, plan.environment.base_url);
-        for (const check of step.checks) {
+        const outcomeLocators = step.checks.map(check => expectedContext
+          ? page.locator(check.selector).and(page.getByText(check.expected_text, { exact: true })).first()
+          : page.locator(check.selector).filter({ hasText: check.expected_text }).first());
+        let preexisting = false;
+        for (const [actionIndex, action] of step.actions.entries()) {
+          if (expectedContext && actionIndex === step.actions.length - 1) {
+            preexisting = (await Promise.all(outcomeLocators.map(locator => locator.isVisible()))).some(Boolean);
+            if (preexisting) break;
+          }
+          await perform(page, action, plan.environment.base_url);
+          if (expectedContext) environmentURL(page.url(), plan.environment.base_url);
+        }
+        for (const [index, check] of step.checks.entries()) {
           try {
-            await page.locator(check.selector).filter({ hasText: check.expected_text }).first().waitFor({ state: 'visible' });
-            state.assertions.push({ id: check.id, text_ref: check.text_ref, passed: true });
+            if (preexisting) throw new Error('动作之前已出现预期文字。');
+            await outcomeLocators[index].waitFor({ state: 'visible' });
+            const assertion = { id: check.id, text_ref: check.text_ref, passed: true };
+            if (expectedContext?.assertions.some(item => item.step_id === step.id && item.assertion_id === check.id)) {
+              const observed_scope = await outcomeLocators[index].getAttribute('data-observation-scope') ?? undefined;
+              state.assertions.push({ ...assertion, observed_scope, passed: observed_scope === expectedContext.scope });
+            } else state.assertions.push(assertion);
           } catch {
             state.assertions.push({ id: check.id, text_ref: check.text_ref, passed: false, message: `页面未出现预期结果：${check.expected_text}` });
           }
@@ -155,7 +183,8 @@ export async function runWebJourney(plan: WebJourneyPlan, outputDir: string): Pr
       }
       if (state.status === 'failed') { result.status = 'failed'; break; }
     }
-    await writeFile(join(outputDir, `${result.run_id}.json`), JSON.stringify(result, null, 2) + '\n');
+    if (expectedContext && !await probe()) result.status = 'blocked';
+    if (!expectedContext) await writeFile(join(outputDir, `${result.run_id}.json`), JSON.stringify(result, null, 2) + '\n');
   } catch {
     result.status = 'blocked';
     result.reason = '网页执行环境不可用或版本探测失败。';
