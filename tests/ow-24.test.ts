@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -232,6 +232,10 @@ test('同一 Git 来源仍挂载其他工作树时阻止发布，移除工作树
 
 test('回退先保全切换后新增修订，确认双宿主及锁可随知识移交并从零重建查询', async t => {
   const root = await fixture(t);
+  const legacyDocs = 'docs/knowledge/' + docs;
+  await mkdir(join(root, 'docs/knowledge'), { recursive: true });
+  await rename(join(root, docs), join(root, legacyDocs));
+  await put(root, 'product-docs.config.json', { schema_version: '1.0', docs_dir: legacyDocs });
   await put(root, 'AGENTS.md', 'Codex 用户规则\n');
   await put(root, 'CLAUDE.md', 'Claude 用户规则\n');
   await put(root, '.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ command: 'echo unrelated-codex' }] }] } });
