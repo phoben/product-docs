@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["source_version", "rules"],
+  "properties": {
+    "source_version": { "type": "string" },
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
+    "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+    "authorizations": { "type": "array", "items": { "$ref": "#/$defs/authorization" } }
+  },
+  "$defs": {
+    "claim": {
+      "type": "object",
+      "required": ["key", "kind", "warehouse", "perspective", "valid_from", "valid_until_exclusive", "value", "evidence_ids"],
+      "properties": {
+        "key": { "type": "string" },
+        "kind": { "const": "claim" },
+        "warehouse": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "perspective": { "type": "string" },
+        "valid_from": { "type": "string", "format": "date" },
+        "valid_until_exclusive": { "type": "string", "format": "date" },
+        "value": {
+          "$ref": "urn:ontowick:knowledge:project#/$defs/ratio",
+          "properties": { "unit": { "enum": ["percent", "ratio"] } }
+        },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["id", "source_version", "locator", "excerpt"],
+      "properties": {
+        "id": { "type": "string" },
+        "source_version": { "type": "string" },
+        "locator": { "type": "string" },
+        "excerpt": { "type": "string" }
+      }
+    },
+    "authorization": {
+      "allOf": [
+        { "$ref": "urn:ontowick:knowledge:project#/$defs/record" },
+        { "$ref": "urn:ontowick:knowledge:workflow#/$defs/authorization" },
+        { "properties": { "kind": { "const": "authorization" } } }
+      ]
+    }
+  }
+}
