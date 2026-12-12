@@ -104,7 +104,9 @@ test('从固定任务到工作区创建可移交的持久影响记录', async ()
     assert.match(result.output, /provenance/);
     await rm(join(root, '.product-docs'), { recursive: true });
     const saved = JSON.parse(await readFile(result.output, 'utf8'));
-    assert.equal(saved.source_before.files[0].content, '旧条件');
-    assert.equal(saved.source_after.files[0].content, '新条件');
+    assert.equal(result.source_before.files[0].content, '旧条件');
+    assert.equal(saved.source_before.files[0].content_ref, saved.source_before.files[0].hash);
+    assert.equal(saved.diff.changes[0].edit.removed[0], '旧条件');
+    assert.equal(saved.diff.changes[0].edit.added[0], '新条件');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

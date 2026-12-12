@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | init --yes | init.json | hosts 平台数组；可选 docsDir、language、sources 字符串数组、hooks 布尔值 |
 | uninstall --yes | uninstall.json | hosts 已登记平台数组，必须明确选择 |
-| run create | remote.json（可选） | remote Git 地址和 ref 固定版本；没有此文件时使用项目配置 sources |
+| run create | remote.json（可选） | remote Git 地址、ref 固定版本和可选的 include_directories。缺省使用项目配置 sources |
+| run resume 编号 | 无 | 检查当前输入与原任务的差异，返回原任务固定正文及受影响路径 |
 | run submit 编号 | 无 | 使用该任务的 task.allowed_output 暂存目录 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | update | update.json | 原更新请求，含 baseRevision、scopeId、changeId、完整 target、文件变更 |
@@ -35,6 +36,20 @@
 ```
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
+
+## 固定来源与恢复任务
+
+在 `product-docs.config.json` 的 `sources` 中，可给某个来源登记需要读取的业务目录。例如，服务代码位于 `backend`，业务规则放在 `backend/rules/out` 时，使用以下配置。
+
+```json
+{"schema_version":"1.0","docs_dir":"docs/product","sources":[{"path":"backend","include_directories":["rules/out"]},{"path":"rules"}]}
+```
+
+路径相对于该来源，用 `/` 分隔。默认排除生成的 `out/`。显式纳入的目录可读取 Git 忽略但尚未跟踪的业务文件。凭据、受管资料输出、符号链接和无关二进制仍会列入排除记录。固定 Git 版本比较只读取指定提交中存在的文件。
+
+任务返回的 `task.source_vector` 记录每个来源的范围、Git 提交、清单摘要、来源选择规则版本和配置摘要。Git 工作区另记暂存区改动及其摘要。PR 报告保留实际 base、head 和比较时采用的合并基线。生成文件改变时，Git 提交可以前进，纳入内容摘要保持原值。
+
+`run create --json` 返回固定正文。另开会话后，用 `run resume <编号> --json` 取回旧输入。大于 1 MiB 的 UTF-8 文件保留首尾片段和中间缺口，区间以从零开始的字节偏移记录，结束位置不包含在内。正文按内容摘要共享保存在本机 `.product-docs/source-content`，任务清单保存引用。若缓存遗失或损坏，恢复结果标记 `degraded`。缺少完整正文的文件只能做文件级比较，完全无法读取的路径标为未知。恢复核对原任务的固定策略，`impact` 比较当前项目时采用当前策略，并提示规则变动。
 
 ## 评审和采纳知识
 

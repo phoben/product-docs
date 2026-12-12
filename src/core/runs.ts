@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, realpath, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { captureLocalSource, exclusionReason, type LocalSnapshot } from '../adapters/sources/local.ts';
+import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
+import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
-import { documentationDirectory } from './config.ts';
+import { documentationDirectory, sourceSettings } from './config.ts';
 import { sameSources } from './state.ts';
 import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
 import { assertNoSymbolicPath, identityWriteLock, sharedGitSourceIdentity, sourceIdentityContext } from './source-identity.ts';
+import { sourceContentStore } from './source-content.ts';
 
 export interface RunRecord {
   schema_version: '1.0';
@@ -20,11 +22,14 @@ export interface RunRecord {
   task: {
     source_version: string;
     source_versions: Record<string, string>;
+    source_vector?: ReturnType<typeof sourceVersion>[];
     allowed_output: string;
     known_package: string;
     completion: string[];
   };
   diagnostics: Diagnostic[];
+  content_status?: 'available' | 'degraded';
+  source_drift?: Array<{ source_id: string; changed_paths: string[]; coverage: 'paths' | 'source' }>;
   validated_result?: string;
   durable?: boolean;
   durable_result?: string;
@@ -47,15 +52,19 @@ async function runDirectory(root: string, id: string) {
   return current;
 }
 async function save(root: string, record: RunRecord) {
+  const store = await sourceContentStore(root);
+  const sources = [];
+  for (const source of record.sources) sources.push(await store.persist(source));
+  const stored = { ...record, source: sources[0], sources };
   return saveTaskCheckpoint(root, record, async () => {
-  const directory = await runDirectory(root, record.run_id);
-  await mkdir(directory, { recursive: true });
-  const temporary = join(directory, `${randomUUID()}.tmp`);
-  await writeFile(temporary, JSON.stringify(record, null, 2) + '\n', { flag: 'wx' });
-  try { await rename(temporary, join(directory, 'run.json')); }
-  finally { await rm(temporary, { force: true }); }
-  if (record.durable) await saveDurableRun(root, record);
-  return record;
+    const directory = await runDirectory(root, record.run_id);
+    await mkdir(directory, { recursive: true });
+    const temporary = join(directory, `${randomUUID()}.tmp`);
+    await writeFile(temporary, JSON.stringify(stored, null, 2) + '\n', { flag: 'wx' });
+    try { await rename(temporary, join(directory, 'run.json')); }
+    finally { await rm(temporary, { force: true }); }
+    if (record.durable) await saveDurableRun(root, stored);
+    return record;
   });
 }
 
@@ -180,13 +189,16 @@ export async function sourceIdentity(root: string, source: string): Promise<stri
 
 export async function createRun(root: string, source: string | string[], options: { intent?: string; scope?: string[] } = {}): Promise<RunRecord> {
   const knownPackage = await documentationDirectory(root);
+  const settings = await sourceSettings(root);
   const inputs = Array.isArray(source) ? source : [source];
   if (!inputs.length || inputs.some(path => typeof path !== 'string' || !path)) throw new Error('任务需要至少一个明确的本地来源');
   const snapshots: LocalSnapshot[] = [];
   const seen = new Set<string>();
   for (const input of inputs) {
     await assertNoSymbolicPath(resolve(root, input));
-    const snapshot = await captureLocalSource(resolve(root, input), undefined, { excludeDirectories: [knownPackage] });
+    const sourcePath = await realpath(resolve(root, input));
+    const snapshot = await captureLocalSource(sourcePath, undefined, { excludeDirectories: [knownPackage],
+      includeDirectories: settings.find(item => item.path === sourcePath)?.includeDirectories });
     if (seen.has(snapshot.root)) throw new Error('相同代码来源不能在任务中重复登记');
     seen.add(snapshot.root);
     snapshot.source_id = await sourceIdentity(root, snapshot.root);
@@ -208,10 +220,11 @@ export async function createSnapshotRun(root: string, snapshots: LocalSnapshot[]
   const directory = await runDirectory(root, run_id);
   const record: RunRecord = {
     schema_version: '1.0', run_id, status: 'needs_agent', source: snapshot, sources: snapshots,
-    intent: options.intent || 'full', scope: options.scope || [], diagnostics: [],
+    intent: options.intent || 'full', scope: options.scope || [], diagnostics: [], content_status: 'available',
     task: {
       source_version: snapshot.snapshot_id,
       source_versions: Object.fromEntries(snapshots.map(source => [source.source_id, source.snapshot_id])),
+      source_vector: snapshots.map(sourceVersion),
       allowed_output: join(directory, 'result'), known_package: knownPackage,
       completion: ['分析固定快照中的业务入口、角色和操作目标', '复用既有功能编号，新增结论附固定来源', '输出可校验的资料包，未实测步骤标记未运行', '显式列出待确认项、排除范围与阻塞'],
     },
@@ -241,28 +254,71 @@ export async function readRun(root: string, id: string): Promise<RunRecord> {
   const versions = Object.fromEntries(record.sources.map(source => [source.source_id, source.snapshot_id]));
   record.task.source_versions ??= versions;
   if (!sameSources(record.task.source_versions, versions) || record.task.source_version !== record.source.snapshot_id) throw new Error('任务来源版本向量与固定快照不一致');
+  const vector = record.sources.map(sourceVersion);
+  if (record.task.source_vector && JSON.stringify(record.task.source_vector) !== JSON.stringify(vector)) throw new Error('任务详细来源向量与固定快照不一致');
+  record.task.source_vector ??= vector;
+  const store = await sourceContentStore(root);
+  const contentDiagnostics: Diagnostic[] = [];
+  for (const [index, source] of record.sources.entries()) {
+    const restored = await store.restore(source);
+    record.sources[index] = restored.snapshot;
+    for (const path of restored.missing) contentDiagnostics.push({ code: 'source_content_unavailable', file: path, location: source.source_id,
+      message: '固定正文无法恢复，仅保留已记录的摘要和可读区间' });
+  }
+  record.source = record.sources[0];
+  record.content_status = contentDiagnostics.length ? 'degraded' : 'available';
+  record.diagnostics = [...record.diagnostics.filter(item => item.code !== 'source_content_unavailable'), ...contentDiagnostics];
   return record;
 }
 export async function resumeRun(root: string, id: string): Promise<RunRecord> {
   const record = await readRun(root, id);
+  const priorDrift = record.diagnostics.some(item => ['source_changed', 'source_unavailable'].includes(item.code));
   const changed: Diagnostic[] = [];
+  const drift: NonNullable<RunRecord['source_drift']> = [];
   for (const source of record.sources) {
+    // 固定 Git 对象已有独立的内容引用，移动分支或清理克隆目录不会改变输入。
+    if (source.capture_mode === 'git_object' && source.rules_version === '3') continue;
     try {
-      const now = source.capture_mode === 'git_object' ? await readGitSnapshot(source.root, source.commit, source.source_id)
+      const now = source.capture_mode === 'git_object' ? await readGitSnapshot(source.root, source.commit, source.source_id, { scanRules: source.scan_rules, legacy: source.rules_version === '1' })
         : await captureLocalSource(source.root, source.source_id, source.scan_rules
           ? { scanRules: source.scan_rules } : { excludeDirectories: [record.task.known_package] });
-      if (now.snapshot_id !== source.snapshot_id) changed.push({ code: 'source_changed', file: source.root, location: source.source_id, message: '来源已变化，保留全部原快照，请创建新的任务重新分析' });
-    } catch (error) { changed.push({ code: 'source_unavailable', file: source.root, location: source.source_id, message: `无法复查固定来源：${(error as Error).message}` }); }
+      if (now.snapshot_id !== source.snapshot_id) {
+        const paths = [
+          ...changedManifestPaths(fileManifest(source.files), fileManifest(now.files)),
+          ...changedManifestPaths(distinctStagedManifest(source.files, source.staged), distinctStagedManifest(now.files, now.staged)),
+        ];
+        const gaps = changedManifestPaths(
+          (source.unavailable ?? []).map(item => ({ path: item.path, hash: item.reason })),
+          (now.unavailable ?? []).map(item => ({ path: item.path, hash: item.reason })),
+        );
+        drift.push({ source_id: source.source_id, changed_paths: [...new Set([...paths, ...gaps])].sort(), coverage: paths.length || gaps.length ? 'paths' : 'source' });
+        changed.push({ code: 'source_changed', file: source.root, location: source.source_id, message: '来源已变化，保留原快照，只重新调查列出的来源范围' });
+      }
+    } catch (error) {
+      drift.push({ source_id: source.source_id, changed_paths: [], coverage: 'source' });
+      changed.push({ code: 'source_unavailable', file: source.root, location: source.source_id, message: `无法复查固定来源：${(error as Error).message}` });
+    }
   }
+  record.source_drift = drift;
+  record.diagnostics = [...changed, ...record.diagnostics.filter(item => !['source_changed', 'source_unavailable'].includes(item.code))];
   if (changed.length) {
     record.status = 'blocked';
-    record.diagnostics = changed;
+  } else if (priorDrift && record.status === 'blocked' && !record.diagnostics.length) {
+    record.status = record.durable ? 'completed' : 'needs_agent';
   }
   return save(root, record);
 }
 export async function submitRun(root: string, id: string, stagedPackage: string): Promise<RunRecord> {
   const record = await resumeRun(root, id);
   if (record.status === 'blocked') return record;
+  if (record.content_status === 'degraded') return { ...record, status: 'blocked' };
+  for (const source of record.sources) {
+    for (const gap of source.unavailable ?? []) record.diagnostics.push({ code: 'source_capture_incomplete', file: gap.path, location: source.source_id, message: gap.reason });
+  }
+  if (record.diagnostics.some(item => item.code === 'source_capture_incomplete')) {
+    record.status = 'blocked';
+    return save(root, record);
+  }
   const staging = await realpath(stagedPackage);
   const allowed = resolve(record.task.allowed_output);
   const nested = relative(allowed, staging);
