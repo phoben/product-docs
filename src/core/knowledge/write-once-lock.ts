@@ -1,0 +1,66 @@
+import { open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { setTimeout } from 'node:timers/promises';
+import { canonicalProjectPath } from '../paths.ts';
+
+const ownerPattern = /^owner-([1-9]\d*)-[0-9a-f-]{36}$/;
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
+
+async function removeEmpty(root: string, lock: string) {
+  try { await rmdir(await canonicalProjectPath(root, lock)); }
+  catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(error) ?? '')) throw error;
+  }
+}
+
+async function removeOwner(root: string, lock: string, owner: string) {
+  try { await unlink(await canonicalProjectPath(root, lock + '/' + owner)); }
+  catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
+  await removeEmpty(root, lock);
+}
+
+async function recoverOwner(root: string, lock: string, owners: string[]) {
+  if (!owners.length) {
+    await removeEmpty(root, lock);
+    return;
+  }
+  const match = owners.length === 1 && ownerPattern.exec(owners[0]);
+  const pid = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) throw new Error('只写一次的文件锁归属未知，停止覆盖');
+  try { process.kill(pid, 0); }
+  catch (error) {
+    if (errorCode(error) === 'ESRCH') await removeOwner(root, lock, owners[0]);
+    else if (errorCode(error) !== 'EPERM') throw error;
+  }
+}
+
+async function readOwners(root: string, lock: string) {
+  try { return await readdir(await canonicalProjectPath(root, lock)); }
+  catch (error) {
+    if (errorCode(error) === 'ENOENT') return;
+    throw error;
+  }
+}
+
+export async function withWriteOnceLock<T>(
+  root: string, path: string, staging: string, owner: string, operation: () => Promise<T>,
+): Promise<T> {
+  const lock = path + '.write-lock';
+  const marker = await open(await canonicalProjectPath(root, staging + '/' + owner), 'wx');
+  await marker.close();
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      // 带归属标记的非空目录整体发布，进程中断时不会留下一个无法确认归属的活跃锁。
+      await rename(await canonicalProjectPath(root, staging), await canonicalProjectPath(root, lock));
+    } catch (error) {
+      // 校验锁路径与打开目录之间，另一进程可能已经释放；在下一次循环重新竞争。
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY', 'ENOENT'].includes(errorCode(error) ?? '')) throw error;
+      const owners = await readOwners(root, lock);
+      if (owners) await recoverOwner(root, lock, owners);
+      await setTimeout(25);
+      continue;
+    }
+    try { return await operation(); }
+    finally { await removeOwner(root, lock, owner); }
+  }
+  throw new Error('只写一次的文件正在提交，请按原请求重试');
+}

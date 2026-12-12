@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
+import { withWriteOnceLock } from './write-once-lock.ts';
 
 export const validSubmissionId = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
@@ -20,20 +21,35 @@ export async function writeOnce(root: string, path: string, contents: string) {
   const file = await canonicalProjectPath(root, path);
   const dir = dirname(file);
   await mkdir(dir, { recursive: true });
-  const temporary = await canonicalProjectPath(root, path + '.' + randomUUID() + '.tmp');
-  const output = await open(temporary, 'wx');
+  const exists = async () => {
+    try { await lstat(await canonicalProjectPath(root, path)); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  };
+  if (await exists()) return false;
+  const id = randomUUID();
+  const owner = 'owner-' + process.pid + '-' + id;
+  const temporary = await canonicalProjectPath(root, path + '.' + id + '.tmp');
+  const staging = await canonicalProjectPath(root, path + '.' + id + '.claim');
+  await mkdir(staging);
   try {
+    const output = await open(temporary, 'wx');
     try {
       await output.writeFile(contents);
       await output.sync();
     } finally { await output.close(); }
-    await link(temporary, file);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
+    return await withWriteOnceLock(root, path, staging, owner, async () => {
+      if (await exists()) return false;
+      await rename(temporary, await canonicalProjectPath(root, path));
+      return true;
+    });
   } finally {
-    await unlink(temporary).catch(() => undefined);
+    await rm(temporary, { force: true }).catch(() => undefined);
+    // 认领成功后暂存目录已被移走；失败时只清理由此调用产生的标记。
+    await rm(staging + '/' + owner, { force: true }).catch(() => undefined);
+    await rmdir(staging).catch(() => undefined);
   }
 }
 
