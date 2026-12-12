@@ -21,18 +21,38 @@ const metadata = JSON.parse(await readFile(join(repository, 'package.json'), 'ut
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const options = { windowsHide: true, timeout: 300000, maxBuffer: 8 * 1024 * 1024 };
 
-async function npmEntry() {
+async function npmEntries() {
   const candidates = [join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), resolve(dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js')];
   if (process.env.npm_execpath) candidates.unshift(join(dirname(process.env.npm_execpath), 'npm-cli.js'));
+  if (process.env.OW43_NPM_CLI) candidates.push(resolve(process.env.OW43_NPM_CLI));
   if (process.platform !== 'win32') for (const directory of (process.env.PATH ?? '').split(':')) {
     try { candidates.push(await realpath(join(directory, 'npm'))); } catch { /* 只选择实际可读的 npm 入口。 */ }
   }
+  const entries = new Set();
   for (const file of candidates) {
-    try { await access(file); if (file.endsWith('.js')) return file; } catch { /* 继续查找标准 Node.js 发行位置。 */ }
+    try { if (file.endsWith('.js')) entries.add(await realpath(file)); } catch { /* 继续查找实际可读的 npm 入口。 */ }
   }
-  throw new Error('无法找到 npm JavaScript 入口');
+  return [...entries];
 }
 async function run(command, args, cwd) { return execute(command, args, { ...options, cwd }); }
+async function pack(npm, args) {
+  const packing = JSON.parse((await run(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', ...args], stage)).stdout);
+  const packed = Array.isArray(packing) ? packing[0] : packing?.[metadata.name];
+  assert.ok(packed?.filename && Array.isArray(packed.files), 'npm pack 未返回候选包和文件清单');
+  return packed;
+}
+
+async function chooseLockedPacker() {
+  const attempts = [];
+  for (const entry of await npmEntries()) {
+    const npmVersion = (await run(process.execPath, [entry, '--version'], stage)).stdout.trim();
+    const listing = await pack(entry, ['--dry-run']);
+    const includesLock = listing.files.some(file => file.path === 'npm-shrinkwrap.json');
+    attempts.push({ npm: npmVersion, includes_shrinkwrap: includesLock });
+    if (includesLock) return { npm: entry, npmVersion, attempts };
+  }
+  throw new Error('找不到能随包保留 npm-shrinkwrap.json 的 npm。请使用随 Node.js 24 提供的 npm 11，或设置 OW43_NPM_CLI。');
+}
 
 await mkdir(stage, { recursive: true });
 await mkdir(consumer, { recursive: true });
@@ -66,11 +86,9 @@ await writeFile(storyboardPath, JSON.stringify(storyboard, null, 2) + '\n');
 // 随候选保存主程序的传递版本，避免 npm 安装 tar 包时重新解析出另一套组合。
 await cp(join(repository, 'package-lock.json'), join(stage, 'npm-shrinkwrap.json'));
 await writeFile(join(stage, 'package.json'), JSON.stringify({ ...metadata, files: [...metadata.files, 'npm-shrinkwrap.json'] }, null, 2) + '\n');
-const npm = await npmEntry();
-const npmVersion = (await run(process.execPath, [npm, '--version'], stage)).stdout.trim();
-const packing = JSON.parse((await run(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', output], stage)).stdout);
-const packed = Array.isArray(packing) ? packing[0] : packing;
-assert.ok(packed?.filename && Array.isArray(packed.files), 'npm pack 未返回候选包和文件清单');
+// 先检查计划文件清单，保证不会生成缺少依赖锁的候选包。
+const { npm, npmVersion, attempts } = await chooseLockedPacker();
+const packed = await pack(npm, ['--pack-destination', output]);
 assert.ok(packed.files.some(file => file.path === 'npm-shrinkwrap.json'));
 assert.ok(!packed.files.some(file => /(?:^|\/)(?:\.product-docs|node_modules|\.git|\.env)(?:\/|$)|^(?:src|build|tests|fixtures)\//.test(file.path)));
 const archive = join(output, packed.filename);
@@ -257,7 +275,7 @@ await pdocs(['upgrade']);
 assert.deepEqual(await readFile(join(consumer, 'product-docs.lock.json')), sharedCoreLock);
 const coreScenarios = await validateCoreScenarios({ repository, output, npm, cli, run, installedCommand });
 const coreResult = { schema_version: '1.0', status: 'passed', source_commit: (await run('git', ['rev-parse', 'HEAD'], repository)).stdout.trim(),
-  platform: process.platform, os: version(), kernel: release(), architecture: arch(), node: process.version, npm: npmVersion,
+  platform: process.platform, os: version(), kernel: release(), architecture: arch(), node: process.version, npm: npmVersion, packaging_attempts: attempts,
   package: metadata.name, package_version: metadata.version, archive_file: packed.filename, archive_sha256: hash(await readFile(archive)),
   file_count: packed.files.length, package_file_list_sha256: hash(JSON.stringify(packed.files.map(file => file.path).sort())),
   source_lock_sha256: hash(await readFile(join(repository, 'package-lock.json'))),
