@@ -9,6 +9,8 @@ import { canonicalProjectPath } from '../../core/paths.ts';
 import { runSelection } from '../../core/selection/index.ts';
 import { checkReader, imageExtension, packReader, portablePath, readExpanded, readRegular, sha, writeReader } from './reader.ts';
 import { sampleMaker } from './sample.ts';
+import { videoMaker } from './video.ts';
+import { MakerBlocked } from './types.ts';
 import type { Maker, Material, ReaderFile, Work } from './types.ts';
 
 const area = '.product-docs/production';
@@ -23,10 +25,10 @@ const noControls = (value: unknown): value is string => typeof value === 'string
 const terms = (words: string[]) => words.map(word => word.normalize('NFKC').toLowerCase().trim());
 
 type Source = { type: 'selection' } | { type: 'materials'; version: string; text: string; images: { path: string; label: string }[] };
-type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string };
+type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string; settings?: unknown };
 type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[] };
 type Lock = { version: 1; input: string; format: string; maker: string; source: object; references: ReferenceInput[] };
-type Preview = Lock & { entry: string; files: string[][] };
+type Preview = Lock & { entry: string; files: string[][]; review?: object };
 
 function request(raw: unknown): Request {
   if (!object(raw) || !validSubmissionId(raw.format) || !noControls(raw.title) || !object(raw.source) ||
@@ -36,6 +38,7 @@ function request(raw: unknown): Request {
   }
   const { source } = raw;
   const common = { format: raw.format, title: raw.title, restricted: terms((raw.restricted ?? []) as string[]),
+    ...(raw[raw.format] === undefined ? {} : { settings: raw[raw.format] }),
     ...(typeof raw.artifact_id === 'string' ? { artifactId: raw.artifact_id } : {}) };
   if (source.type === 'selection') return { ...common, source: { type: 'selection' } };
   const images = source.images ?? [];
@@ -60,7 +63,8 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
     const { reader, internal } = selection;
     if (reader.images.length > 50) return blocked('TOO_MANY_IMAGES');
     const images = reader.images.map(image => ({ path: image.path, label: image.label, bytes: Buffer.from(image.data_base64, 'base64') }));
-    const material = { text: reader.text, language: internal.language, images };
+    const material: Material = { text: reader.text, language: internal.language, images,
+      selection: { role: internal.role, revision: internal.revision, items: internal.items } };
     const references = internal.items.filter(item => item.target.startsWith('claim_'))
       .map(item => ({ id: item.target, knowledge_revision: internal.revision }));
     const source = { type: 'selection', ...internal, latest_knowledge_digest: head.snapshots[0].digest };
@@ -149,7 +153,7 @@ export function production(makers: readonly Maker[]) {
         (await json(root, installed))?.version === 1;
     };
     if (action === 'preview') {
-      if (previousEntry) return { status: 'completed', entry: previousEntry };
+      if (previousEntry) return { status: 'completed', entry: previousEntry, ...(prior?.review && { review: prior.review }) };
       const target = await canonicalProjectPath(root, preview(id));
       await mkdir(await canonicalProjectPath(root, area + '/previews'), { recursive: true });
       const stage = await mkdtemp(join(stageParent, '.preview-'));
@@ -157,18 +161,22 @@ export function production(makers: readonly Maker[]) {
         const lock: Lock = { version: 1, input: frozen.fingerprint, format: maker.format,
           maker: maker.version, source: frozen.source, references: frozen.references };
         await writeJsonOnce(stage, 'input.json', lock);
-        const work = await maker.render(job.title, structuredCloneMaterial(frozen.material));
+        const work = await maker.render(job.title, structuredCloneMaterial(frozen.material), job.settings, job.restricted);
         const diagnostics = checkReader(maker, work, job.restricted);
         if (diagnostics.length) return blocked('READER_CHECK_FAILED', { diagnostics });
-        const refs = work.materialPage === undefined ? [] : frozen.references.map(ref => ({ ...ref, page: work.materialPage }));
+        const refs = work.references ?? (work.materialPage === undefined ? [] : frozen.references.map(ref => ({ ...ref, page: work.materialPage })));
         await pinReferences(root, refs);
         await mkdir(join(stage, 'reader'));
         await writeReader(join(stage, 'reader'), work.files);
-        await writeJsonOnce(stage, 'check.json', { ...lock, references: refs, entry: work.entry, files: pinFiles(work.files) });
+        await writeJsonOnce(stage, 'check.json', { ...lock, references: refs, entry: work.entry, files: pinFiles(work.files),
+          ...(work.review && { review: work.review }) });
         await promote(stage, target);
         const saved: Preview = await json(root, preview(id) + '/check.json');
         if (saved.input !== lock.input || saved.maker !== lock.maker) return blocked('INPUT_CHANGED', { preview: preview(id) + '/reader/' + saved.entry });
-        return { status: 'completed', entry: preview(id) + '/reader/' + saved.entry };
+        return { status: 'completed', entry: preview(id) + '/reader/' + saved.entry, ...(saved.review && { review: saved.review }) };
+      } catch (error) {
+        if (error instanceof MakerBlocked) return blocked(error.code, { message: error.message, diagnostics: error.diagnostics });
+        throw error;
       } finally { await rm(stage, { recursive: true, force: true }); }
     }
     if (!prior) return blocked('PREVIEW_REQUIRED');
@@ -179,10 +187,20 @@ export function production(makers: readonly Maker[]) {
     const diagnostics = checkReader(maker, work, job.restricted);
     if (diagnostics.length) return blocked('READER_CHECK_FAILED', { preview: previousEntry, diagnostics });
     if (digest(pinFiles(work.files)) !== digest(prior.files)) return blocked('PREVIEW_CHANGED', { preview: previousEntry });
+    const checkRelease = async () => {
+      if (!maker.checkRelease) return;
+      try { maker.checkRelease(work, await json(root, input(id).replace(/\.json$/, '.' + maker.format + '-review.json')).catch(() => undefined)); }
+      catch (error) {
+        if (error instanceof MakerBlocked) return blocked(error.code, { preview: previousEntry, message: error.message });
+        throw error;
+      }
+    };
+    const reviewBlock = await checkRelease();
+    if (reviewBlock) return reviewBlock;
     const refs = await pinReferences(root, prior.references);
     const referencesCurrent = () => referencesStillCurrent(root, refs.references, refs.references.map(ref => ref.digest));
     if (!await referencesCurrent()) return blocked('REFERENCE_INVALID', {
-      preview: previousEntry, diagnostics: prior.references.map(ref => ({ file: prior.entry, page: ref.page, reference: ref.id })),
+      preview: previousEntry, diagnostics: prior.references.map(ref => ({ file: prior.entry, page: ref.page, scene: ref.scene, reference: ref.id })),
     });
 
     const target = await canonicalProjectPath(root, delivery(id));
@@ -202,6 +220,8 @@ export function production(makers: readonly Maker[]) {
         await rm(unpacked.copy, { recursive: true, force: true });
         await writeJsonOnce(root, seal(unpacked.archiveHash), { input: prior.input, files: prior.files });
         if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', { preview: previousEntry });
+        const reviewBlock = await checkRelease();
+        if (reviewBlock) return reviewBlock;
         await promote(stage, target);
       } finally { await rm(stage, { recursive: true, force: true }); }
     }
@@ -212,6 +232,8 @@ export function production(makers: readonly Maker[]) {
     if (!released || saved?.input !== prior.input || digest(saved?.files ?? []) !== digest(prior.files) ||
         digest(pinFiles(released)) !== digest(prior.files)) return blocked('DELIVERY_CHANGED', { preview: previousEntry });
     if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', { preview: previousEntry });
+    const finalReviewBlock = await checkRelease();
+    if (finalReviewBlock) return finalReviewBlock;
 
     try {
       const candidate = { items: [{ key: 'work', title: job.title, path: archive, stage: 'formal',
@@ -228,7 +250,7 @@ export function production(makers: readonly Maker[]) {
 }
 
 function structuredCloneMaterial(material: Material): Material {
-  return { ...material, images: material.images.map(image => ({ ...image, bytes: Buffer.from(image.bytes) })) };
+  return { ...material, selection: structuredClone(material.selection), images: material.images.map(image => ({ ...image, bytes: Buffer.from(image.bytes) })) };
 }
 
-export const productionCommand = production([sampleMaker]);
+export const productionCommand = production([sampleMaker, videoMaker]);

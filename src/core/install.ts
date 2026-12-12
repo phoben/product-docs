@@ -14,10 +14,12 @@ import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
-const skillPath = (host: HostName, skill: string) => `${hosts[host].skills_directory}/${skill}/SKILL.md`;
+const skillPath = (host: HostName, skill: string, file = 'SKILL.md') => `${hosts[host].skills_directory}/${skill}/${file}`;
+const videoSupport = ['make-video.mjs', 'storyboard.example.json', 'review.md'];
 const rolePath = (host: HostName) => `${hosts[host].roles_directory}/feature-discovery.${host === 'claude' ? 'md' : 'toml'}`;
 export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => skillPath(host.name, name)),
+  ...videoSupport.map(file => skillPath(host.name, 'manual-video', file)),
   rolePath(host.name),
 ])];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
@@ -248,7 +250,11 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
       originals.set(rules.path, originalAgents); ruleHashes[rules.path] = hash(entry);
       for (const skill of skillNames) {
         const path = skillPath(name, skill);
-        if (options.artifactSkills || owned.has(path)) inputs.push([path, await readFile(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url), 'utf8')]);
+        if (options.artifactSkills || owned.has(path)) {
+          for (const file of skill === 'manual-video' ? ['SKILL.md', ...videoSupport] : ['SKILL.md']) {
+            inputs.push([skillPath(name, skill, file), await readFile(new URL(`../../skills/${skill}/${file}`, import.meta.url), 'utf8')]);
+          }
+        }
       }
       if (options.artifactSkills || owned.has(rolePath(name))) {
         const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(new URL('../../agents/feature-discovery.md', import.meta.url), 'utf8') });
@@ -304,6 +310,15 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
     const belongsTo = (file: string, name: HostName) => file.startsWith(hosts[name].skills_directory + '/') || file.startsWith(hosts[name].roles_directory + '/');
     const changes: Journal['changes'] = [], retained: string[] = [];
     const owned: Owned[] = [];
+    const retainedVideoSupport = new Set<string>();
+    for (const name of removing) {
+      const path = skillPath(name, 'manual-video');
+      const previous = manifest.files.find(file => file.path === path);
+      const current = previous && await text(await safe(root, path));
+      if (current !== undefined && previous && hash(current) !== previous.hash) {
+        for (const file of videoSupport) retainedVideoSupport.add(skillPath(name, 'manual-video', file));
+      }
+    }
     for (const name of removing) changes.push(...await hookAssetPlans[name].remove(root));
     for (const file of manifest.files) {
       if (!managedFiles.includes(file.path)) throw new Error('归属清单含未知文件，停止卸载');
@@ -312,7 +327,7 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
       if (remaining.length && (!platformAsset || remaining.includes(platformAsset))) { owned.push(file); continue; }
       const current = await text(await safe(root, file.path));
       if (current === undefined) continue;
-      if (hash(current) !== file.hash) { retained.push(file.path); continue; }
+      if (hash(current) !== file.hash || retainedVideoSupport.has(file.path)) { retained.push(file.path); continue; }
       changes.push({ path: file.path, original: current, intended: null });
     }
     for (const [path, expected] of Object.entries(manifest.rules_hashes ?? { 'AGENTS.md': manifest.block_hash })) {
