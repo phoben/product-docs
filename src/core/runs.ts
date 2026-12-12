@@ -270,7 +270,7 @@ export async function readRun(root: string, id: string): Promise<RunRecord> {
   record.diagnostics = [...record.diagnostics.filter(item => item.code !== 'source_content_unavailable'), ...contentDiagnostics];
   return record;
 }
-export async function resumeRun(root: string, id: string): Promise<RunRecord> {
+export async function inspectRun(root: string, id: string): Promise<RunRecord> {
   const record = await readRun(root, id);
   const priorDrift = record.diagnostics.some(item => ['source_changed', 'source_unavailable'].includes(item.code));
   const changed: Diagnostic[] = [];
@@ -306,7 +306,10 @@ export async function resumeRun(root: string, id: string): Promise<RunRecord> {
   } else if (priorDrift && record.status === 'blocked' && !record.diagnostics.length) {
     record.status = record.durable ? 'completed' : 'needs_agent';
   }
-  return save(root, record);
+  return record;
+}
+export async function resumeRun(root: string, id: string): Promise<RunRecord> {
+  return save(root, await inspectRun(root, id));
 }
 export async function submitRun(root: string, id: string, stagedPackage: string): Promise<RunRecord> {
   const record = await resumeRun(root, id);

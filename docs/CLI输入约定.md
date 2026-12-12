@@ -25,6 +25,10 @@
 | checkpoint save | checkpoint.json | 完整来源向量、范围和有依据的维护建议 |
 | knowledge save | knowledge.json | 2.0 项目、领域定义、独立应检清单、对象和候选所基于的项目摘要 |
 | knowledge submit | knowledge.json | 2.0 知识候选、候选编号、三类依赖声明、范围进度和可选 Markdown 建议稿 |
+| knowledge create / knowledge prioritize | investigation.json | 分域调查计划或紧急范围 |
+| knowledge claim 宿主 / knowledge renew 范围 令牌 | 无 | 认领下一项可执行的调查范围或续约 |
+| knowledge submit 范围 令牌 | 认领回执的 result_input | 该认领专用的调查候选 |
+| knowledge pause / knowledge resume / knowledge investigation [范围] | 无 | 暂停、接续当前计划或查阅调查记录 |
 | knowledge publish 编号 / knowledge recover 编号 resume 或 discard | 无 | 使用本工作树已评审的候选日志 |
 | knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | migrate plan | 无 | 只读盘点 1.0 项目，列出可沿用的编号、原文件摘要与待复核项 |
@@ -53,6 +57,34 @@
 审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按所有登记来源计算，含完全不可达和正文只恢复了部分的来源。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
 
 报告固定三份清单的修订、摘要及当次知识候选的摘要。默认读最新问题集。其引用落后于候选清单或应有对象时，返回 `stale: true`。重现历史报告可指定原问题集修订并提供同一知识候选。若固定任务的正文遗失，审计保留原分母并标出受影响的原件及其派生线索；恢复对应内容摘要后，可用相同输入重跑。
+
+## 分域调查
+
+先用 `run create` 固定来源，并保存同一任务的候选清单和应有对象。创建调查计划时，在 `investigation.json` 写入如下内容。按积压顺序列出全量范围，前置范围排在依赖它的范围之前。
+
+```json
+{
+  "run_id": "run_<固定来源任务编号>",
+  "inventory_scope": "full",
+  "max_items": 2,
+  "lease_seconds": 600,
+  "scopes": [
+    {"id": "stock", "title": "库存查询"},
+    {"id": "sales", "title": "销售订单"},
+    {"id": "returns", "title": "销售退货", "requires": ["sales"]}
+  ]
+}
+```
+
+执行 `knowledge create` 后，宿主用 `knowledge claim codex` 或 `knowledge claim claude` 领取下一项。认领回执带固定来源任务号、范围、当前令牌、到期时间和专用输入文件名。宿主可用回执中的来源任务号读回固定证据，分析时间较长时用 `knowledge renew 范围 令牌` 延长原租约。
+
+紧急采购到来时，将 `investigation.json` 改为 `{"id":"purchase","title":"紧急采购","requires":["stock"]}` 并执行 `knowledge prioritize`。可对既有范围只写 `id`。已认领的同一范围共享已有进度，已提交且版本相符的候选可直接读回。紧急调查有一个保留名额，优先前置范围。该紧急范围提交后，下一个可领取名额优先服务最早可推进的全量范围。若常规预算已用完，先等常规认领收尾，再执行 `knowledge resume` 开启下一轮。
+
+宿主在回执的 `result_input` 位置创建 JSON 文件。顶层填写 `findings` 数组，每项填写 `kind`、`title`、`detail`、`state` 和 `sources`。类别为 `rule`、`field_linkage`、`decision_table`、`state` 或 `workflow`。说明可使用 Markdown，包括决策表的输入、条件、命中结果和空档。已有依据时填 `supported`，用 `{source_id,path,locator}` 引用固定原文。尚无依据时填 `unknown` 并说明缺口，不适用时填 `not_applicable` 并说明原因。已有依据的决策表还须填写 `hit_policy`，可选 `Unique`、`Any`、`First`、`Collect`。
+
+执行 `knowledge submit 范围 令牌` 保存候选。重复提交同一份内容返回原收据。用 `knowledge investigation 范围` 查阅候选。全量进度中的 `completed` 表示已收到的全量范围候选数。待确认的内容随候选保留，正式采纳和业务运行核验仍各有验收流程。
+
+`knowledge pause` 保存队列位置和预算并释放认领。切换宿主后在同一工作树执行 `knowledge resume`，无需手工查找计划号。进程强退时，其他宿主可领取独立范围，原范围在租约到期后重新开放。来源、盘点或知识修订漂移时，旧候选仍可查阅。需先核对变更，暂停原计划，再用新固定版本创建计划。
 
 ## 固定来源与恢复任务
 
