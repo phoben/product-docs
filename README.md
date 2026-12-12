@@ -26,6 +26,8 @@ node dist/index.js build --format html
 
 源码开发时以 `node <工具仓库>/dist/index.js` 调用。安装本地候选 npm 包后，可使用 `ontowick` 或兼容命令 `pdocs`。两者共用当前目录的配置和安装记录，现有 `pdocs` 脚本可沿用原参数和 JSON 输出。本项目尚未发布到 npm。
 
+Node.js 应用可通过 [SDK 查询](docs/SDK查询.md)读取宿主授权范围内的项目知识。
+
 ### 让 Agent 安装和接入
 
 可以直接说「在这个项目装 OntoWick」，也可以指定「今后进入采购项目组时自动接入」。第二种方式会在获准的 Codex 或 Claude Code 配置中登记用户级入口。具体项目或工作区范围不明确时，先确认范围。用户随后只需说「请规划采购退货」，宿主即可先检查当前项目，再按授权接入或复用已有知识。
