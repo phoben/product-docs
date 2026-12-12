@@ -46,6 +46,23 @@ test('多目标与未授权接入不写项目，发现入口恢复并保全人�
   assert.deepEqual(await readdir(project), ['package.json']);
 });
 
+test('Codex 空覆盖文件不抢占已有用户规则，后续覆盖仍由用户控制', async t => {
+  const { area, env, cli } = await fixture(t);
+  await mkdir(env.CODEX_HOME);
+  const regular = join(env.CODEX_HOME, 'AGENTS.md');
+  const override = join(env.CODEX_HOME, 'AGENTS.override.md');
+  await writeFile(regular, '\uFEFF# 原有指引\n');
+  await writeFile(override, '');
+  assert.equal(cli(area, 'discovery', 'install', '--host', 'codex', '--yes').file, 'AGENTS.md');
+  assert.equal(await readFile(override, 'utf8'), '');
+  assert.match(await readFile(regular, 'utf8'), /^\uFEFF<!-- ontowick-discovery:begin/);
+  await writeFile(override, '# 后续覆盖\n');
+  assert.equal(cli(area, 'discovery', 'upgrade', '--host', 'codex', '--yes').code, 'DISCOVERY_RULE_SHADOWED');
+  assert.equal(cli(area, 'discovery', 'remove', '--host', 'codex', '--yes').status, 'completed');
+  assert.equal(await readFile(regular, 'utf8'), '\uFEFF# 原有指引\n');
+  assert.equal(await readFile(override, 'utf8'), '# 后续覆盖\n');
+});
+
 test('Agent 从子目录非交互接入当前项目，按宿主与语言取默认值并取得首查', async t => {
   const { area, cli } = await fixture(t);
   const project = join(area, '采购'), child = join(project, 'src');

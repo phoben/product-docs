@@ -49,10 +49,11 @@ async function rulesFile(host: HostName) {
   const rules = await optionalDependencyFile(directory, regular);
   const overrideRules = await optionalDependencyFile(directory, override);
   const hasRegular = rules?.includes(start), hasOverride = overrideRules?.includes(start);
+  const usesOverride = Boolean(overrideRules?.trim());
   if (hasRegular && hasOverride) throw new Error('两个 Codex 用户规则文件均存在发现入口，请先核对归属');
   return {
-    directory, file: hasRegular || overrideRules === null ? regular : override,
-    shadowed: hasRegular && Boolean(overrideRules?.trim()),
+    directory, file: usesOverride && !hasRegular ? override : regular,
+    shadowed: hasRegular && usesOverride,
   };
 }
 
@@ -102,7 +103,9 @@ export async function manageDiscovery(host: HostName, operation: Operation, scop
     if (scope && !scopes.some(item => item.workspace === scope.workspace && relative(item.root, scope.root) === '')) scopes.push(scope);
     const { version } = await packageVersion();
     const block = rule(host, scopes, version);
-    const intended = current ? text.slice(0, current.start) + block + text.slice(current.end) : block + text;
+    const insertAt = text.startsWith('\uFEFF') ? 1 : 0;
+    const intended = current ? text.slice(0, current.start) + block + text.slice(current.end)
+      : text.slice(0, insertAt) + block + text.slice(insertAt);
     if (intended !== original) await writeDependencyFile(directory, file, intended, original);
     return report(scopes, version);
   };
