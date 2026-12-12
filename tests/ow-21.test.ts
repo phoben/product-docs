@@ -34,6 +34,7 @@ for (const platforms of [['codex'], ['claude'], ['codex', 'claude']]) {
         assert.equal(body.match(/product-docs:begin/g)?.length, 1);
         assert.match(body, /ontowick context .*--json/);
         assert.match(body, /第一项工具调用[^\n]*ontowick context[^\n]*先读查询结果，再列目录、打开源码/);
+        assert.match(body, /仅装在项目内[^\n]*`npm exec --offline --no -- ontowick context "业务词" --json`/);
         assert.match(body, /ontowick finish/);
         assert.match(body, /ontowick artifact plan.*question.*ontowick artifact decide/);
         assert.match(body, /只有用户明确要求登记或补登.*直接处理交接.*先省略 register/);
