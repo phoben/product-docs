@@ -79,9 +79,8 @@ export async function reconcileDirectoryFiles(root: string, journal: Journal, so
   return true;
 }
 
-export async function reconcileWatch(root: string, journal: Journal, sources: WatchSource[], verifySubscription?: () => void) {
+export async function captureWatchManifests(root: string, sources: WatchSource[]) {
   const signal = AbortSignal.timeout(5000);
-  const { sequence } = journal.window();
   const manifests: WatchManifest[] = [];
   for (const { id, path, rules } of sources) {
     const snapshot = await captureLocalSource(path, id, { scanRules: rules, signal });
@@ -105,8 +104,14 @@ export async function reconcileWatch(root: string, journal: Journal, sources: Wa
       gitPin(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal)]);
     if (branch !== manifest.branch || head !== manifest.commit) throw new Error('扫描期间 Git 版本发生变化');
   }
-  // 本轮扫描期间到达的通知留在原始日志里，下一轮重新核对后才推进序号。
   signal.throwIfAborted();
+  return manifests;
+}
+
+export async function reconcileWatch(root: string, journal: Journal, sources: WatchSource[], verifySubscription?: () => void) {
+  const { sequence } = journal.window();
+  const manifests = await captureWatchManifests(root, sources);
+  // 本轮扫描期间到达的通知留在原始日志里，下一轮重新核对后才推进序号。
   verifySubscription?.();
   if (journal.window().sequence !== sequence) throw new Error('扫描期间收到新的来源变化');
   journal.reconcile(sequence, manifests);
