@@ -21,7 +21,9 @@ type SelectedItem = {
   images: { id: string; sha256: string; path: string }[];
 };
 
-export async function runSelection(root: string, mode: { export: boolean } | { media: string }) {
+type SelectionMode = { export: boolean; production?: boolean } | { media: string };
+
+export async function runSelection(root: string, mode: SelectionMode) {
   try {
     return await select(root, mode);
   } catch {
@@ -29,7 +31,7 @@ export async function runSelection(root: string, mode: { export: boolean } | { m
   }
 }
 
-async function select(root: string, mode: { export: boolean } | { media: string }) {
+async function select(root: string, mode: SelectionMode) {
   const request = selectionRequest(await readSelectionJson(root, selectInput).catch(() => undefined));
   if (!request) return blocked('INVALID_SELECTION_REQUEST');
   const grant = findGrant(await readSelectionJson(root, grantFile).catch(() => undefined), request.binding);
@@ -73,6 +75,7 @@ async function select(root: string, mode: { export: boolean } | { media: string 
   const diagnostics: { target?: string; code: string; location?: string }[] = [];
   const items: SelectedItem[] = [];
   const materials: string[] = [];
+  const referenceTexts: string[] = [];
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
   const modelNamespaces = new Set<string>();
@@ -152,6 +155,7 @@ async function select(root: string, mode: { export: boolean } | { media: string 
     });
     if (attachments.length !== attached.length) continue;
     materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
+    if ('production' in mode && mode.production && record.kind === 'claim') referenceTexts.push(text);
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);
     items.push({ target, document: item.document, sha256: item.sha256, sources: [...sources.values()].map(sourceLocation),
@@ -169,5 +173,6 @@ async function select(root: string, mode: { export: boolean } | { media: string 
     domains: modelPins.domains.filter(item => modelNamespaces.has(item.namespace)) };
   const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } : { reader: { text, images: readerImages } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
+    ...(mode.production ? { referenceTexts } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics } };
 }

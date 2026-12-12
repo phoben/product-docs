@@ -6,6 +6,9 @@ Product Docs 使用以下外部组件。各组件保留其独立许可，安装�
 | --- | --- | --- | --- |
 | Ajv | 8.17.1 | 资料格式校验 | [MIT](https://github.com/ajv-validator/ajv) |
 | Playwright | 1.66.0 | 网页实测、PDF和字幕录制 | [Apache-2.0](https://github.com/microsoft/playwright) |
+| markdown-it | 15.0.3 | 独立打印技能的 Markdown 排版 | [MIT](https://github.com/markdown-it/markdown-it) |
+| PDF.js | 6.5.438 | 独立打印技能的文字提取、书签和逐页渲染 | [Apache-2.0](https://github.com/mozilla/pdf.js) |
+| @napi-rs/canvas | 1.2.1 | 独立打印技能的 PDF 页面预览 | [MIT](https://github.com/Brooooooklyn/canvas) |
 | PptxGenJS | 4.0.1 | 可编辑课件 | [MIT](https://github.com/gitbrent/PptxGenJS) |
 | MkDocs | 1.6.1 | 静态网页 | [BSD-2-Clause](notices/mkdocs-1.6.1.txt) |
 | Bootswatch | 5.3.2 | 网页主题 | [MIT](notices/bootswatch-5.3.2.txt) |
