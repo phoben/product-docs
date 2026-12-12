@@ -80,6 +80,12 @@ ontowick doctor --json
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
+### 从选集制作一页作品
+
+在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。样例、输入约定和登记步骤见 [OW-34 验收](docs/validation/OW-34.md)。
+
+宿主可加载 [制作技能](skills/ontowick-produce/SKILL.md) 按岗位取用授权选集。也可以通过 `select export` 把普通材料交给自选技能。用 `produce uninstall` 停用连接层后，仍可使用知识查询、选集和通用作品登记，已经交付的文件可以继续打开。
+
 构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `ontowick --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
 
 ### 旧资料迁移与回退

@@ -18,6 +18,8 @@
 | flow 操作 [分流编号] | flow-分流编号.json（见下文） | 保存原计划、处理急件、集中提问和合并提醒 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | impact --artifacts | 无 | 按现行已采纳结论检查已登记作品，返回复核原因和已知页码 |
+| produce install / produce uninstall | 无 | 启用或停用当前项目的可选制品连接层 |
+| produce preview 批次 / produce publish 批次 | production/批次.json | 固定作品标题、格式、授权选集或独立材料。发布重查预览和输入，再生成读者归档 |
 | artifact plan 批次 | artifacts/批次.json | 同一次交付或受托维护的作品列表 |
 | artifact decide 批次 approve、reject 或 skip 条目编号… | 无 | 按用户决定处理本批指定条目 |
 | artifact read 批次 / artifact list / artifact history 编号 | 无 | 读回批次、现行登记或版本历史 |

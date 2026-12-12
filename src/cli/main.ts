@@ -63,6 +63,7 @@ export async function run(args: string[]) {
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
       '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
+      '可选制品连接：produce install | uninstall | preview <批次> | publish <批次>。',
       '依赖：deps probe | deps plan <能力> | deps prepare site|ego|video | deps inspect|upgrade|repair|rollback|uninstall|recover site|video',
       '视频许可使用声明：--license-use individual-research 或 commercial-licensed',
       '批次：batch create | batch claim <批次> <项> | batch finish <批次> <项> <token> | batch resume|report <批次> | batch merge <批次> <修订>',
@@ -110,7 +111,7 @@ export async function run(args: string[]) {
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
       locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
-      select: [], media: [], artifact: [],
+      select: [], media: [], artifact: [], produce: [],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -159,6 +160,11 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'produce': {
+        const { productionCommand } = await import('../adapters/production/index.ts');
+        result = await productionCommand(root, rest);
+        break;
+      }
       case 'artifact': {
         const { artifactCommand } = await import('../core/artifacts/registration.ts');
         result = await artifactCommand(root, rest);
