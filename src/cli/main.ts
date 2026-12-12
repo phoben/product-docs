@@ -11,22 +11,16 @@ import { compareGitRange, resolveGitRange, resolvePullRequest } from '../adapter
 import { normalizedDirectories } from '../adapters/sources/selection.ts';
 import { applyUpdate, recoverUpdate } from '../core/update.ts';
 import { readMaintenance } from '../core/state.ts';
-import { runWebJourney } from '../adapters/runners/web.ts';
 import { runCliJourney } from '../adapters/runners/cli.ts';
 import { runHttpJourney } from '../adapters/runners/http.ts';
 import { verifyObservation } from '../core/observation.ts';
 import { auditPackage } from '../core/audit.ts';
-import { buildPdf } from '../adapters/renderers/pdf.ts';
-import { buildSlides } from '../adapters/renderers/slides.ts';
 import { probeDependencies, createDependencyLock, resolveCapability } from '../dependencies/index.ts';
-import { buildVideo } from '../adapters/renderers/video.ts';
 import { createBatch, claimBatchItem, finishBatchItem, resumeBatch, batchReport, mergeBatchProgress } from '../core/batches.ts';
 import { detectEgo, reuseEgoSkill } from '../dependencies/ego.ts';
 import { handleLifecycleEvent } from '../core/events.ts';
 import { documentationDirectory, configuredSources, sourceSettings } from '../core/config.ts';
 import { createRemoteRun } from '../core/remote-run.ts';
-import { prepareRemotion } from '../dependencies/remotion.ts';
-import { buildRemotionVideo } from '../adapters/renderers/remotion.ts';
 import { recordPublication, packOffline, type RendererResult } from '../core/publications.ts';
 import { videoAffectedScenes } from '../core/video-impact.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
@@ -74,6 +68,9 @@ export async function run(args: string[]) {
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
       '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
+      '收货判断：rules [名称或编号] --receipt 场景JSON。',
+      '流程判断：flows [名称或编号] --operation 场景JSON。',
+      '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
@@ -93,9 +90,9 @@ export async function run(args: string[]) {
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
       overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
-      flows: [...revisionFlags, ...answerFlags], glossary: [...revisionFlags, ...answerFlags],
-      search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags],
-      locate: [...revisionFlags, ...timeFlags, ...answerFlags],
+      flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
+      search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
+      locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -209,6 +206,7 @@ export async function run(args: string[]) {
         }
         const validAt = option('--valid-at'), knownAt = option('--known-at'), conditions = option('--conditions');
         const purpose = option('--purpose'), maxTokens = option('--max-tokens'), cursor = option('--cursor');
+        const receipt = option('--receipt'), operation = option('--operation');
         if (purpose !== undefined && purpose !== 'development' && purpose !== 'delivery') throw new Error('查询用途须为 development 或 delivery');
         if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
         if ((maxTokens || cursor) && Boolean(validAt) !== Boolean(knownAt)) throw new Error('历史续查须同时固定业务时点和记录时点');
@@ -217,9 +215,15 @@ export async function run(args: string[]) {
         const now = new Date().toISOString();
         const { queryLocalKnowledge } = await import('../core/query/index.ts');
         const kinds: Record<string, string> = { rules: 'claim', roles: 'role', flows: 'workflow', glossary: 'term' };
+        const scenario = (value?: string) => {
+          if (value === undefined) return;
+          try { return JSON.parse(value); }
+          catch { return null; }
+        };
         result = await queryLocalKnowledge(root, {
           text, kind: kinds[command], domain: option('--domain'), overview: command === 'overview', locate: command === 'locate',
           purpose, role: option('--role'), maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor,
+          receipt: scenario(receipt), operation: scenario(operation), impactFrom: option('--impact-from'),
           revision: revision === undefined ? undefined : Number(revision),
           time: validAt || knownAt ? { valid_at: validAt ?? now, known_at: knownAt ?? now,
             conditions: conditions === undefined ? undefined : JSON.parse(conditions) } : undefined,
@@ -281,6 +285,7 @@ export async function run(args: string[]) {
         else if (rest[0] === 'prepare' && rest[1] === 'video') {
           const licenseUse = option('--license-use');
           if (licenseUse && licenseUse !== 'individual-research' && licenseUse !== 'commercial-licensed') throw new Error('使用情境支持 individual-research 或 commercial-licensed');
+          const { prepareRemotion } = await import('../dependencies/remotion.ts');
           result = await prepareRemotion(process.cwd(), { licenseUse: licenseUse as 'individual-research' | 'commercial-licensed' | undefined });
         }
         else if (rest[0] === 'prepare' && rest[1] === 'ego') result = await reuseEgoSkill(process.cwd());
@@ -290,13 +295,22 @@ export async function run(args: string[]) {
         break;
       case 'build':
         if (option('--format', 'html') === 'html') result = await buildSite(process.cwd(), await docsDirectory(), 'html', { audience: option('--audience')?.split(',') });
-        else if (option('--format') === 'pdf') result = await buildPdf(process.cwd(), await docsDirectory(), undefined, { audience: option('--audience')?.split(',') });
+        else if (option('--format') === 'pdf') {
+          const { buildPdf } = await import('../adapters/renderers/pdf.ts');
+          result = await buildPdf(process.cwd(), await docsDirectory(), undefined, { audience: option('--audience')?.split(',') });
+        }
         else if (option('--format') === 'pptx') {
+          const { buildSlides } = await import('../adapters/renderers/slides.ts');
           result = await buildSlides(root, await docsDirectory(), await readInput('course'));
         } else if (option('--format') === 'video') {
           const story = await readInput('storyboard');
-          if (option('--renderer', 'playwright') === 'remotion') result = await buildRemotionVideo(process.cwd(), await docsDirectory(), story);
-          else if (option('--renderer', 'playwright') === 'playwright') result = await buildVideo(process.cwd(), await docsDirectory(), story);
+          if (option('--renderer', 'playwright') === 'remotion') {
+            const { buildRemotionVideo } = await import('../adapters/renderers/remotion.ts');
+            result = await buildRemotionVideo(process.cwd(), await docsDirectory(), story);
+          } else if (option('--renderer', 'playwright') === 'playwright') {
+            const { buildVideo } = await import('../adapters/renderers/video.ts');
+            result = await buildVideo(process.cwd(), await docsDirectory(), story);
+          }
           else throw new Error('视频渲染器支持 remotion 或 playwright');
         } else throw new Error('当前构建支持 html、pdf、pptx、video');
         {
@@ -338,7 +352,10 @@ export async function run(args: string[]) {
         if (input && Object.hasOwn(input, 'target')) result = await verifyObservation(root, runner, input);
         else if (runner === 'cli') result = await runCliJourney(input);
         else if (runner === 'http') result = await runHttpJourney(input);
-        else if (runner === 'web') result = await runWebJourney(input, await canonicalProjectPath(root, '.product-docs/evidence'));
+        else if (runner === 'web') {
+          const { runWebJourney } = await import('../adapters/runners/web.ts');
+          result = await runWebJourney(input, await canonicalProjectPath(root, '.product-docs/evidence'));
+        }
         else throw new Error('执行器支持 web、cli、http');
         break;
       }

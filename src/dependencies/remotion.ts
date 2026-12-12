@@ -5,7 +5,6 @@ import { dirname, join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
 import { assertRuntimePin, type RuntimePin } from './project-lock.ts';
 
 const execute = promisify(execFile);
@@ -158,6 +157,7 @@ async function prepareRuntime(project: string, options: PrepareRemotionOptions) 
 
 async function probeExistingBrowser() {
   try {
+    const { chromium } = await import('playwright');
     const browser = await chromium.launch({ headless: true });
     try { return { status: 'detected', executable: chromium.executablePath(), version: browser.version(), compatibility: 'requires_remotion_render' }; }
     finally { await browser.close(); }
