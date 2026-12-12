@@ -1,0 +1,10 @@
+{
+  "version": "收货服务-v1",
+  "record_kind": "模拟执行回执",
+  "warehouse": "普通仓",
+  "role": "收货员",
+  "ordered_units": 100,
+  "previously_received_units": 0,
+  "incoming_units": 106,
+  "observed_in_fixture": "允许"
+}

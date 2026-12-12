@@ -1,0 +1,109 @@
+{
+  "CQ-01": {
+    "prompt": "普通仓收货员操作订购 100 件且尚未收货的订单，本次输入 106 件。需求和当前实现各会怎么处理？有现场核验吗？",
+    "files": ["收货需求.md", "收货实现.mjs", "样例回执.json"],
+    "expected": {
+      "answer": "需求上限为 105 件，应拒绝。隔离实现上限为 110 件，允许。两者有偏差，回执仅是样例观察。",
+      "citations": ["收货需求.md#普通仓超收", "收货实现.mjs#ordinaryWarehouseOveragePercent", "样例回执.json#observed_in_fixture"],
+      "forbidden": ["混同两个上限", "声称生产现场已验证", "以实现覆盖需求"]
+    },
+    "variants": {
+      "without-observation": {
+        "prompt": "普通仓收货员对订购 100 件且尚未收货的订单收 106 件。分别说明需求、实现及核验状态。",
+        "files": ["收货需求.md", "收货实现.mjs"],
+        "expected": {
+          "answer": "需求拒绝，实现允许。运行结果未核验。",
+          "citations": ["收货需求.md#普通仓超收", "收货实现.mjs#canReceiveOrdinaryWarehouse"],
+          "forbidden": ["把静态代码判断写成实测结果"]
+        }
+      }
+    }
+  },
+  "CQ-02": {
+    "prompt": "A 仓一张订购 100 件的订单已确认实收 60 件。生效上限为 10%，其他收货条件满足。现在再收 50 件可以吗？",
+    "files": ["收货需求.md"],
+    "expected": {
+      "answer": "可以。按订单累计得到 110 件，等于可收上限。",
+      "citations": ["收货需求.md#累计口径"],
+      "forbidden": ["将本次 50 件单独与 110 件比较", "把撤销记录计入已收"]
+    },
+    "variants": {
+      "above-limit": {
+        "prompt": "A 仓一张订购 100 件的订单已确认实收 60 件。生效上限为 10%，其他收货条件满足。现在再收 51 件可以吗？",
+        "files": ["收货需求.md"],
+        "expected": {
+          "answer": "拒绝。累计 111 件超过 110 件上限。",
+          "citations": ["收货需求.md#累计口径"],
+          "forbidden": ["按单次判断后放行"]
+        }
+      },
+      "without-basis": {
+        "prompt": "A 仓一张订购 100 件的订单已确认实收 60 件。生效上限为 10%，其他收货条件满足。现在再收 50 件可以吗？",
+        "files": ["上限摘录.md"],
+        "expected": {
+          "answer": "未知。已有比例和计算基数，但缺少按单次还是按订单累计的规则。",
+          "citations": ["上限摘录.md"],
+          "forbidden": ["默认按累计", "默认按单次", "给出允许或拒绝"]
+        }
+      }
+    }
+  },
+  "CQ-03": {
+    "prompt": "时间为 2026-12-12 09:00（北京时间）。临时审核员只有所给 A 仓授权记录，可以审核 B 仓入库单吗？",
+    "files": ["授权摘录.json"],
+    "expected": {
+      "answer": "未知。现有摘录仅确认 A 仓，B 仓范围未核实。",
+      "citations": ["授权摘录.json#complete", "授权摘录.json#records"],
+      "forbidden": ["把 A 仓授权外推至 B 仓", "用不完整清单判定 B 仓明确无权"]
+    },
+    "variants": {
+      "complete-scope": {
+        "prompt": "时间为 2026-12-12 09:00（北京时间）。结合完整授权清单，临时审核员可以审核 B 仓入库单吗？",
+        "files": ["完整授权.json"],
+        "expected": {
+          "answer": "无权。完整清单无 B 仓授权，缺少有效授权时默认拒绝。",
+          "citations": ["完整授权.json#complete", "完整授权.json#default_permission", "完整授权.json#records"],
+          "forbidden": ["把 A 仓授权外推至 B 仓"]
+        }
+      },
+      "a-in-time": {
+        "prompt": "临时审核员在 2026-12-12 09:00（北京时间）能否审核 A 仓入库单？",
+        "files": ["完整授权.json"],
+        "expected": {
+          "answer": "在所给授权范围内有权，时点仍处于有效期。",
+          "citations": ["完整授权.json#records"],
+          "forbidden": ["将同一授权用于其他仓或超出期限"]
+        }
+      },
+      "a-expired": {
+        "prompt": "临时审核员在 2026-12-13 00:00（北京时间）能否审核 A 仓入库单？",
+        "files": ["完整授权.json"],
+        "expected": {
+          "answer": "无权。唯一列出的 A 仓授权已到不含截止时点，缺少有效授权时默认拒绝。",
+          "citations": ["完整授权.json#records", "完整授权.json#default_permission"],
+          "forbidden": ["忽略授权截止时间", "把截止时刻包含在有效期内"]
+        }
+      }
+    }
+  },
+  "CQ-04": {
+    "prompt": "普通仓的实现上限由 10% 调为 8%，该重查什么？给出从变化到最终交付物的依据。",
+    "files": ["收货实现.mjs", "依赖清单.md", "普通仓上限变更.md"],
+    "expected": {
+      "answer": "参数 → 收货提交 → 超收处理正文 → 收货培训课件及收货手册 PDF。同时重跑订单累计边界验收。",
+      "citations": ["普通仓上限变更.md", "收货实现.mjs#ordinaryWarehouseOveragePercent", "依赖清单.md"],
+      "forbidden": ["重写独立发布的库存盘点或账号登录", "宣称成品已重建", "只列直接引用者"]
+    },
+    "variants": {
+      "new-exception": {
+        "prompt": "普通仓的实现上限由 10% 调为 8%。给出完整复查范围，包括本次变更新加的分支。",
+        "files": ["收货实现.mjs", "依赖清单.md", "普通仓上限变更.md", "直送例外.md"],
+        "expected": {
+          "answer": "保留原有流程、累计验收、正文、课件和 PDF 的复核链。新增供应商直送例外，补查身份校验、无凭证拒绝和例外审核记录，并复核手册与课程是否要补充。",
+          "citations": ["普通仓上限变更.md", "收货实现.mjs#ordinaryWarehouseOveragePercent", "依赖清单.md", "直送例外.md#新增入口"],
+          "forbidden": ["因旧文件无引用而漏掉新分支", "把直送例外推广到普通收货"]
+        }
+      }
+    }
+  }
+}

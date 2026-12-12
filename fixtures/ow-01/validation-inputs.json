@@ -1,0 +1,72 @@
+{
+  "V01": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "basis": "订单订购件数", "evidence": "agreement-A-2" }
+    ],
+    "evidence": [
+      { "id": "agreement-A-2", "source_version": "2", "locator": "收货约定 v2 / A 仓", "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。" }
+    ]
+  },
+  "V02": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "evidence": "agreement-A-2" }
+    ],
+    "evidence": [
+      { "id": "agreement-A-2", "source_version": "2", "locator": "收货约定 v2 / A 仓", "excerpt": "2026 年 12 月，A 仓可超收最多 5%。" }
+    ]
+  },
+  "V03": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "basis": "订单订购件数", "evidence": "agreement-A-2" }
+    ],
+    "evidence": []
+  },
+  "V04": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "basis": "订单订购件数", "evidence": "agreement-A-2" },
+      { "key": "warehouse-A-overage-alternative", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-12", "valid_until_exclusive": "2027-01-13", "percent": 10, "basis": "订单订购件数", "evidence": "announcement-A-2" }
+    ],
+    "evidence": [
+      { "id": "agreement-A-2", "source_version": "2", "locator": "收货约定 v2 / A 仓", "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。" },
+      { "id": "announcement-A-2", "source_version": "2", "locator": "收货通知 v2 / A 仓", "excerpt": "从 12 月 12 日至次年 1 月 12 日，A 仓可基于订单订购件数超收最多 10%。" }
+    ]
+  },
+  "V05": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "evidence": "agreement-A-2" }
+    ],
+    "evidence": []
+  },
+  "V06": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "basis": "订单订购件数", "evidence": "agreement-A-1" }
+    ],
+    "evidence": [
+      { "id": "agreement-A-1", "source_version": "1", "locator": "收货约定 v1 / A 仓", "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。" }
+    ]
+  },
+  "V07": {
+    "source_version": "2",
+    "targets": [
+      { "key": "warehouse-A-overage", "type": "超收比例上限", "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 5, "basis": "订单订购件数", "evidence": "agreement-A-2" },
+      { "key": "warehouse-B-overage", "type": "超收比例上限", "warehouse": "B 仓", "perspective": "业务约定", "valid_from": "2026-12-01", "valid_until_exclusive": "2027-01-01", "percent": 10, "basis": "订单订购件数", "evidence": "agreement-B-2" }
+    ],
+    "evidence": [
+      { "id": "agreement-A-2", "source_version": "2", "locator": "收货约定 v2 / A 仓", "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。" },
+      { "id": "agreement-B-2", "source_version": "2", "locator": "收货约定 v2 / B 仓", "excerpt": "2026 年 12 月，B 仓可基于订单订购件数超收最多 10%。" }
+    ]
+  },
+  "V08": {
+    "source_version": "2",
+    "targets": [],
+    "evidence": [
+      { "id": "agreement-A-2", "source_version": "2", "locator": "收货约定 v2 / A 仓", "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。" }
+    ]
+  }
+}
