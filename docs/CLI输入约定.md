@@ -19,6 +19,7 @@
 | batch create | batch.json | 批次计划 |
 | batch finish 批次 项 token | batch-result.json | 本项执行结果 |
 | checkpoint save | checkpoint.json | 完整来源向量、范围和有依据的维护建议 |
+| knowledge save | knowledge.json | 2.0 项目、领域定义、独立应检清单、对象和候选所基于的项目摘要 |
 | event | event.json | 已计算的轻量事件，不在回调内重新分析来源 |
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 
