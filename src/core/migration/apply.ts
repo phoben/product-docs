@@ -21,8 +21,8 @@ function checkPlan(plan: Awaited<ReturnType<typeof planMigration>>, planId: stri
   if (plan.plan_id !== planId) findings.push({ code: 'original_changed', path: '.', blocking: true,
     message: '当前盘点与固定计划的输入摘要不符，请重新预检' });
   const docs = plan.docs_dir.toLowerCase();
-  const target = 'docs/knowledge/revisions';
-  if (docs === '.' || docs === target || target.startsWith(docs + '/') || docs.startsWith(target + '/')) {
+  const targets = ['docs/knowledge/revisions', 'docs/knowledge/content'];
+  if (docs === '.' || targets.some(target => docs === target || target.startsWith(docs + '/') || docs.startsWith(target + '/'))) {
     findings.push({ code: 'target_overlaps_legacy', path: plan.docs_dir, blocking: true,
       message: '旧资料目录和新知识修订相互包含，切换会影响旧入口，请先核对资料布局' });
   }

@@ -40,8 +40,7 @@ async function releaseStale(root: string, directory: boolean) {
 }
 
 const revisions = 'docs/knowledge/revisions';
-const knowledge = 'docs/knowledge';
-const handoffPaths = [knowledge, '.product-docs/inputs/knowledge.json', '.product-docs/knowledge-transactions'];
+const handoffPaths = [revisions, 'docs/knowledge/content', '.product-docs/inputs/knowledge.json', '.product-docs/knowledge-transactions'];
 async function handoffInventory(root: string) {
   return inventory(await Promise.all(handoffPaths.map(async label => ({ path: await canonicalProjectPath(root, label), label }))), new Set());
 }
