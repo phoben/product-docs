@@ -15,6 +15,7 @@
 | finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
 | review status / review claim codex 或 claude | 无 | 对账并查询或认领本工作树的复核待办 |
 | review submit 复核编号 令牌 | review-令牌.json | 提交有依据的复核意见和适用的运行观察 |
+| flow 操作 [分流编号] | flow-分流编号.json（见下文） | 保存原计划、处理急件、集中提问和合并提醒 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | impact --artifacts | 无 | 按现行已采纳结论检查已登记作品，返回复核原因和已知页码 |
 | artifact plan 批次 | artifacts/批次.json | 同一次交付或受托维护的作品列表 |
@@ -131,6 +132,26 @@
 省略 `artifactSkills` 时只安装知识核心。显式设为 `true` 时，为本次选择的平台另行安装自带制品技能和功能发现角色。后续升级沿用原有的技能与角色归属。
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
+
+## Agent 任务分流
+
+用户可直接说「切换协作模式」「先暂停」「继续」「现在做到哪了」或「先帮我处理普通仓超收」。宿主在当前项目运行 `ontowick flow status --json` 找到原分流，技术参数由宿主填写。项目内各工作树单独保留清单、检查点、答复及提醒。
+
+下列操作都接在 `ontowick flow` 后，除列出工作流的 `status` 外，均再传同一个分流编号。需输入的操作统一读 `flow-分流编号.json`。多个宿主可能同时操作时，各自用 `--attempt 提交编号` 读取独立的 `flow-分流编号.提交编号.json`。除 `start` 外须提供上一份回执的 `revision`。提交冲突时先读回状态。无输入操作可直接执行，输入文件即使还在也不会被读取。
+
+| 操作 | 输入和结果 |
+| --- | --- |
+| `start` | 输入 `items` 和正整数 `budget`。每项提供稳定的 `id`、`goal` 和已授权写入的项目相对路径 `paths`。只读填空数组。原清单和预算在同一编号下固定。 |
+| `mode` | 输入 `mode`，可选 `auto`、`collaborative`、`professional`。已有授权和项目偏好继续生效。 |
+| `status`、`pause`、`continue` | 读回完整清单、活动项、进度与剩余预算。暂停后保留活动项。用户明确要求继续时可打开下一个已约定预算的工作窗口。 |
+| `take` | 返回下一项 `step` 并扣一份预算，优先安排急件，再按原顺序检查未完成项。已有活动项时先读回该项。预算耗尽或只剩待决项时给出原因。 |
+| `record` | 输入活动项的 `id` 和 `checkpoint` 摘要，可带原任务、批次或复核收据编号。核验完成后可填 `done: true`。仍需使用原工具核对来源、锁、质量与权限。 |
+| `interrupt` | 在安全断点记好进度后输入急件的 `id`、`goal` 和 `paths`。写入范围须在原清单已授权路径内。可用同一编号提升已有任务。用可选的 `prerequisites` 列出需要先完成的已有事项。 |
+| `question` | 输入问题 `id`、适用 `scope`、影响 `version`、受影响项 `items`、业务 `prompt`、两个至四个带 `id` 和 `consequence` 的 `options`，以及 `recommendation`。受影响项等待决定，独立工作可继续。 |
+| `ask`、`answer` | `ask` 一次返回尚需展示的问题。用户明确选择后，用问题返回的 `key` 和所选 `option` 记录。未答复的事项仍可从 `status` 查看。版本或决定范围变化时重新核对。 |
+| `notice`、`close` | 常规保存和无业务影响的变化用 `kind: "quiet"`。已确认重要影响用 `kind: "impact"`，附业务对象 `object`、影响 `version` 和 `summary`。收尾用 `close` 取得本次通知，同一对象和版本只提醒一次。 |
+
+例如维护入库资料时，查到普通仓订单 100 件、实收 108 件在需求的 5% 上限下会被拦截，在当前实现的 10% 上限下可入库。确认两侧依据后，只询问采用哪项生效规则，暂停对应教学步骤，继续核对出库等独立内容。宿主按用户选项记录答复。业务决定收据不授予额外访问、安装、采购、外传、发布或写入权限。
 
 ## 按结论核验
 
