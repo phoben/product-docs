@@ -6,6 +6,7 @@ import { canonicalProjectPath } from '../paths.ts';
 import { inspectRun, type RunRecord } from '../runs.ts';
 import { queryRevisions } from './store.ts';
 import { pinReview, reviewCandidate, reviewInput, reviewScope, type ReviewBook, type ReviewedRecord, type ReviewInput, type ReviewScope } from './investigation-review.ts';
+import { checkKnowledgeQuality, loadQualityVersion } from './quality.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from './transaction.ts';
 
 type Source = { source_id: string; path: string; locator: string };
@@ -13,6 +14,7 @@ type Candidate = { findings: unknown[]; digest: string; submitted_by: string; su
 type ReviewReport = Awaited<ReturnType<typeof reviewCandidate>>['report'];
 type Release = { status: 'published'; scope: string; plan_id: string; inventory_digest: string; questions_digest: string;
   candidate_digest: string; answer_digest: string; records: ReviewedRecord[]; sources: Record<string, string>;
+  quality?: { receipt: string; check_set: { version: string; stage: string; digest: string } };
   metrics: Pick<ReviewReport, 'questions' | 'modeled' | 'verified'> };
 type Scope = {
   id: string; title: string; requires: string[]; full: boolean; attempts: number;
@@ -270,17 +272,10 @@ export async function investigate(root: string, args: string[], input: Input) {
     if (['check', 'retry', 'publish-scope', 'released'].includes(command)) {
       const scope = scopeById(plan, target);
       requireValue(plan.review && scope.review, '当前范围没有固定的发布审核清单');
-      if (command === 'publish-scope' && scope.release) return { reply: scope.release };
       const dependencies = scope.requires.filter(id => !scopeById(plan, id).release);
       const candidate = scope.result?.candidate;
       if (!candidate?.review) return { reply: { status: 'blocked', scope: target, dependencies, code: 'CANDIDATE_MISSING' } };
-      if (command === 'released') {
-        const release = scope.release;
-        if (!release) return { reply: { status: 'blocked', scope: target, code: 'SCOPE_NOT_PUBLISHED' } };
-        const records = candidate.review.knowledge.records.filter(record => object(record) &&
-          release.records.some(released => released.id === record.id && released.digest === digest(record)));
-        return { reply: { status: release.status, scope: release.scope, plan_id: release.plan_id, records } };
-      }
+      if (command === 'released' && !scope.release) return { reply: { status: 'blocked', scope: target, code: 'SCOPE_NOT_PUBLISHED' } };
       const reviewBook = plan.review;
       const targets = scope.review;
       const input = candidate.review;
@@ -293,12 +288,36 @@ export async function investigate(root: string, args: string[], input: Input) {
       }
       const answers = scope.corrected_answers ?? candidate.review.answers;
       const answerDigest = scope.corrected_answers ? digest({ candidate: candidate.digest, answers }) : candidate.digest;
-      const check = (answers: ReviewInput['answers']) => reviewCandidate(root, plan.inventory.scope, reviewBook, targets, run,
-        { ...input, answers }, candidate.findings, dependencyRecords);
-      const checked = await check(answers);
+      const stage = command === 'check' || command === 'retry' ? 'candidate' : 'delivery';
+      const unknown = candidate.findings.some(finding => object(finding) && finding.state === 'unknown');
+      const check = (currentAnswers: ReviewInput['answers']) => checkKnowledgeQuality(root, input.knowledge, stage, {
+        scope: target, sources: plan.sources,
+        bindings: { inventory: plan.inventory, questions: reviewBook, scope: targets, candidate: candidate.digest,
+          answers: currentAnswers, dependencies: [...related].map(id => scopeById(plan, id).release?.quality?.receipt ?? null) },
+        review: async version => {
+          const checked = await reviewCandidate(root, plan.inventory.scope, reviewBook, targets, run,
+            { ...input, answers: currentAnswers }, candidate.findings, dependencyRecords);
+          const outdated = [...related].filter(id => scopeById(plan, id).release?.quality?.check_set.version !== version);
+          return { ...checked, passed: checked.passed && !unknown && !outdated.length, outdated };
+        },
+      });
+      const result = await check(answers);
+      if ('code' in result) return { reply: { ...result, scope: target } };
+      const { review: checked, ...quality } = result;
+      requireValue(checked, '范围检查缺少审核结果');
+      if (command === 'released') {
+        const release = scope.release!;
+        if (!quality.receipt || release.quality?.receipt !== quality.receipt) return { reply: {
+          status: 'blocked', scope: target, code: 'QUALITY_RECEIPT_STALE', quality, dependencies: checked.outdated,
+          follow_up: '按当前检查集重新运行 knowledge publish-scope',
+        } };
+        const records = input.knowledge.records.filter(record => object(record) &&
+          release.records.some(released => released.id === record.id && released.digest === digest(record)));
+        return { reply: { status: release.status, scope: release.scope, plan_id: release.plan_id, records } };
+      }
       if (command === 'retry') {
         const reject = (code: string) => ({ reply: { status: 'blocked', scope: target, code, answer_digest: answerDigest } });
-        if (scope.release || plan.paused) return reject('RETRY_NOT_OPEN');
+        if (scope.release?.quality?.check_set.version === quality.check_set.version || plan.paused) return reject('RETRY_NOT_OPEN');
         if (!object(raw) || raw.base_digest !== answerDigest) return reject('RETRY_BASE_CHANGED');
         const todo = checked.report.todos.find(question => question.id === token);
         if (!todo) return reject('QUESTION_NOT_PENDING');
@@ -311,22 +330,28 @@ export async function investigate(root: string, args: string[], input: Input) {
           answer.variant === check.variant)).map(check => check.variant));
         scope.corrected_answers = [...answers.filter(answer => answer.question_id !== token || preserved.has(answer.variant as string)), ...corrections];
         const updated = await check(scope.corrected_answers);
-        scope.question_todos = updated.report.todos;
+        if ('code' in updated) return { reply: { ...updated, scope: target } };
+        requireValue(updated.review, '范围检查缺少补查结果');
+        scope.question_todos = updated.review.report.todos;
         return { plan, reply: { status: 'retried', scope: target, question_id: token,
-          answer_digest: digest({ candidate: candidate.digest, answers: scope.corrected_answers }), ...updated.report } };
+          answer_digest: digest({ candidate: candidate.digest, answers: scope.corrected_answers }), ...updated.review.report } };
       }
-      const unknown = candidate.findings.some(finding => object(finding) && finding.state === 'unknown');
-      const passed = checked.passed && !dependencies.length && !unknown;
       const todosChanged = digest(scope.question_todos ?? null) !== digest(checked.report.todos);
       scope.question_todos = checked.report.todos;
-      if (command === 'check' || !passed || plan.paused) return { ...(todosChanged ? { plan } : {}),
-        reply: { status: passed && !plan.paused ? 'ready' : 'blocked', scope: target, dependencies, paused: plan.paused,
-          unknown_findings: unknown, answer_digest: answerDigest, ...checked.report } };
+      if (command === 'check' || !quality.receipt || plan.paused) return { ...(todosChanged ? { plan } : {}),
+        reply: { status: quality.receipt && !plan.paused ? 'ready' : 'blocked', scope: target, dependencies,
+          review_dependencies: checked.outdated, paused: plan.paused,
+          unknown_findings: unknown, answer_digest: answerDigest, quality, ...checked.report } };
+      if (scope.release?.quality?.receipt === quality.receipt) return { reply: scope.release };
       await recheck(root, plan);
+      if (await loadQualityVersion(root).catch(() => null) !== quality.check_set.version) return { reply: {
+        status: 'blocked', scope: target, code: 'QUALITY_VERSION_CHANGED', follow_up: '核对检查集配置后重新运行发布',
+      } };
       const { questions, modeled, verified } = checked.report;
       const release: Release = { status: 'published', scope: target, plan_id: plan.id, inventory_digest: plan.inventory.digest,
         questions_digest: plan.review.digest, candidate_digest: candidate.digest, answer_digest: answerDigest,
-        records: checked.records, sources: plan.sources, metrics: { questions, modeled, verified } };
+        records: checked.records, sources: plan.sources, metrics: { questions, modeled, verified },
+        quality: { check_set: quality.check_set, receipt: quality.receipt } };
       scope.release = release;
       return { plan, reply: release };
     }

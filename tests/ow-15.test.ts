@@ -9,6 +9,39 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const entry = process.env.OW15_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
+
+test('检查集升级使范围收据失效，检查器故障时不能发布，恢复后可以复跑', t => {
+  const p = project(t);
+  mkdirSync(join(p.root, '.product-docs/quality'), { recursive: true });
+  const settings = '.product-docs/quality/check-set.json';
+  p.input(settings, { version: '1.0' });
+  p.knowledge('create');
+  const approvalTask = p.knowledge('claim', 'codex');
+  p.submit(approvalTask, approval, [{ kind: 'rule', title: '审核', detail: '待确认', state: 'supported', sources: [p.required] }],
+    [p.answer('CQ-01', 'disputed', ['approval'])]);
+  const stockTask = p.knowledge('claim', 'codex');
+  p.submit(stockTask, stock, [{ kind: 'rule', title: '库存', detail: '可独立查询', state: 'supported', sources: [p.stockRef] }],
+    [p.answer('CQ-02', 'allowed', ['stock']), p.answer('CQ-02', 'unknown', ['stock'], 'without-basis'),
+      p.answer('CQ-03', 'allowed', ['stock'])]);
+  const candidate = p.knowledge('check', 'stock');
+  assert.equal(candidate.status, 'ready');
+  assert.equal(candidate.quality.check_set.stage, 'candidate');
+  const first = p.knowledge('publish-scope', 'stock');
+  assert.equal(first.status, 'published');
+  assert.equal(first.quality.check_set.stage, 'delivery');
+  assert.equal(first.quality.check_set.version, '1.0');
+  assert.equal(p.knowledge('released', 'stock').status, 'published');
+  p.input(settings, { version: '2.0' });
+  assert.equal(p.knowledge('released', 'stock').code, 'QUALITY_RECEIPT_STALE');
+  p.input(settings, { version: 'missing' });
+  assert.equal(p.knowledge('publish-scope', 'stock').code, 'CHECKER_UNAVAILABLE');
+  p.input(settings, { version: '2.0' });
+  const second = p.knowledge('publish-scope', 'stock');
+  assert.equal(second.quality.check_set.version, '2.0');
+  assert.notEqual(first.quality.receipt, second.quality.receipt);
+  assert.deepEqual(second.records, first.records);
+  assert.equal(p.knowledge('released', 'stock').status, 'published');
+});
 const views = ['menu', 'permission', 'interface', 'configuration', 'background', 'test', 'requirement', 'runtime'];
 const action = (id: string, name: string) => ({ schema_version: '2.0', id, name, kind: 'action', revision: 1, lifecycle: 'active' });
 const approval = action('action_03dd3207-61ea-4af9-b21d-73f31538435d', '审核入库');

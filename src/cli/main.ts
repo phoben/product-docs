@@ -70,6 +70,7 @@ export async function run(args: string[]) {
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
+      '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
       '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
@@ -171,7 +172,10 @@ export async function run(args: string[]) {
             conditions: conditions === undefined ? undefined : JSON.parse(conditions),
           });
         } else if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
-        else if (rest[0] === 'submit' && rest.length === 1) result = await submitKnowledge(root, await readInput('knowledge'));
+        else if (rest[0] === 'quality' && rest.length === 1) {
+          const { checkKnowledgeQuality } = await import('../core/knowledge/quality.ts');
+          result = await checkKnowledgeQuality(root, await readInput('knowledge'), 'development');
+        } else if (rest[0] === 'submit' && rest.length === 1) result = await submitKnowledge(root, await readInput('knowledge'));
         else if (rest[0] === 'publish' && rest.length === 2) result = await recoverKnowledge(root, rest[1], 'publish');
         else if (rest[0] === 'recover' && rest.length === 3 && ['resume', 'discard'].includes(rest[2])) {
           result = await recoverKnowledge(root, rest[1], rest[2] === 'discard' ? 'discard' : 'publish');
