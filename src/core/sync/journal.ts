@@ -190,13 +190,17 @@ function alive(pid: number) {
   catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>) {
+export const describeWatchManifests = (manifests: WatchManifest[]) => manifests.map(({ files, ...source }) => ({ ...source,
+  files: files.length, manifest_sha256: digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash })))) }));
+
+export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>, changesAfter?: number) {
   let window = empty;
   let status: 'not_started' | 'listening' | 'stopped' | 'degraded' = 'not_started';
   let code: string | undefined;
   let uncovered = false;
   let last_batch: unknown;
   let recovery: Recovery | undefined;
+  let changes: RawChange[] = [];
   try {
     const gap = await readOptional(root, failure);
     const worktree = await worktreePin(root);
@@ -231,6 +235,10 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
           const batch = db.prepare('SELECT last_batch FROM progress WHERE id = 1').get()?.last_batch;
           if (typeof batch === 'string') last_batch = JSON.parse(batch);
         }
+        if (changesAfter !== undefined) {
+          changes = db.prepare(`SELECT DISTINCT source, path, project_path FROM event
+            WHERE sequence > ? AND sequence <= ? ORDER BY source, path, project_path`).all(changesAfter, window.merged_sequence) as RawChange[];
+        }
       } finally { db.close(); }
     }
   } catch {
@@ -244,6 +252,6 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
     sequence, merged_sequence, batch_count, uncovered, compensation, writer_active: alive(window.pid),
     reconciled_sequence: recovery?.reconciled_sequence ?? null,
     ...(!evidencePaths ? { last_batch, last_event_at, attempts: recovery?.attempts ?? 0,
-      reconciled_at: recovery?.reconciled_at ?? null, sources: manifests.map(({ files, ...source }) => ({ ...source,
-        files: files.length, manifest_sha256: digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash })))) })) } : {}) };
+      reconciled_at: recovery?.reconciled_at ?? null, sources: describeWatchManifests(manifests) } : {}),
+    ...(changesAfter === undefined ? {} : { changes }) };
 }

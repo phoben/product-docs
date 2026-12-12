@@ -13,6 +13,8 @@
 | context 目标 [--task-id 编号] | task-编号.json（可选） | 简短目标、任务模式和可选的固定文件范围 |
 | context --task-id 编号 | 无 | 按现有编号接续，读回原依据和最新检查点 |
 | finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
+| review status / review claim codex 或 claude | 无 | 对账并查询或认领本工作树的复核待办 |
+| review submit 复核编号 令牌 | review-令牌.json | 提交有依据的复核意见和适用的运行观察 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | impact --artifacts | 无 | 按现行已采纳结论检查已登记作品，返回复核原因和已知页码 |
 | artifact plan 批次 | artifacts/批次.json | 同一次交付或受托维护的作品列表 |
@@ -299,3 +301,23 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 补录时分别填写 `valid_time` 和 `record_time`。追溯更正沿用结论编号，提高结论修订号，并用确认更正的记录时间作为新的 `record_time.from`。前一修订到此时结束，若前一修订登记了更早的终点则保留该终点。两个区间都包含起点、排除终点，`to: null` 表示开放终点。整个业务有效期未知时填写 `"valid_time": {"state":"unknown"}`，提交、迁移和采纳时间均不能填补这个缺口。
 
 `answer: "known"` 表示找到了对应结论，响应保留前提、原值、知识修订摘要和已登记的依据链。原始文件要按登记的来源版本和摘要核对。时点或适用条件缺少依据、记录时间有冲突、历史修订缺失时返回 `answer: "unknown"` 和原因，未发布候选和当前文件不会填入历史。乙缺少适用依据时，仍需补查乙的规则。
+
+## 开发后的复核接续
+
+开发会话首查后及代码改动后执行 `ontowick review status --json`。宿主离线时，本地监听只记录来源变化。没有监听时，下次查询补对账。查询可以供只读会话使用，复核意见由有权限的会话提交。
+
+收到 `pending` 后运行 `ontowick review claim codex --json` 或 `ontowick review claim claude --json`。只有返回自己的 `token` 才可以提交。认领默认有效 300 秒，可在宿主名后传入 1–900 秒。会话中断后，等待租约到期再认领。状态会显示已有的人工草稿及待执行的运行核验。直接从固定版本和变化入口核对业务条件；来源全量对账失败时保留待办。
+
+把复核意见写入 `review-令牌.json`，再运行 `ontowick review submit <复核编号> <令牌> --json`。例如：
+
+```json
+{
+  "disposition": "changed",
+  "reason": "policy.ts 中普通仓的入库上限从 5% 调到 10%，特殊仓分支保持原条件。",
+  "runtime": null
+}
+```
+
+- `disposition` 可使用 `unchanged`（业务不变）、`changed`（结论变化）、`discovery`（新发现）、`retire_candidate`（建议停用）或 `decision_required`（需要业务决定）。在 `reason` 中说明版本依据及变化对谁有影响。
+- 仅做源码复核时，`runtime: null` 会产生 `unverified` 收据。需要验证业务操作时，填写 `runtime: { target, observation_id }`。目标沿用本页的结论核验格式，使用认领返回的完整 `source_versions`。尚未运行时可先省略观察编号，待办会保留。只有匹配目标和版本的实际运行观察才会通过。
+- 来源、分支或知识修订变化会要求重新认领，原稿可从返回的 `draft` 位置查阅。复核意见和收据保存在当前工作树的 `.product-docs/`，提交代码时保留在本地。需要采纳团队知识时，仍按知识候选与正式发布流程处理。

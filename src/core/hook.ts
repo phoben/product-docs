@@ -6,6 +6,7 @@ import { handleLifecycleEvent, type LifecycleEvent } from './events.ts';
 import { documentationDirectory } from './config.ts';
 import { optionalDependencyFile } from '../dependencies/project-lock.ts';
 import { checkpointJournal } from './checkpoint.ts';
+import { canonicalProjectPath } from './paths.ts';
 
 /** 只读取预先保存的检查点，不扫描代码或启动浏览器、模型和渲染器。 */
 export async function executeCodexHook(project: string, input: unknown) {
@@ -36,7 +37,10 @@ export async function executeCodexHook(project: string, input: unknown) {
   const pending = result.pending_runs.length ? `仍有 ${result.pending_runs.length} 项产品资料任务待处理。` : '';
   const interrupted = await optionalDependencyFile(root, checkpointJournal) !== null
     ? '任务检查点同步中断，待办可能尚未更新；请显式执行 pdocs checkpoint recover。' : '';
-  const message = [...reminders, pending, interrupted].filter(Boolean).join('\n').slice(0, 2000);
+  const review = event.kind === 'SessionStart' && await lstat(await canonicalProjectPath(root, '.product-docs/source-watch/events.sqlite'))
+    .then(info => info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; })
+    ? '若本轮涉及开发，先完成首查，再运行 ontowick review status --json 接续当前工作树的变化。' : '';
+  const message = [...reminders, pending, interrupted, review].filter(Boolean).join('\n').slice(0, 2000);
   const output = event.kind === 'SessionStart' && message
     ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: message } }
     : message ? { continue: true, systemMessage: message } : { continue: true };
