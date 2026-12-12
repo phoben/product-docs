@@ -1,0 +1,1162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>账本导出练习 · 用量账本 v1.0.15</title>
+<style>
+  :root{
+    --paper:#EEF1E8;
+    --sheet:#FBFCF7;
+    --ink:#1D2B27;
+    --ink-soft:#45564F;
+    --rule:#C3CCC0;
+    --rule-strong:#8D9C92;
+    --marker:#F3C84B;
+    --marker-soft:#F8E6A9;
+    --stamp:#A6402F;
+    --teal:#2C5A57;
+    --desk:#D7DED0;
+    --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+    --sans:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans SC",sans-serif;
+  }
+  *,*::before,*::after{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    color:var(--ink);
+    background-color:var(--desk);
+    background-image:radial-gradient(rgba(29,43,39,.09) .7px, transparent .7px);
+    background-size:18px 18px;
+    font-family:var(--sans);
+    font-size:16px;
+    line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+  }
+  [hidden]{display:none !important}
+  a{color:var(--teal);text-underline-offset:.2em}
+  a:hover{text-decoration-thickness:2px}
+  :focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+  .skip{
+    position:absolute;left:12px;top:-64px;z-index:10;
+    padding:10px 14px;background:var(--marker);color:var(--ink);
+    font-weight:700;text-decoration:none;border:1px solid var(--ink);
+  }
+  .skip:focus{top:12px}
+  .mono{font-family:var(--mono)}
+
+  .sheet{
+    width:min(1120px, calc(100% - 48px));
+    margin:48px auto 64px;
+    display:grid;
+    grid-template-columns:236px minmax(0,1fr);
+    background:var(--sheet);
+    border:1px solid var(--rule-strong);
+    box-shadow:12px 12px 0 rgba(29,43,39,.08);
+    position:relative;
+  }
+
+  .rail{
+    position:sticky;
+    top:0;
+    align-self:start;
+    max-height:100vh;
+    overflow-y:auto;
+    padding:32px 24px 28px;
+    background:var(--sheet);
+    display:flex;
+    flex-direction:column;
+    gap:28px;
+  }
+  .rail-brand{display:block}
+  .rail-mark{
+    display:block;
+    font-size:12px;
+    color:var(--ink-soft);
+    letter-spacing:.04em;
+  }
+  .rail-sub{
+    display:block;
+    margin-top:6px;
+    font-size:18px;
+    font-weight:780;
+    line-height:1.3;
+    letter-spacing:-.01em;
+  }
+  .rail-nav{
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    border-top:1px solid var(--rule);
+    padding-top:14px;
+  }
+  .rail-nav a{
+    display:flex;
+    gap:10px;
+    padding:7px 0;
+    color:var(--ink-soft);
+    text-decoration:none;
+    font-size:13px;
+    line-height:1.4;
+    border-bottom:1px solid transparent;
+  }
+  .rail-nav a:hover{color:var(--ink);border-bottom-color:var(--rule)}
+  .rail-nav span{
+    font-family:var(--mono);
+    font-size:11px;
+    color:var(--stamp);
+    min-width:20px;
+  }
+
+  .progress{
+    border-top:1px solid var(--rule);
+    padding-top:16px;
+    margin-top:8px;
+  }
+  .progress-head{
+    display:flex;
+    justify-content:space-between;
+    align-items:baseline;
+    gap:8px;
+    font-size:12px;
+    color:var(--ink-soft);
+  }
+  .progress-head strong{
+    font-family:var(--mono);
+    font-size:14px;
+    color:var(--ink);
+  }
+  .progress-track{
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:4px;
+    margin:10px 0 8px;
+  }
+  .progress-track span{
+    height:8px;
+    background:var(--rule);
+    border:1px solid var(--rule-strong);
+  }
+  .progress-track span.is-on{
+    background:var(--marker);
+    border-color:var(--ink);
+  }
+  .progress-note{
+    margin:0;
+    font-size:11px;
+    line-height:1.5;
+    color:var(--ink-soft);
+  }
+  .reset-btn{
+    margin-top:10px;
+    appearance:none;
+    border:1px solid var(--rule-strong);
+    background:transparent;
+    color:var(--ink-soft);
+    font:inherit;
+    font-size:11px;
+    padding:5px 9px;
+    cursor:pointer;
+  }
+  .reset-btn:hover{border-color:var(--ink);color:var(--ink)}
+
+  .stamp{
+    margin-top:18px;
+    border:2px solid var(--stamp);
+    color:var(--stamp);
+    padding:10px 12px;
+    text-align:center;
+    transform:rotate(-3deg);
+    background:rgba(166,64,47,.04);
+  }
+  .stamp.is-in{animation:stamp-in .35s ease-out both}
+  .stamp-line{
+    display:block;
+    font-size:10px;
+    font-weight:650;
+    letter-spacing:.12em;
+  }
+  .stamp strong{
+    display:block;
+    font-size:20px;
+    line-height:1.2;
+    letter-spacing:.12em;
+  }
+  .stamp-date{
+    display:block;
+    margin-top:4px;
+    font-family:var(--mono);
+    font-size:10px;
+    letter-spacing:.06em;
+  }
+  @keyframes stamp-in{
+    from{opacity:0;transform:rotate(-9deg) scale(1.14)}
+    to{opacity:1;transform:rotate(-3deg) scale(1)}
+  }
+
+  .rail-foot{
+    margin:0;
+    border-top:1px solid var(--rule);
+    padding-top:12px;
+    font-family:var(--mono);
+    font-size:11px;
+    line-height:1.6;
+    color:var(--ink-soft);
+  }
+
+  .main{
+    padding:44px 64px 56px;
+    border-left:1px solid rgba(166,64,47,.45);
+    min-width:0;
+  }
+  .file-tab{
+    position:absolute;
+    top:-1px;
+    right:48px;
+    background:var(--marker);
+    border:1px solid var(--ink);
+    border-top:0;
+    padding:7px 16px 6px;
+    font-size:12px;
+    font-weight:750;
+    letter-spacing:.04em;
+  }
+  .doc-line{
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:8px 18px;
+    padding-bottom:10px;
+    margin-bottom:32px;
+    border-bottom:3px double var(--ink);
+    font-size:12px;
+    color:var(--ink-soft);
+  }
+  .doc-line .mono{color:var(--ink)}
+  .print-btn{
+    margin-left:auto;
+    appearance:none;
+    border:1px solid var(--rule-strong);
+    background:transparent;
+    color:var(--ink-soft);
+    font:inherit;
+    font-size:11px;
+    padding:5px 10px;
+    cursor:pointer;
+  }
+  .print-btn:hover{border-color:var(--ink);color:var(--ink)}
+
+  h1{
+    margin:0 0 24px;
+    font-size:clamp(42px,6vw,78px);
+    line-height:.98;
+    letter-spacing:-.045em;
+    font-weight:800;
+    text-wrap:balance;
+  }
+  .lede{
+    margin:0 0 32px;
+    max-width:34em;
+    font-size:clamp(17px,2vw,21px);
+    line-height:1.65;
+    color:var(--ink-soft);
+  }
+  .facts{
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    margin:0 0 36px;
+    border-top:1px solid var(--rule);
+    border-bottom:1px solid var(--rule);
+  }
+  .facts div{
+    padding:12px 14px 12px 0;
+    border-right:1px solid var(--rule);
+  }
+  .facts div:last-child{border-right:0;padding-right:0}
+  .facts dt{font-size:11px;color:var(--ink-soft);margin-bottom:2px}
+  .facts dd{margin:0;font-size:14px;font-weight:650;line-height:1.4}
+  .facts .blank{font-family:var(--mono);color:var(--rule-strong);letter-spacing:.08em}
+
+  .notice{
+    margin:0 0 40px;
+    padding:18px 22px;
+    border-left:4px solid var(--marker);
+    background:linear-gradient(90deg,rgba(243,200,75,.22),rgba(243,200,75,0));
+  }
+  .notice p{margin:0 0 8px}
+  .notice p:last-child{margin-bottom:0}
+  .notice-label{
+    font-size:12px;
+    font-weight:800;
+    letter-spacing:.06em;
+    color:var(--ink);
+  }
+  .notice strong{font-weight:800}
+
+  .section-head{margin:0 0 18px}
+  .section-no{
+    display:inline-block;
+    margin:0 0 8px;
+    padding-bottom:2px;
+    border-bottom:2px solid var(--marker);
+    font-family:var(--mono);
+    font-size:11px;
+    color:var(--stamp);
+  }
+  .section-head h2{
+    margin:0 0 6px;
+    font-size:clamp(24px,3vw,32px);
+    line-height:1.2;
+    letter-spacing:-.02em;
+    font-weight:780;
+    text-wrap:balance;
+  }
+  .section-note{
+    margin:0;
+    max-width:60ch;
+    font-size:14px;
+    color:var(--ink-soft);
+  }
+
+  .step{
+    border-top:1px solid var(--rule);
+    padding:24px 0 4px;
+  }
+  .step-head{
+    display:grid;
+    grid-template-columns:44px minmax(0,1fr) auto;
+    gap:14px;
+    align-items:start;
+  }
+  .step-num{
+    width:32px;
+    height:32px;
+    display:grid;
+    place-items:center;
+    border:1.5px solid var(--ink);
+    background:var(--sheet);
+    font-family:var(--mono);
+    font-size:13px;
+    font-weight:700;
+  }
+  .step-head h2{
+    margin:0;
+    font-size:24px;
+    line-height:1.3;
+    letter-spacing:-.01em;
+  }
+  .step-body{
+    margin-left:58px;
+    max-width:64ch;
+  }
+  .step-body p{margin:8px 0}
+  .step-body p:last-child{margin-bottom:0}
+  .check{
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+    padding-top:4px;
+    font-size:12px;
+    color:var(--ink-soft);
+    cursor:pointer;
+    user-select:none;
+  }
+  .check input{
+    appearance:none;
+    width:20px;
+    height:20px;
+    margin:0;
+    display:grid;
+    place-items:center;
+    border:1.5px solid var(--ink);
+    background:var(--sheet);
+    cursor:pointer;
+  }
+  .check input::after{
+    content:"";
+    width:10px;
+    height:6px;
+    border-left:2px solid var(--ink);
+    border-bottom:2px solid var(--ink);
+    transform:rotate(-45deg) translateY(-1px) scale(0);
+    transition:transform .12s ease-out;
+  }
+  .check input:checked{background:var(--marker)}
+  .check input:checked::after{transform:rotate(-45deg) translateY(-1px) scale(1)}
+
+  .readout{
+    display:flex;
+    align-items:baseline;
+    flex-wrap:wrap;
+    gap:8px 12px;
+    margin:12px 0;
+    padding:10px 14px;
+    border:1px solid var(--rule);
+    border-left:4px solid var(--teal);
+    background:#F7F8F2;
+  }
+  .readout-label{font-size:11px;color:var(--ink-soft)}
+  .readout strong{font-size:18px}
+  .readout-note{font-size:12px;color:var(--ink-soft)}
+
+  .workbench{
+    margin:36px 0 40px;
+    padding-top:24px;
+    border-top:1px solid var(--rule);
+  }
+  .scope-board{
+    display:grid;
+    grid-template-columns:1fr 1.1fr;
+    min-height:264px;
+    border:1px solid var(--rule-strong);
+    background:#F7F8F2;
+  }
+  .scope-controls{
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
+    gap:18px;
+    padding:20px;
+    border-right:1px solid var(--rule);
+  }
+  .segmented{
+    min-width:0;
+    margin:0;
+    padding:0;
+    border:0;
+  }
+  .segmented legend{
+    margin:0 0 6px;
+    padding:0;
+    font-size:11px;
+    color:var(--ink-soft);
+  }
+  .segmented-row{display:flex;flex-wrap:wrap}
+  .segmented button{
+    appearance:none;
+    margin-left:-1px;
+    padding:8px 14px;
+    border:1px solid var(--ink);
+    background:var(--sheet);
+    color:var(--ink);
+    font:inherit;
+    font-size:13px;
+    font-weight:650;
+    cursor:pointer;
+  }
+  .segmented button:first-child{margin-left:0}
+  .segmented button:hover{background:var(--marker-soft)}
+  .segmented button[aria-pressed="true"]{
+    background:var(--marker);
+    box-shadow:inset 0 -3px 0 var(--ink);
+  }
+  .scope-result{
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
+    padding:24px 26px;
+    background:var(--sheet);
+    border-left:6px solid var(--teal);
+  }
+  .scope-result[data-tone="warn"]{
+    border-left-color:var(--stamp);
+    background:rgba(166,64,47,.035);
+  }
+  .scope-result[data-tone="unknown"]{
+    border-left-color:var(--ink-soft);
+    background:repeating-linear-gradient(135deg,rgba(69,86,79,.045),rgba(69,86,79,.045) 6px,transparent 6px,transparent 12px);
+  }
+  .scope-result-top{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:12px;
+  }
+  .scope-result-label{font-size:11px;color:var(--ink-soft)}
+  .scope-tag{
+    padding:2px 7px;
+    border:1px solid currentColor;
+    color:var(--teal);
+    font-size:11px;
+    font-weight:750;
+    white-space:nowrap;
+  }
+  .scope-result[data-tone="warn"] .scope-tag{color:var(--stamp)}
+  .scope-result[data-tone="unknown"] .scope-tag{
+    color:var(--ink-soft);
+    border-style:dashed;
+  }
+  .scope-total{
+    margin:8px 0 4px;
+    font-family:var(--mono);
+    font-size:clamp(48px,7vw,76px);
+    line-height:1;
+    letter-spacing:-.06em;
+    font-weight:700;
+  }
+  .scope-result[data-tone="unknown"] .scope-total{
+    font-size:clamp(30px,5vw,46px);
+    letter-spacing:.02em;
+  }
+  .scope-combo{margin:0 0 8px;font-size:14px;font-weight:650}
+  .scope-hint{
+    margin:0;
+    max-width:34ch;
+    font-size:13px;
+    line-height:1.6;
+    color:var(--ink-soft);
+  }
+
+  .ledger{
+    width:100%;
+    margin:16px 0 0;
+    border-collapse:collapse;
+    font-size:13px;
+  }
+  .ledger th,.ledger td{
+    padding:9px 10px;
+    text-align:left;
+    vertical-align:top;
+    border-bottom:1px solid var(--rule);
+  }
+  .ledger th{
+    border-bottom:1px solid var(--ink);
+    font-size:11px;
+    font-weight:650;
+    color:var(--ink-soft);
+  }
+  .ledger .num{
+    text-align:right;
+    font-family:var(--mono);
+    white-space:nowrap;
+  }
+  .ledger tbody tr.is-active{
+    background:var(--marker-soft);
+    box-shadow:inset 4px 0 0 var(--ink);
+  }
+  .ledger tr.is-unknown td{color:var(--ink-soft)}
+  .ledger tr.is-unknown .num{font-size:12px}
+
+  .qa{
+    margin-top:24px;
+    padding:12px 0;
+    border-top:1px solid var(--rule);
+  }
+  .qa summary{
+    display:flex;
+    justify-content:space-between;
+    gap:12px;
+    cursor:pointer;
+    list-style:none;
+    font-size:14px;
+    font-weight:700;
+  }
+  .qa summary::-webkit-details-marker{display:none}
+  .qa summary::after{
+    content:"+";
+    font-family:var(--mono);
+    color:var(--stamp);
+  }
+  .qa[open] summary::after{content:"−"}
+  .qa p{
+    margin:10px 0 0;
+    max-width:64ch;
+    font-size:14px;
+    color:var(--ink-soft);
+  }
+
+  .reconcile{
+    margin:40px 0;
+    padding-top:24px;
+    border-top:1px solid var(--rule);
+  }
+  .equation{
+    display:flex;
+    margin:0 0 16px;
+    border:1px solid var(--rule-strong);
+    background:#F7F8F2;
+  }
+  .equation > div{
+    flex:1;
+    padding:16px 18px;
+    border-right:1px solid var(--rule);
+  }
+  .equation > div:last-child{border-right:0}
+  .eq-label{
+    display:block;
+    margin-bottom:4px;
+    font-size:11px;
+    color:var(--ink-soft);
+  }
+  .equation strong{
+    font-family:var(--mono);
+    font-size:34px;
+    line-height:1;
+    letter-spacing:-.04em;
+  }
+  .eq-op{
+    display:grid;
+    place-items:center;
+    width:48px;
+    border-right:1px solid var(--rule);
+    background:var(--sheet);
+    font-family:var(--mono);
+    font-size:26px;
+    font-weight:700;
+  }
+  .eq-op--not{color:var(--stamp);background:rgba(166,64,47,.05)}
+  .reconcile > p{
+    margin:0;
+    max-width:64ch;
+    font-size:14px;
+    color:var(--ink-soft);
+  }
+
+  .checks{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    margin:0;
+    padding:0;
+    list-style:none;
+    border-top:1px solid var(--rule);
+  }
+  .checks li{
+    position:relative;
+    padding:12px 14px 12px 38px;
+    border-bottom:1px solid var(--rule);
+    font-size:14px;
+  }
+  .checks li::before{
+    content:"";
+    position:absolute;
+    left:14px;
+    top:16px;
+    width:14px;
+    height:14px;
+    border:1.5px solid var(--ink);
+    background:var(--sheet);
+  }
+  .checks li:nth-child(odd){border-right:1px solid var(--rule)}
+
+  .boundary{
+    margin:36px 0;
+    padding:20px 22px;
+    border:1px solid var(--stamp);
+    background:rgba(166,64,47,.035);
+  }
+  .boundary h2{
+    margin:0 0 8px;
+    font-size:20px;
+    color:var(--stamp);
+  }
+  .boundary p{
+    margin:0 0 10px;
+    max-width:64ch;
+    font-size:14px;
+  }
+  .boundary p:last-child{margin-bottom:0}
+  .unverified{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 18px;
+    margin:10px 0;
+    padding:0;
+    list-style:none;
+  }
+  .unverified li{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    font-size:13px;
+    font-weight:650;
+  }
+  .hollow{
+    display:inline-block;
+    width:12px;
+    height:12px;
+    border:2px solid var(--stamp);
+    border-radius:50%;
+  }
+
+  .foot{
+    margin-top:40px;
+    padding-top:14px;
+    border-top:3px double var(--ink);
+    font-size:12px;
+    color:var(--ink-soft);
+  }
+  .foot p{margin:0 0 4px}
+
+  @media (max-width:900px){
+    .sheet{grid-template-columns:1fr}
+    .rail{
+      position:static;
+      max-height:none;
+      overflow:visible;
+      border-bottom:1px solid rgba(166,64,47,.45);
+      padding:24px;
+      gap:20px;
+    }
+    .rail-nav{
+      flex-direction:row;
+      flex-wrap:wrap;
+      gap:0 18px;
+      border-top:0;
+      padding-top:0;
+    }
+    .rail-nav a{border-bottom:0;padding:4px 0}
+    .progress{margin-top:0}
+    .progress-track{max-width:280px}
+    .rail-foot{display:none}
+    .main{padding:32px 28px 44px;border-left:0}
+    .file-tab{position:static;display:inline-block;margin-bottom:18px;border-top:1px solid var(--ink)}
+  }
+  @media (max-width:720px){
+    .sheet{width:calc(100% - 24px);margin:16px auto 32px;box-shadow:6px 6px 0 rgba(29,43,39,.08)}
+    .main{padding:24px 20px 36px}
+    .facts{grid-template-columns:1fr 1fr}
+    .facts div:nth-child(2){border-right:0}
+    .facts div:nth-child(-n+2){border-bottom:1px solid var(--rule)}
+    .step-head{grid-template-columns:36px minmax(0,1fr);gap:10px}
+    .step-head .check{grid-column:2;justify-self:start;padding-top:0}
+    .step-body{margin-left:46px}
+    .scope-board{grid-template-columns:1fr}
+    .scope-controls{border-right:0;border-bottom:1px solid var(--rule)}
+    .scope-result{border-left-width:5px}
+    .equation{display:grid;grid-template-columns:1fr}
+    .equation > div{border-right:0;border-bottom:1px solid var(--rule)}
+    .equation > div:last-child{border-bottom:0}
+    .eq-op{width:auto;height:38px;border-right:0;border-bottom:1px solid var(--rule)}
+    .checks{grid-template-columns:1fr}
+    .checks li:nth-child(odd){border-right:0}
+    .doc-line{gap:6px 14px}
+    .print-btn{margin-left:0}
+  }
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *,*::before,*::after{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+  }
+  @media print{
+    @page{margin:14mm}
+    body{background:#fff;font-size:11pt}
+    .skip,.file-tab,.print-btn,.reset-btn{display:none !important}
+    .sheet{width:100%;margin:0;display:block;border:0;box-shadow:none}
+    .rail{display:none}
+    .main{padding:0}
+    .notice,.scope-board,.boundary,.equation,.checks{break-inside:avoid}
+    .step{break-inside:avoid}
+    a{color:var(--ink);text-decoration:none}
+    .stamp{display:none}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<div class="sheet">
+  <aside class="rail" aria-label="练习信息与目录">
+    <div class="rail-brand">
+      <span class="rail-mark">用量账本</span>
+      <span class="rail-sub">新同事练习 01</span>
+    </div>
+
+    <nav class="rail-nav" aria-label="练习目录">
+      <a href="#before"><span>00</span>开始前</a>
+      <a href="#step-1"><span>01</span>看清范围</a>
+      <a href="#workbench"><span>02</span>练习台</a>
+      <a href="#step-2"><span>03</span>项目导出</a>
+      <a href="#step-3"><span>04</span>分组导出</a>
+      <a href="#step-4"><span>05</span>切到今天</a>
+      <a href="#reconcile"><span>06</span>对账</a>
+    </nav>
+
+    <div class="progress" aria-live="polite">
+      <div class="progress-head">
+        <span>练习进度</span>
+        <strong data-progress>0 / 4</strong>
+      </div>
+      <div class="progress-track" aria-hidden="true">
+        <span data-progress-bar></span>
+        <span data-progress-bar></span>
+        <span data-progress-bar></span>
+        <span data-progress-bar></span>
+      </div>
+      <p class="progress-note">勾选每一步右侧的方框。四步都完成后，会盖上核对章。</p>
+      <button class="reset-btn" type="button" data-reset>重置勾选</button>
+    </div>
+
+    <div class="stamp" data-stamp hidden aria-live="polite">
+      <span class="stamp-line">样本练习</span>
+      <strong>范围已核对</strong>
+      <span class="stamp-date">2026-12-13</span>
+    </div>
+
+    <p class="rail-foot">样本账本<br>pdoc-test<br>不连接真实数据</p>
+  </aside>
+
+  <main class="main" id="main">
+    <div class="file-tab">练习单 01</div>
+
+    <header class="masthead">
+      <div class="doc-line">
+        <span>用量账本</span>
+        <span>新同事练习 01</span>
+        <span class="mono">v1.0.15</span>
+        <button class="print-btn" type="button" data-print>打印本页</button>
+      </div>
+
+      <h1>先核对范围，<br>再导出</h1>
+      <p class="lede">用一份隔离样本，把“项目”和“分组”各导出一次。你会看到：范围不同，合计就不同；同一个数字，也可能来自两个不同的范围。</p>
+
+      <dl class="facts">
+        <div>
+          <dt>适用版本</dt>
+          <dd class="mono">v1.0.15</dd>
+        </div>
+        <div>
+          <dt>样本来源</dt>
+          <dd>pdoc-test 隔离账本</dd>
+        </div>
+        <div>
+          <dt>预计用时</dt>
+          <dd>约 8 分钟</dd>
+        </div>
+        <div>
+          <dt>练习人 / 日期</dt>
+          <dd class="blank">__________ / ____</dd>
+        </div>
+      </dl>
+    </header>
+
+    <section class="notice" id="before" aria-labelledby="before-title">
+      <p class="notice-label" id="before-title">开始前，先知道两件事</p>
+      <p>本页所有数字只用于练习，不要把它们当成你账本里的真实用量。</p>
+      <p>当前版本打开账本时显示<strong>“近 7 天”</strong>，可以手动切到<strong>“今天”</strong>。旧说明写的是默认“今天”，但默认日期还在等产品确认。练习时，以你眼前看到的范围为准。</p>
+    </section>
+
+    <section class="step" id="step-1" aria-labelledby="step-1-title">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">1</span>
+        <h2 id="step-1-title">先看日期范围</h2>
+        <label class="check"><input type="checkbox" data-step><span>我确认了</span></label>
+      </div>
+      <div class="step-body">
+        <p>打开用量账本后，先看日期条，不要急着点导出。v1.0.15 实测打开时是“近 7 天”；你可以手动切到“今天”。</p>
+        <div class="readout">
+          <span class="readout-label">打开时看到</span>
+          <strong>近 7 天</strong>
+          <span class="readout-note">可切到“今天”</span>
+        </div>
+        <p>把当前范围记下来：是“近 7 天”还是“今天”？后面每导出一次，都要能说出这个范围。</p>
+      </div>
+    </section>
+
+    <section class="workbench" id="workbench" aria-labelledby="workbench-title">
+      <div class="section-head">
+        <p class="section-no">练习台</p>
+        <h2 id="workbench-title">切换范围，看合计怎么变</h2>
+        <p class="section-note">只使用样本账本里记录过的数字。没有记录的组合会明确标出，不猜、不补 0。</p>
+      </div>
+
+      <div class="scope-board">
+        <div class="scope-controls">
+          <fieldset class="segmented">
+            <legend>视图</legend>
+            <div class="segmented-row">
+              <button type="button" data-view="project" aria-pressed="true">项目</button>
+              <button type="button" data-view="group" aria-pressed="false">分组</button>
+            </div>
+          </fieldset>
+          <fieldset class="segmented">
+            <legend>日期范围</legend>
+            <div class="segmented-row">
+              <button type="button" data-range="7d" aria-pressed="true">近 7 天</button>
+              <button type="button" data-range="today" aria-pressed="false">今天</button>
+            </div>
+          </fieldset>
+        </div>
+
+        <div class="scope-result" data-result data-tone="match" aria-live="polite">
+          <div class="scope-result-top">
+            <span class="scope-result-label">样本合计</span>
+            <span class="scope-tag" data-tag>记下范围</span>
+          </div>
+          <p class="scope-total" data-total>110</p>
+          <p class="scope-combo" data-combo>项目 · 近 7 天</p>
+          <p class="scope-hint" data-hint>这是练习基线。导出前把范围和这个数字一起记下来。</p>
+        </div>
+      </div>
+
+      <table class="ledger">
+        <caption class="section-note" style="text-align:left;padding:10px 0 0">样本里记录过的组合</caption>
+        <thead>
+          <tr>
+            <th scope="col">视图</th>
+            <th scope="col">日期范围</th>
+            <th scope="col" class="num">样本合计</th>
+            <th scope="col">怎么读</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-combo="project-7d" class="is-active">
+            <td>项目</td>
+            <td>近 7 天</td>
+            <td class="num">110</td>
+            <td>练习基线</td>
+          </tr>
+          <tr data-combo="group-7d">
+            <td>分组</td>
+            <td>近 7 天</td>
+            <td class="num">219</td>
+            <td>分组独立导出的合计，不是项目总量</td>
+          </tr>
+          <tr data-combo="group-today">
+            <td>分组</td>
+            <td>今天</td>
+            <td class="num">110</td>
+            <td>与项目近 7 天同数，但范围不同</td>
+          </tr>
+          <tr data-combo="project-today" class="is-unknown">
+            <td>项目</td>
+            <td>今天</td>
+            <td class="num">未记录</td>
+            <td>样本没有覆盖，不要猜</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <details class="qa">
+        <summary>为什么分组近 7 天是 219，而项目近 7 天是 110？</summary>
+        <p>项目工作簿和分组工作簿是分别导出的，合计口径不同；样本里的 219 只代表“分组 · 近 7 天”。它不是项目总量，也不代表导出出错。</p>
+      </details>
+      <details class="qa">
+        <summary>为什么“项目 · 今天”没有数字？</summary>
+        <p>这次操作观察只记录了三个组合：项目近 7 天 110、分组近 7 天 219、分组今天 110。项目今天没有样本记录，所以这里留“未记录”，不猜。</p>
+      </details>
+    </section>
+
+    <section class="step" id="step-2" aria-labelledby="step-2-title">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">2</span>
+        <h2 id="step-2-title">导出项目视图</h2>
+        <label class="check"><input type="checkbox" data-step><span>我确认了</span></label>
+      </div>
+      <div class="step-body">
+        <p>在练习台里选“项目 + 近 7 天”，再点账本里的“导出当前范围”。样本工作簿的合计是 <strong>110</strong>。</p>
+        <p>导出前对自己说一遍：我现在导的是“项目”，范围是“近 7 天”。不要只看合计，先把范围和数字绑在一起。</p>
+      </div>
+    </section>
+
+    <section class="step" id="step-3" aria-labelledby="step-3-title">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">3</span>
+        <h2 id="step-3-title">再导出分组视图</h2>
+        <label class="check"><input type="checkbox" data-step><span>我确认了</span></label>
+      </div>
+      <div class="step-body">
+        <p>把视图切到“分组”，日期仍保持“近 7 天”，再点“导出当前范围”。样本工作簿的合计是 <strong>219</strong>。</p>
+        <p>这个 219 不是项目总量，也不是错误。它是分组独立导出的结果；换一个视图，合计口径就变了。</p>
+      </div>
+    </section>
+
+    <section class="step" id="step-4" aria-labelledby="step-4-title">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">4</span>
+        <h2 id="step-4-title">把分组切到“今天”</h2>
+        <label class="check"><input type="checkbox" data-step><span>我确认了</span></label>
+      </div>
+      <div class="step-body">
+        <p>保持“分组”视图，把日期切到“今天”，再导出一次。样本合计变成 <strong>110</strong>，和项目近 7 天的数字一样。</p>
+        <p>数字一样，不代表范围一样。记录时要把“分组 + 今天”一起写上，否则下次看到 110，会不知道它是哪个范围的结果。</p>
+      </div>
+    </section>
+
+    <section class="reconcile" id="reconcile" aria-labelledby="reconcile-title">
+      <div class="section-head">
+        <p class="section-no">对账</p>
+        <h2 id="reconcile-title">三个数字，先看范围</h2>
+      </div>
+
+      <div class="equation" aria-label="项目近7天110等于分组今天110，但不等于分组近7天219">
+        <div>
+          <span class="eq-label">项目 · 近 7 天</span>
+          <strong>110</strong>
+        </div>
+        <span class="eq-op" aria-hidden="true">=</span>
+        <div>
+          <span class="eq-label">分组 · 今天</span>
+          <strong>110</strong>
+        </div>
+        <span class="eq-op eq-op--not" aria-hidden="true">≠</span>
+        <div>
+          <span class="eq-label">分组 · 近 7 天</span>
+          <strong>219</strong>
+        </div>
+      </div>
+
+      <p>两个 110 来自不同范围；219 是分组独立导出的结果。不要把 219 当成项目总量，也不要把两个 110 当成同一个范围。</p>
+    </section>
+
+    <section aria-labelledby="checklist-title">
+      <div class="section-head">
+        <p class="section-no">导出前 30 秒</p>
+        <h2 id="checklist-title">四个问题，问完再点</h2>
+      </div>
+      <ul class="checks">
+        <li>日期范围：近 7 天，还是今天？</li>
+        <li>视图：项目，还是分组？</li>
+        <li>动作：是不是“导出当前范围”？</li>
+        <li>合计：和你记下的范围对得上吗？</li>
+      </ul>
+    </section>
+
+    <aside class="boundary" aria-labelledby="boundary-title">
+      <h2 id="boundary-title">练习边界</h2>
+      <p>这份练习只走到“导出”和“看合计”。以下内容没有验证，不要当成操作保证：</p>
+      <ul class="unverified">
+        <li><span class="hollow" aria-hidden="true"></span>原生保存路径</li>
+        <li><span class="hollow" aria-hidden="true"></span>对外发送</li>
+        <li><span class="hollow" aria-hidden="true"></span>接收</li>
+      </ul>
+      <p>本页不联网，也不会发送任何内容。</p>
+    </aside>
+
+    <footer class="foot">
+      <p>依据：用量账本知识修订 2（2026-12-12）与桌面操作观察。</p>
+      <p>样本数字仅用于练习。默认日期待产品确认。正式交付 2026-12-13。</p>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var steps = Array.prototype.slice.call(document.querySelectorAll('[data-step]'));
+  var progress = document.querySelector('[data-progress]');
+  var bars = Array.prototype.slice.call(document.querySelectorAll('[data-progress-bar]'));
+  var stamp = document.querySelector('[data-stamp]');
+  var stampDate = document.querySelector('.stamp-date');
+  var reset = document.querySelector('[data-reset]');
+
+  function updateProgress() {
+    var done = steps.filter(function (step) { return step.checked; }).length;
+    progress.textContent = done + ' / ' + steps.length;
+    bars.forEach(function (bar, index) {
+      bar.classList.toggle('is-on', index < done);
+    });
+    if (done === steps.length) {
+      if (stamp.hidden) {
+        stamp.hidden = false;
+        stamp.classList.remove('is-in');
+        void stamp.offsetWidth;
+        stamp.classList.add('is-in');
+        if (stampDate) {
+          var now = new Date();
+          stampDate.textContent = now.getFullYear() + '-' +
+            String(now.getMonth() + 1).padStart(2, '0') + '-' +
+            String(now.getDate()).padStart(2, '0');
+        }
+      }
+    } else {
+      stamp.hidden = true;
+      stamp.classList.remove('is-in');
+    }
+  }
+
+  steps.forEach(function (step) {
+    step.addEventListener('change', updateProgress);
+  });
+
+  if (reset) {
+    reset.addEventListener('click', function () {
+      steps.forEach(function (step) { step.checked = false; });
+      updateProgress();
+    });
+  }
+
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll('[data-view]'));
+  var rangeButtons = Array.prototype.slice.call(document.querySelectorAll('[data-range]'));
+  var result = document.querySelector('[data-result]');
+  var total = document.querySelector('[data-total]');
+  var combo = document.querySelector('[data-combo]');
+  var tag = document.querySelector('[data-tag]');
+  var hint = document.querySelector('[data-hint]');
+  var rows = Array.prototype.slice.call(document.querySelectorAll('[data-combo]'));
+  var view = 'project';
+  var range = '7d';
+
+  var states = {
+    'project-7d': {
+      total: '110',
+      combo: '项目 · 近 7 天',
+      tag: '记下范围',
+      hint: '这是练习基线。导出前把范围和这个数字一起记下来。',
+      tone: 'match'
+    },
+    'group-7d': {
+      total: '219',
+      combo: '分组 · 近 7 天',
+      tag: '不要当总量',
+      hint: '这是分组独立导出的合计，不是项目总量。',
+      tone: 'warn'
+    },
+    'group-today': {
+      total: '110',
+      combo: '分组 · 今天',
+      tag: '范围不同',
+      hint: '数字和项目近 7 天一样，但范围不同；记数字时把范围一起记。',
+      tone: 'match'
+    },
+    'project-today': {
+      total: '未记录',
+      combo: '项目 · 今天',
+      tag: '不要猜',
+      hint: '样本没有记录这个组合。不要把它当成 0，也不要自己补一个数字。',
+      tone: 'unknown'
+    }
+  };
+
+  function render() {
+    var key = view + '-' + range;
+    var state = states[key];
+    result.setAttribute('data-tone', state.tone);
+    total.textContent = state.total;
+    combo.textContent = state.combo;
+    tag.textContent = state.tag;
+    hint.textContent = state.hint;
+    rows.forEach(function (row) {
+      row.classList.toggle('is-active', row.getAttribute('data-combo') === key);
+    });
+  }
+
+  viewButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      view = button.getAttribute('data-view');
+      viewButtons.forEach(function (item) {
+        item.setAttribute('aria-pressed', String(item === button));
+      });
+      render();
+    });
+  });
+
+  rangeButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      range = button.getAttribute('data-range');
+      rangeButtons.forEach(function (item) {
+        item.setAttribute('aria-pressed', String(item === button));
+      });
+      render();
+    });
+  });
+
+  var printButton = document.querySelector('[data-print]');
+  if (printButton) {
+    printButton.addEventListener('click', function () { window.print(); });
+  }
+
+  updateProgress();
+  render();
+})();
+</script>
+</body>
+</html>
