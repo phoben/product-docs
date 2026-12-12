@@ -80,7 +80,7 @@ function decimal(value: string): Fraction | undefined {
   return { numerator: BigInt(whole + fractional), denominator: 10n ** BigInt(fractional.length) };
 }
 
-function ratio(rule: ReceiptRule) {
+function ratio(rule: Pick<ReceiptRule, 'amount' | 'unit'>) {
   const amount = decimal(rule.amount);
   if (!amount || (rule.unit !== 'percent' && rule.unit !== 'ratio')) return undefined;
   return { ...amount, denominator: rule.unit === 'percent' ? amount.denominator * 100n : amount.denominator };
@@ -131,7 +131,8 @@ export type HitPolicy = Sourced & (
   | { kind: 'First'; order: readonly string[] }
   | { kind: 'Collect'; aggregate: 'all' | 'min' | 'max' }
 );
-type Receipt = Scenario & { ordered: string; received?: string; incoming: string; unit?: string };
+type ReceiptQuantities = { ordered: string; received?: string; incoming: string; unit?: string };
+type Receipt = Scenario & ReceiptQuantities;
 type Outcome = { id: string; limit: string; counted: string; status: 'allowed' | 'rejected' };
 type ReceiptDecision = {
   status: Outcome['status'] | 'unknown' | 'conflict' | 'collected';
@@ -149,7 +150,8 @@ function decimalText({ numerator, denominator }: Fraction) {
   return (numerator / denominator).toString() + (fraction ? '.' + fraction : '');
 }
 
-function calculateReceipt(rule: ReceiptRule, receipt: Receipt) {
+export function calculateReceipt(rule: Pick<ReceiptRule, 'id' | 'definition' | 'amount' | 'unit' | 'evidence' | typeof calculation[number]>,
+  receipt: ReceiptQuantities) {
   const overage = ratio(rule), ordered = decimal(receipt.ordered), incoming = decimal(receipt.incoming);
   const received = decimal(rule.aggregation === 'per_receipt' ? '0' : receipt.received ?? '');
   const missing: string[] = [];

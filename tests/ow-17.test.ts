@@ -143,7 +143,9 @@ test('重建在切换前强退并删去索引后，文件降级及重建保持�
   assert.equal(corrupt.index.status, 'degraded');
   assert.deepEqual(corrupt.results, indexed.results);
   cli(root, 'knowledge', 'rebuild-index');
-  assert.deepEqual(cli(root, 'locate', '订单确认'), indexed);
+  const rebuilt = cli(root, 'locate', '订单确认');
+  assert.deepEqual(rebuilt, { ...indexed, reconciliation: degraded.reconciliation });
+  assert.equal(rebuilt.reconciliation.changes[0].code, 'EVIDENCE_UNAVAILABLE');
 });
 
 test('索引可查已采纳正文及固定的直接、模型和集合依赖', t => {

@@ -26,7 +26,7 @@ export function validateBudget(request: QueryRequest, host?: QueryHost) {
 }
 
 export async function cursorBinding(root: string, request: QueryRequest, host: QueryHost | undefined,
-  view: ReadonlySet<string> | undefined, revisions: string[], records: Iterable<KnowledgeRecord>, now: number) {
+  view: ReadonlySet<string> | undefined, revisions: string[], records: Iterable<KnowledgeRecord>, now: number, observed?: unknown) {
   const directory = await realpath(root);
   const checkout = await git('git', ['rev-parse', '--git-dir', 'HEAD', '--abbrev-ref', 'HEAD'],
     { cwd: directory, encoding: 'utf8', timeout: 2500 }).then(result => result.stdout.trim(), error => error.stdout?.trim() ?? '');
@@ -45,11 +45,11 @@ export async function cursorBinding(root: string, request: QueryRequest, host: Q
       for (const instant of [record.collected_at, record.occurred_at, record.revoked_at]) consider(instant);
     }
   }
-  const { text, domain, kind, locate, overview, revision, time, purpose, role } = request;
-  const binding = digest({ contract: 1, query: { text, domain, kind, locate, overview, revision, time, purpose, role },
+  const { text, domain, kind, locate, overview, revision, time, purpose, role, receipt, operation } = request;
+  const binding = digest({ contract: 1, query: { text, domain, kind, locate, overview, revision, time, purpose, role, receipt, operation },
     directory, checkout, revisions, interval,
     permission: host ? [host.subject, host.permissionVersion, [...view!].sort()] : [...view ?? []].sort(),
-    sources: host?.sourceVersions, check_profile: host?.checkProfile });
+    sources: host?.sourceVersions, check_profile: host?.checkProfile, observed });
   return (offset: number) => {
     const payload = binding + ':' + offset;
     // 独立 CLI 的调用者已有项目文件访问权；隔离宿主使用仅服务端持有的密钥。

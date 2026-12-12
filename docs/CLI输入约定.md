@@ -84,6 +84,28 @@ ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 16
 
 续查时保留原问题、用途、角色和查询范围，可以提高预算。历史续查须同时固定 `--valid-at` 和 `--known-at`。游标失效后重新发起原问题。对于带预算的 `overview`，`results` 按行返回可见的领域、来源、统计或范围条目。
 
+## 查询前对账和业务判断
+
+查询现行知识时会比对已登记依据与本地文件的摘要。文件改动、缺失或已知来源版本不同时，`reconciliation.code` 返回 `RECONCILE_REQUIRED`，保留已采纳修订，并指出要复核的来源、路径和定位。使用输出预算时，相关位置随命中项的 `source_review` 返回。先前的游标在可见依据变化后会失效。显式指定 `--revision` 或使用双时点回放时，采用已采纳的固定依据。
+
+```powershell
+$receipt = @{ ordered = '100'; received = '60'; incoming = '50'; unit = 'piece'
+  conditions = @{ warehouse = 'A'; warehouse_type = 'ordinary'; policy = 'allow_overage' }
+} | ConvertTo-Json -Compress
+ontowick rules 'wms:max_overage' --receipt $receipt --json
+$operationJson = @{ actor = '人员甲'; warehouse = 'A'; case_id = '入库样例'
+  state_id = $stateId; action_id = $actionId; at = '2026-12-12T09:00:00+08:00'
+  operation_key = '审核-001'; fields = @{ quality = 'passed' }
+} | ConvertTo-Json -Compress
+ontowick flows $workflowId --operation $operationJson --json
+ontowick locate 'src/warehouse/receipt.ts' --impact-from $runId --json
+```
+
+- `--receipt` 采用查询命中且有依据的比例规则计算。数量和单位按原规则解释，已收量未知时可省略 `received`。需求、实现和已登记的运行观察各有依据。查看 `match_status` 判断是否找到相关规则，查看每条 `decision` 判断允许、拒绝、未知、冲突或不适用。`comparison: deviation` 表示需求与实现给出了不同的上限或判断。`verification: recorded_observation` 表示有一条已登记且适用的观察，观察材料说明其实际运行范围。
+- `--operation` 使用与 `knowledge trace` 相同的流程追踪输入。`at` 是判断该动作和授权是否有效的业务时点。`--revision` 可以锁定采用的流程版本。只有有据可查的授权才可用于放行，只有完整覆盖明确默认拒绝的本地视图才可按清单缺项判定无权。受限宿主无法确认全部授权时返回未知。
+- `--impact-from` 使用 `run create` 已固定的本地来源任务。任务来源须与已采纳的依据或集合登记同版。结果列出当前文件变化、原引用及下游复核路径。新增文件以集合登记指出待查范围，具体业务作用由复核确认。该参数用于本地维护，读取完整影响清单时单独发起当前查询。
+- JSON 中的业务判断和待复核状态随成功查询返回，进程退出码为 0。无效收货场景、无效流程场景及无效影响参数分别返回 `INVALID_RECEIPT_QUERY`、`INVALID_OPERATION_QUERY` 和 `INVALID_IMPACT_QUERY`，进程退出码为 1。
+
 ## 分域调查
 
 先用 `run create` 固定来源，并保存同一任务的候选清单和应有对象。创建调查计划时，在 `investigation.json` 写入如下内容。按积压顺序列出全量范围，前置范围排在依赖它的范围之前。

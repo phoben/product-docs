@@ -1,5 +1,7 @@
-import { type Claim, knowledgeInstant, object, type Domain, type KnowledgeRecord } from '../../schema/knowledge.ts';
+import { type Claim, knowledgeInstant, object, parseWorkflowTrace, type Domain, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import type { Evidence } from '../../schema/knowledge-evidence.ts';
+import { WorkflowModel, type Workflow, type TraceRequest } from '../../schema/workflow.ts';
+import { traceOperation } from '../knowledge/trace.ts';
 import {
   inspectQueryRevision, queryRevisions, replayKnowledge, validateReplayRequest,
   type PublishedRevision, type ReplayRequest,
@@ -9,12 +11,18 @@ import { compareText, matchNames, matchProjection, normalizeQuery, projectKnowle
 import { accessView, authorizedProjection, authorizedTrace, type QueryHost, type QueryPurpose } from './access.ts';
 import { compactHit, describeClaims, sourceLocation } from './answer.ts';
 import { cursorBinding, paginate, validateBudget } from './budget.ts';
+import { reconcileSources } from './reconcile.ts';
+import { decideReceipt, invalidReceipt, receiptMaterialState, validReceipt, type ReceiptQuery } from './receipt.ts';
+import { queryImpact } from './impact.ts';
 
 export type QueryRequest = {
   text?: string; domain?: string; kind?: string; locate?: boolean; overview?: boolean;
   revision?: number; time?: ReplayRequest;
   purpose?: QueryPurpose; role?: string;
   maxTokens?: number; cursor?: string;
+  receipt?: ReceiptQuery;
+  operation?: TraceRequest;
+  impactFrom?: string;
 };
 export type { QueryHost } from './access.ts';
 type QueryIndex = Exclude<Awaited<ReturnType<typeof openQueryIndex>>, { reason: string }>;
@@ -69,7 +77,6 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const projections = new Map<string, Projection>();
   const matches = new Map<string, Match[]>();
   const indexStatus = index ? { status: 'ready' } : { status: 'degraded', source: 'published_knowledge', ...(!view ? { reason } : {}) };
-  const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus };
   const relevant = request.time ? snapshots : [selected];
   for (const snapshot of relevant) {
     let projection;
@@ -85,8 +92,14 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     projections.set(snapshot.digest, projection);
   }
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
+  const selectedRecords = projections.get(selected.digest)!.records;
+  const current = request.time || request.revision ? undefined : await reconcileSources(root, selectedRecords, host?.sourceVersions);
+  const reviewChanges = view ? current?.changes.map(({ current_sha256: _current, ...item }) => item) : current?.changes;
+  const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus,
+    ...(reviewChanges?.length ? { reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED',
+      ...(!budgeted ? { changes: reviewChanges } : {}) } } : {}) };
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
-    snapshots.map(snapshot => snapshot.digest), projections.get(selected.digest)!.records, now) : undefined;
+    snapshots.map(snapshot => snapshot.digest), selectedRecords, now, current?.observed) : undefined;
   if (request.overview) {
     const { records } = projections.get(selected.digest)!;
     const objectCounts: Record<string, number> = {};
@@ -110,21 +123,63 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     return paginate<unknown>(summary, entries, hit => hit, request.maxTokens, request.cursor, seal);
   }
   const at = request.time ? knowledgeInstant(request.time.valid_at) : now;
+  const known = request.time ? knowledgeInstant(request.time.known_at) : now;
+  const changed = new Set(current?.changes.map(item => item.id));
   const graphs = new Map([...projections].map(([key, projection]) => {
     const graph = traceProjection(projection);
-    return [key, { ...graph, details: view || budgeted || request.purpose ? describeClaims(graph.records, at) : undefined }];
+    const workflow = request.operation ? new WorkflowModel() : undefined;
+    if (workflow) for (const record of graph.records.values()) workflow.add(record, '');
+    const materials = request.receipt ? receiptMaterialState(new Map((pins.get(key)!.raw.records as KnowledgeRecord[])
+      .filter((item): item is Evidence => item.kind === 'evidence').map(item => [item.id, item])), graph.records, known, changed) : undefined;
+    return [key, { ...graph, workflow, materials,
+      details: view || budgeted || request.purpose || request.receipt ? describeClaims(graph.records, at) : undefined }];
   }));
+  let impact;
+  if (request.impactFrom) {
+    const projection = projections.get(selected.digest)!;
+    const { records, walk } = traceProjection({ ...projection, edges: projection.edges.filter(({ valid_time }) =>
+      !valid_time || knowledgeInstant(valid_time.from) <= at && (valid_time.to === null || at < knowledgeInstant(valid_time.to))) });
+    impact = await queryImpact(root, request.impactFrom, selected, records, walk, at);
+    if (impact.status === 'blocked') return impact;
+  }
   const makeHit = (snapshot: PublishedRevision, match: Match, record: KnowledgeRecord) => {
-    const { records, walk, details } = graphs.get(snapshot.digest)!;
-    const common = { ...pin(snapshot), match: matchNames[match.rank], record, ...details?.(record) };
-    if (!request.locate) return common;
+    const { records, walk, details, workflow, materials } = graphs.get(snapshot.digest)!;
+    const detail = details?.(record);
+    let decision = request.receipt && materials && record.kind === 'claim'
+      ? decideReceipt(record as Claim, detail?.basis ?? [], request.receipt, at, known, materials) : undefined;
+    if (request.receipt && materials && (decision?.status === 'allowed' || decision?.status === 'rejected')) {
+      for (const other of detail?.conflicting_claims ?? []) {
+        if (other.perspective !== record.perspective) continue;
+        const competing = decideReceipt(records.get(other.id)! as Claim, other.basis, request.receipt, at, known, materials);
+        if (competing.status === 'allowed' || competing.status === 'rejected' || competing.code === 'RECONCILE_REQUIRED') {
+          decision = competing.code === 'RECONCILE_REQUIRED' ? competing :
+            { status: 'conflict', code: 'RULE_CONFLICT', verification: 'unverified' };
+          break;
+        }
+      }
+    }
+    const related = budgeted && reviewChanges?.length ? new Set([record.id, ...walk(record.id, 'upstream').map(item => item.id)]) : undefined;
+    const source_review = related ? reviewChanges!.filter(item => related.has(item.id)) : [];
+    const common = { ...pin(snapshot), match: matchNames[match.rank], record, ...detail, ...(decision ? { decision } : {}),
+      ...(source_review.length ? { source_review } : {}) };
+    if (!request.locate && !request.operation) return common;
     const upstream = walk(record.id, 'upstream'), downstream = walk(record.id, 'downstream');
     const ids = new Set([record.id, ...upstream.map(item => item.id), ...downstream.map(item => item.id)]);
     const sources = [...ids].flatMap(id => {
       const item = records.get(id)!;
       return item.kind === 'evidence' ? [sourceLocation(item as Evidence)] : [];
     });
-    return { ...common, upstream, downstream, sources };
+    if (!request.operation || !workflow || record.kind !== 'workflow') return { ...common, upstream, downstream, sources };
+    const result = traceOperation(workflow, record as Workflow, request.operation);
+    const grant = 'authorization' in result ? result.authorization : undefined;
+    const grantSources = grant ? walk(grant.id, 'upstream').flatMap(item =>
+      item.kind === 'evidence' ? [sourceLocation(records.get(item.id) as Evidence)] : []) : [];
+    const relevantSources = [...new Map([...sources, ...grantSources].map(source => [source.id, source])).values()];
+    const operation = relevantSources.some(source => changed.has(source.id)) ? { decision: 'unknown', reason: 'RECONCILE_REQUIRED' }
+      : view && result.decision === 'denied' ? { decision: 'unknown', reason: 'AUTHORIZATION_SCOPE_UNCONFIRMED' }
+      : result;
+    return { ...common, upstream, downstream, sources: relevantSources,
+      operation: { ...operation, verification: operation.decision === 'duplicate' ? 'recorded_observation' : 'unverified' } };
   };
   const hits = [];
   const matchesDomain = (record: KnowledgeRecord) => !request.domain || domainOf(record) === request.domain;
@@ -163,9 +218,17 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   }
   hits.sort((a, b) => a.rank - b.rank || compareText(a.result.record.id, b.result.record.id));
   const best = hits[0]?.rank;
-  const outcome = { ...summary, ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
-    ambiguous: Boolean(query) && hits.filter(hit => hit.rank === best).length > 1 };
   const results = hits.map(hit => hit.result);
+  const judged = results.filter(hit => hit.decision?.status === 'allowed' || hit.decision?.status === 'rejected');
+  const compared = judged.some(hit => judged.some(other => hit.record.subject === other.record.subject &&
+    hit.record.predicate === other.record.predicate && hit.record.perspective !== other.record.perspective &&
+    'limit' in hit.decision! && 'limit' in other.decision! &&
+    (hit.decision.limit !== other.decision.limit || hit.decision.status !== other.decision.status)));
+  const outcome = { ...summary, ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
+    ambiguous: Boolean(query) && hits.filter(hit => hit.rank === best).length > 1, ...(impact ? { impact } : {}),
+    ...(request.receipt || request.operation ? { match_status: results.length ? 'matched' : 'unmatched' } : {}),
+    ...(request.receipt ? { comparison: compared ? 'deviation' : 'none',
+      verification: results.some(hit => hit.decision?.verification === 'recorded_observation') ? 'recorded_observation' : 'unverified' } : {}) };
   return seal ? paginate(outcome, results, compactHit, request.maxTokens, request.cursor, seal)
     : { ...outcome, total: results.length, results };
 }
@@ -183,6 +246,23 @@ export function queryLocalKnowledge(root: string, request: QueryRequest) {
 }
 
 async function executeQuery(root: string, request: QueryRequest, host?: QueryHost) {
+  if (request.impactFrom !== undefined) {
+    if (host || request.role !== undefined || request.purpose === 'delivery') return unavailable();
+    if (typeof request.impactFrom !== 'string' || !/^run_[0-9a-f-]{36}$/.test(request.impactFrom) || !request.locate ||
+        request.revision || request.time || request.overview || request.receipt || request.operation || request.cursor || request.maxTokens !== undefined) {
+      return { status: 'blocked', code: 'INVALID_IMPACT_QUERY', message: '影响查询须使用现行定位命令并指定本地任务编号' };
+    }
+  }
+  if (request.receipt !== undefined && (!validReceipt(request.receipt) || request.overview || request.kind && request.kind !== 'claim')) return invalidReceipt();
+  if (request.operation !== undefined) {
+    const parsed = parseWorkflowTrace(request.operation, 'project');
+    if (!parsed.request || request.time || request.overview || request.receipt || request.kind && request.kind !== 'workflow') {
+      return { status: 'blocked', code: 'INVALID_OPERATION_QUERY', diagnostics: parsed.diagnostics,
+        message: '操作判断须指定有效的流程场景，可用固定修订选择规则版本' };
+    }
+    request = { ...request, operation: parsed.request, kind: 'workflow' };
+  }
+  if (request.receipt) request = { ...request, kind: 'claim' };
   if (request.purpose !== undefined && request.purpose !== 'development' && request.purpose !== 'delivery') {
     return { status: 'blocked', code: 'INVALID_QUERY_PURPOSE', message: '查询用途须为 development 或 delivery' };
   }
