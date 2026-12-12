@@ -36,8 +36,8 @@ test('来源就是项目根时自定义资料输出不会进入快照或触发�
     await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: 'manual/custom' }));
     await writeFile(join(root, 'app.txt'), '业务代码保持不变');
     const run = await createRun(root, '.');
-    assert.equal(run.source.rules_version, '2');
-    assert.deepEqual(run.source.scan_rules, { version: '2', excluded_directories: ['manual/custom'] });
+    assert.equal(run.source.rules_version, '3');
+    assert.deepEqual(run.source.scan_rules, { version: '3', excluded_directories: ['manual/custom'], included_directories: [] });
     await handleLifecycleEvent(root, { kind: 'SessionEnd', project_id: 'p', worktree_id: 'w', session_id: 's', pending_runs: [run.run_id] });
     assert.equal((await resumeRun(root, run.run_id)).status, 'needs_agent');
     const impact = await createImpact(root, { fromRun: run.run_id });

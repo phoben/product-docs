@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { checkoutRemote } from '../adapters/sources/git.ts';
 import { createSnapshotRun, persistentSourceIdentity } from './runs.ts';
 
-export async function createRemoteRun(project: string, url: string, ref: string, options: { intent?: string; scope?: string[] } = {}) {
+export async function createRemoteRun(project: string, url: string, ref: string, options: { intent?: string; scope?: string[]; includeDirectories?: string[] } = {}) {
   const root = await realpath(project);
   let current = root;
   for (const part of ['.product-docs', 'sources', 'checkouts']) {
@@ -12,7 +12,7 @@ export async function createRemoteRun(project: string, url: string, ref: string,
     try { if ((await lstat(current)).isSymbolicLink()) throw new Error('远程来源缓存不能经过符号链接'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  const checkout = await checkoutRemote(url, ref, current);
+  const checkout = await checkoutRemote(url, ref, current, { includeDirectories: options.includeDirectories });
   const registry = join(root, '.product-docs/sources', 'remote-' + createHash('sha256').update(url).digest('hex') + '.json');
   try { if ((await lstat(registry)).isSymbolicLink()) throw new Error('远程来源身份不能是符号链接'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

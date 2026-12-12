@@ -8,6 +8,7 @@ import { serveSite } from '../adapters/renderers/serve.ts';
 import { readFile } from 'node:fs/promises';
 import { createImpact, createSnapshotImpact } from '../core/impact.ts';
 import { compareGitRange, resolveGitRange, resolvePullRequest } from '../adapters/sources/git.ts';
+import { normalizedDirectories } from '../adapters/sources/selection.ts';
 import { applyUpdate, recoverUpdate } from '../core/update.ts';
 import { readMaintenance } from '../core/state.ts';
 import { runWebJourney } from '../adapters/runners/web.ts';
@@ -21,7 +22,7 @@ import { buildVideo } from '../adapters/renderers/video.ts';
 import { createBatch, claimBatchItem, finishBatchItem, resumeBatch, batchReport, mergeBatchProgress } from '../core/batches.ts';
 import { detectEgo, reuseEgoSkill } from '../dependencies/ego.ts';
 import { handleLifecycleEvent } from '../core/events.ts';
-import { documentationDirectory, configuredSources } from '../core/config.ts';
+import { documentationDirectory, configuredSources, sourceSettings } from '../core/config.ts';
 import { createRemoteRun } from '../core/remote-run.ts';
 import { prepareRemotion } from '../dependencies/remotion.ts';
 import { buildRemotionVideo } from '../adapters/renderers/remotion.ts';
@@ -172,8 +173,9 @@ export async function run(args: string[]) {
       case 'run':
         if (rest[0] === 'create') {
           const remote = await readInput('remote', true);
-          if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote) || Object.keys(remote).some(key => !['remote', 'ref'].includes(key)) || typeof remote.remote !== 'string' || !remote.remote || typeof remote.ref !== 'string' || !remote.ref)) throw new Error('remote.json 需要明确 remote 地址和 ref 版本');
-          result = remote !== undefined ? await createRemoteRun(root, remote.remote, remote.ref, { intent: option('--intent', 'full') })
+          if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote) || Object.keys(remote).some(key => !['remote', 'ref', 'include_directories'].includes(key)) || typeof remote.remote !== 'string' || !remote.remote || typeof remote.ref !== 'string' || !remote.ref)) throw new Error('remote.json 需要明确 remote 地址和 ref 版本');
+          result = remote !== undefined ? await createRemoteRun(root, remote.remote, remote.ref, { intent: option('--intent', 'full'),
+            includeDirectories: remote.include_directories === undefined ? [] : normalizedDirectories(remote.include_directories) })
             : await createRun(root, await configuredSources(root), { intent: option('--intent', 'full') });
         }
         else if (rest[0] === 'resume' && rest[1]) result = await resumeRun(process.cwd(), rest[1]);
@@ -279,8 +281,10 @@ export async function run(args: string[]) {
           if (!range) throw new Error('请提供 --from-run、--commit、--from/--to、发布范围或 --pr');
           const identity = request.source_id ?? await sourceIdentity(root, repository);
           if (!/^source_[a-f0-9-]{36}$/.test(identity)) throw new Error('来源编号无效');
-          const snapshots = await compareGitRange(repository, range, identity);
-          result = { ...await createSnapshotImpact(process.cwd(), snapshots.before, snapshots.after, packageDirectory, range), range };
+          const settings = await sourceSettings(root);
+          const snapshots = await compareGitRange(repository, range, identity, { excludeDirectories: [packageDirectory],
+            includeDirectories: settings.find(item => item.path === repository)?.includeDirectories });
+          result = { ...await createSnapshotImpact(process.cwd(), snapshots.before, snapshots.after, packageDirectory, range, snapshots.pr_base), range };
         }
         break;
       }
