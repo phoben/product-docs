@@ -113,7 +113,7 @@ for (const host of ['codex', 'claude']) {
   await input('init', { hosts: [host], hooks: true }, sample);
   await pdocs(['init', '--yes'], sample);
   const hooks = await pdocs(['hooks', 'install'], sample);
-  assert.equal(hooks.results[0].native_verification, 'not_verified');
+  assert.equal(hooks.native_verification, 'not_verified');
   await pdocs(['hooks', 'install'], sample);
   await pdocs(['hooks', 'remove'], sample);
   await assert.rejects(access(join(sample, host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json')));

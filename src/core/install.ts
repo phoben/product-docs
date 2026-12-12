@@ -19,6 +19,7 @@ const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.pr
   `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
 ])];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
+const hookRecoveryFiles = ['codex', 'claude'].flatMap(name => [`.product-docs/${name}-hooks-journal.json`, `.product-docs/${name}-hooks.lock`]);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
@@ -97,7 +98,7 @@ async function loadJournal(root: string): Promise<Journal | undefined> {
   const contents = await text(await safe(root, '.product-docs/install-journal.json'));
   if (!contents) return undefined;
   const journal = JSON.parse(contents) as Journal;
-  const allowed = ['AGENTS.md', 'CLAUDE.md', ...managedFiles, ...hookFiles, '.product-docs/install-manifest.json'];
+  const allowed = ['AGENTS.md', 'CLAUDE.md', ...managedFiles, ...hookFiles, ...hookRecoveryFiles, '.product-docs/install-manifest.json'];
   if (journal.schema_version !== '1.0' || !['prepared', 'committed'].includes(journal.status) || !Array.isArray(journal.changes)
     || journal.changes.length < 1 || journal.changes.length > allowed.length || new Set(journal.changes.map(item => item.path)).size !== journal.changes.length
     || journal.changes.some(item => !allowed.includes(item.path) || !(item.original === null || typeof item.original === 'string') || !(item.intended === null || typeof item.intended === 'string'))) {
@@ -124,6 +125,23 @@ async function restoreJournal(root: string, journal: Journal) {
     }
   }
   await rm(await safe(root, '.product-docs/install-journal.json'));
+}
+async function commitAssetPlan(root: string, changes: Journal['changes']) {
+  const backup = join(root, '.product-docs/backups', randomUUID());
+  await mkdir(backup, { recursive: true });
+  await writeFile(join(backup, 'originals.json'), JSON.stringify(Object.fromEntries(changes.map(item => [item.path, item.original])), null, 2));
+  const journal: Journal = { schema_version: '1.0', status: 'prepared', backup, changes };
+  const file = await safe(root, '.product-docs/install-journal.json');
+  if (await text(file) !== undefined) throw new Error('存在未完成安装事务，请先运行 pdocs recover');
+  await assertOriginals(root, changes);
+  await atomicText(file, JSON.stringify(journal, null, 2), null);
+  try {
+    for (const change of changes) await applyChange(root, change);
+    journal.status = 'committed';
+    await atomicText(file, JSON.stringify(journal, null, 2));
+    await rm(file);
+  } catch (error) { await restoreJournal(root, journal); throw error; }
+  return backup;
 }
 
 async function recoverInstallationFiles(directory: string) {
@@ -227,24 +245,7 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     }
     changes.set('.product-docs/install-manifest.json', JSON.stringify({ schema_version: '1.0', files: [...owned.values()], block_hash: ruleHashes['AGENTS.md'] ?? Object.values(ruleHashes)[0], rules_hashes: ruleHashes, hosts: installedHosts }, null, 2) + '\n');
     for (const change of hookChanges) { changes.set(change.path, change.intended!); originals.set(change.path, change.original ?? undefined); }
-    // 完整保留恢复信息，失败时按相反顺序还原已写入文件。
-    const backup = join(local, 'backups', randomUUID());
-    await mkdir(backup, { recursive: true });
-    await writeFile(join(backup, 'originals.json'), JSON.stringify(Object.fromEntries(originals.entries()), (_key, value) => value === undefined ? null : value, 2));
-    const journal: Journal = { schema_version: '1.0', status: 'prepared', backup,
-      changes: [...changes].map(([path, intended]) => ({ path, intended, original: originals.get(path) ?? null })) };
-    const journalPath = await safe(root, '.product-docs/install-journal.json');
-    await assertOriginals(root, journal.changes);
-    await atomicText(journalPath, JSON.stringify(journal, null, 2));
-    try {
-      for (const change of journal.changes) await applyChange(root, change);
-      journal.status = 'committed';
-      await atomicText(journalPath, JSON.stringify(journal, null, 2));
-      await rm(journalPath);
-    } catch (error) {
-      await restoreJournal(root, journal);
-      throw error;
-    }
+    const backup = await commitAssetPlan(root, [...changes].map(([path, intended]) => ({ path, intended, original: originals.get(path) ?? null })));
     return { status: 'completed', registered_platforms: installedHosts, updated_platforms: selected, hooks_review_required: review, artifacts: [...changes.keys()], backup, message: '已更新所选平台的项目资产。Hook 定义变化需按宿主原生规则审核，未修改信任记录。' };
   } finally { await rm(lock, { recursive: true }); }
 }
@@ -267,6 +268,9 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
     const installed = manifestHosts(manifest), removing = platformList(selected ?? installed);
     if (removing.some(name => !installed.includes(name))) throw new Error('只能卸载已登记的平台');
     const remaining = installed.filter(name => !removing.includes(name));
+    if (!remaining.length) for (const name of Object.keys(hosts) as HostName[]) {
+      if (!installed.includes(name) && await optionalDependencyFile(root, `.product-docs/${name}-hooks.json`) !== null) throw new Error(`存在未登记的 ${name} Hook 资产；请先运行 init 纳入该平台，或 hooks remove 清理回调，保留项目配置`);
+    }
     const belongsTo = (file: string, name: HostName) => file.startsWith(hosts[name].skills_directory + '/') || file.startsWith(hosts[name].roles_directory + '/');
     const changes: Journal['changes'] = [], retained: string[] = [];
     const owned: Owned[] = [];
@@ -300,16 +304,7 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
       const next = { ...manifest, hosts: remaining, files: owned.map(file => file.path === configFile ? { ...file, hash: hash(config) } : file), rules_hashes: ruleHashes, block_hash: ruleHashes['AGENTS.md'] ?? Object.values(ruleHashes)[0] };
       changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: JSON.stringify(next, null, 2) + '\n' });
     } else changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: null });
-    const journal: Journal = { schema_version: '1.0', status: 'prepared', backup: '事务内保存卸载原稿', changes };
-    const journalPath = await safe(root, '.product-docs/install-journal.json');
-    await assertOriginals(root, changes);
-    await atomicText(journalPath, JSON.stringify(journal, null, 2));
-    try {
-      for (const change of changes) await applyChange(root, change);
-      journal.status = 'committed';
-      await atomicText(journalPath, JSON.stringify(journal, null, 2));
-      await rm(journalPath);
-    } catch (error) { await restoreJournal(root, journal); throw error; }
+    await commitAssetPlan(root, changes);
     return { status: 'completed', removed_platforms: removing, registered_platforms: remaining, retained, retained_external: retainedExternal, message: '已移除所选平台未被接管的资产及其受管 Hook，保留其他平台、产品资料、成品和外部依赖。' };
   } finally { await rm(lock, { recursive: true }); }
 }
@@ -319,7 +314,7 @@ async function installWithDependencyLock<T>(directory: string, operation: () => 
     await assertCheckpointSettled(directory);
     if (await optionalDependencyFile(directory, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
     for (const host of ['codex', 'claude']) if (await optionalDependencyFile(directory, `.product-docs/${host}-hooks-journal.json`) !== null)
-      throw new Error(`存在未完成的 ${host} Hook 事务，请先执行 hooks recover --host ${host} --root <项目目录>`);
+      throw new Error(`存在未完成的 ${host} Hook 事务，请在当前目录执行 pdocs hooks recover`);
     return operation();
   }, recover);
 }
@@ -332,6 +327,38 @@ export async function uninstall(directory: string, options: { hosts?: HostName[]
   });
 }
 export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
+
+/** 独立 Hook 入口也先统一预检，再复用项目资产事务提交，不按平台逐个落盘。 */
+export async function manageProjectHooks(directory: string, operation: 'install' | 'remove' | 'recover', cliEntry?: string) {
+  const action = async () => {
+    const root = resolve(directory);
+    await assertCheckpointSettled(root);
+    if (await optionalDependencyFile(root, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
+    if (operation === 'recover') await recoverInstallationFiles(root);
+    else {
+      for (const file of ['.product-docs/install.lock', '.product-docs/recovery.lock']) {
+        try { await lstat(await safe(root, file)); throw new Error('存在安装或恢复锁，请先运行 pdocs recover'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+    }
+    const registered = await registeredPlatforms(root);
+    const selected = operation === 'recover' ? Object.keys(hosts) as HostName[] : [...registered];
+    if (operation === 'remove') for (const name of Object.keys(hosts) as HostName[]) {
+      if (!selected.includes(name) && await optionalDependencyFile(root, `.product-docs/${name}-hooks.json`) !== null) selected.push(name);
+    }
+    if (!selected.length && operation === 'install') throw new Error('当前项目尚未初始化，请先运行 pdocs init');
+    const changes: Journal['changes'] = [], review: HostName[] = [];
+    for (const name of selected) {
+      const planned = operation === 'install' ? await hookAssetPlans[name].install(root, { cli_entry: cliEntry ?? fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) })
+        : operation === 'remove' ? await hookAssetPlans[name].remove(root) : await hookAssetPlans[name].recover(root);
+      changes.push(...planned);
+      if (operation === 'install' && planned[0]?.original !== planned[0]?.intended) review.push(name);
+    }
+    if (changes.length) await commitAssetPlan(root, changes);
+    return { status: 'completed', platforms: selected, hooks_review_required: review, native_verification: 'not_verified', message: operation === 'recover' ? '已统一恢复当前项目的受管 Hook 事务；备份和用户内容保留。' : '已统一处理当前项目的平台 Hook，未修改原生信任记录。' };
+  };
+  return operation === 'recover' ? withProjectDependencyLock(directory, action, true) : installWithDependencyLock(directory, action);
+}
 
 /** 项目入口升级沿用同一受管归属、备份和恢复事务，不接管外部运行环境。 */
 export async function upgrade(directory: string, options: { host?: HostName; cliEntry?: string } = {}) {

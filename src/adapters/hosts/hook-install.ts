@@ -142,6 +142,30 @@ function hookInstaller(host: 'codex' | 'claude') {
         && (host === 'claude' || removed.description === 'Product Docs 轻量检查点与维护提醒') && Object.keys(removed.hooks ?? {}).length === 0;
       return [{ path: hookPath, original, intended: ownEmptyFile ? null : JSON.stringify(removed, null, 2) + '\n' }, { path: manifestPath, original: ownedText, intended: null }];
   }
+  async function planRecovery(project: string): Promise<Array<{ path: string; original: string | null; intended: string | null }>> {
+    const root = await rootDirectory(project);
+    if (await text(root, `.product-docs/${host}-hooks-recovery.lock`) !== null) throw new Error(`${host} 旧恢复锁存在，保留现场并核实归属`);
+    const owner = await text(root, lockPath);
+    if (owner !== null) {
+      let pid: number;
+      try { pid = JSON.parse(owner).pid; } catch { throw new Error(`${host} Hook 写锁归属未知`); }
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`${host} Hook 写锁归属未知`);
+      try { process.kill(pid, 0); throw new Error(`${host} Hook 安装进程仍在运行`); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    }
+    const raw = await text(root, journalPath), journal = await loadJournal(root);
+    const changes: Array<{ path: string; original: string | null; intended: string | null }> = [];
+    if (journal) {
+      for (const item of journal.changes) {
+        const current = await text(root, item.path);
+        if (journal.status === 'committed' ? current !== item.intended : current !== item.original && current !== item.intended) throw new Error(`Hook 恢复目标已有用户修改 ${item.path}`);
+        changes.push({ path: item.path, original: current, intended: journal.status === 'committed' ? item.intended : item.original });
+      }
+      changes.push({ path: journalPath, original: raw, intended: null });
+    }
+    if (owner !== null) changes.push({ path: lockPath, original: owner, intended: null });
+    return changes;
+  }
   async function installHooks(project: string, options: { cli_entry: string; node_executable?: string }) {
     const root = await rootDirectory(project);
     return lock(root, async () => {
@@ -194,7 +218,7 @@ function hookInstaller(host: 'codex' | 'claude') {
   // 回调注册和项目卸载必须互斥，否则卸载预检后仍可能被另一个进程新增回调。
   return {
     // 仅供持有项目写锁的资产事务预检，不在这里提交或修改信任。
-    planInstall, planRemove,
+    planInstall, planRemove, planRecovery,
     installHooks: (project: string, options: { cli_entry: string; node_executable?: string }) => coordinated(project, () => installHooks(project, options)),
     uninstallHooks: (project: string) => coordinated(project, () => uninstallHooks(project)),
     recoverHooks: (project: string) => coordinated(project, () => recoverHooks(project), true),
@@ -207,4 +231,4 @@ export const recoverCodexHooks = codex.recoverHooks;
 export const installClaudeHooks = claude.installHooks;
 export const uninstallClaudeHooks = claude.uninstallHooks;
 export const recoverClaudeHooks = claude.recoverHooks;
-export const hookAssetPlans = { codex: { install: codex.planInstall, remove: codex.planRemove }, claude: { install: claude.planInstall, remove: claude.planRemove } };
+export const hookAssetPlans = { codex: { install: codex.planInstall, remove: codex.planRemove, recover: codex.planRecovery }, claude: { install: claude.planInstall, remove: claude.planRemove, recover: claude.planRecovery } };

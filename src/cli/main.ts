@@ -1,6 +1,6 @@
 import { resolve, relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { initialize, doctor, recoverInstallation, uninstall, upgrade, registeredPlatforms } from '../core/install.ts';
+import { initialize, doctor, recoverInstallation, uninstall, upgrade, registeredPlatforms, manageProjectHooks } from '../core/install.ts';
 import { validatePackage } from '../schema/index.ts';
 import { createRun, resumeRun, submitRun, sourceIdentity } from '../core/runs.ts';
 import { prepareSite, buildSite } from '../adapters/renderers/site.ts';
@@ -27,8 +27,6 @@ import { prepareRemotion } from '../dependencies/remotion.ts';
 import { buildRemotionVideo } from '../adapters/renderers/remotion.ts';
 import { recordPublication, packOffline, type RendererResult } from '../core/publications.ts';
 import { videoAffectedScenes } from '../core/video-impact.ts';
-import { fileURLToPath } from 'node:url';
-import { installCodexHooks, uninstallCodexHooks, recoverCodexHooks, installClaudeHooks, uninstallClaudeHooks, recoverClaudeHooks } from '../adapters/hosts/hook-install.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
 import { manageRuntimeCapability } from '../dependencies/runtime.ts';
@@ -284,18 +282,7 @@ export async function run(args: string[]) {
         result = await handleLifecycleEvent(root, await readInput('event'));
         break;
       case 'hooks': {
-        const selectedHosts = await registeredPlatforms(root);
-        if (!selectedHosts.length) throw new Error('当前项目尚未初始化，请先运行 pdocs init');
-        const results = [];
-        for (const selected of selectedHosts) {
-        const adapter = selected === 'codex' ? { install: installCodexHooks, remove: uninstallCodexHooks, recover: recoverCodexHooks }
-          : { install: installClaudeHooks, remove: uninstallClaudeHooks, recover: recoverClaudeHooks };
-        if (rest[0] === 'install') results.push(await adapter.install(root, { cli_entry: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) }));
-        else if (rest[0] === 'remove') results.push(await adapter.remove(root));
-        else if (rest[0] === 'recover') results.push(await adapter.recover(root));
-        else throw new Error('显式 Hook 入口支持 install、remove、recover，审核与生效按目标宿主的原生规则处理');
-        }
-        result = { status: 'completed', platforms: selectedHosts, results }; break;
+        result = await manageProjectHooks(root, rest[0] as 'install' | 'remove' | 'recover'); break;
       }
       case 'video-impact':
         if (!option('--changed')) throw new Error('请提供 --changed <变化编号列表>');
