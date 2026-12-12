@@ -37,7 +37,8 @@ test('固定的本地运行环境失效时自动换回校验通过的同锁代�
     await writeFile(journal, JSON.stringify({ schema_version: '1.0', capability: 'site', before_lock: shared, before_pointer: pointer }));
     const resumed = await buildSite(root, resolve('examples/minimal'));
     assert.deepEqual(resumed.recovery, { status: 'recovered', attempts: 1, reason: 'interrupted_runtime_transaction' });
-    assert.equal(await readFile(join(resumed.output, 'index.html'), 'utf8'), validPage);
+    const htmlContent = (html: string) => html.replace(/^Build Date UTC : .*$/m, '');
+    assert.equal(htmlContent(await readFile(join(resumed.output, 'index.html'), 'utf8')), htmlContent(validPage));
     await assert.rejects(access(journal), { code: 'ENOENT' });
 
     await writeFile(join(first.environment.current!.project_root, 'local-change.txt'), '另一份保留内容');
