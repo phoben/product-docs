@@ -67,7 +67,9 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
       selection: { role: internal.role, revision: internal.revision, items: internal.items } };
     const references = internal.items.filter(item => item.target.startsWith('claim_'))
       .map(item => ({ id: item.target, knowledge_revision: internal.revision }));
-    const source = { type: 'selection', ...internal, latest_knowledge_digest: head.snapshots[0].digest };
+    // 操作编号来自已锁定的结论。保持旧版选集指纹，升级后仍可继续发布已有预览。
+    const items = internal.items.map(({ action, ...item }) => item);
+    const source = { type: 'selection', ...internal, items, latest_knowledge_digest: head.snapshots[0].digest };
     return { fingerprint: digest([job, reader, source]), source, material, references };
   }
   const { source } = job;
