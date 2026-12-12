@@ -62,7 +62,7 @@ async function referenceImpact(root: string, current: PublishedRevision, referen
   const selected = claims(current);
   const priorVersions = new Set(references.map(reference => reference.knowledge_revision));
   priorVersions.delete(Number(current.raw.revision));
-  type Path = { path: string[]; reason: string };
+  type Path = { path: string[]; reason: string; version: string };
   const semantic = new Map<number, Map<string, Path[]>>();
   const addPath = (paths: Map<string, Path[]>, id: string, detail: Path) => {
     const items = paths.get(id) ?? [];
@@ -72,12 +72,14 @@ async function referenceImpact(root: string, current: PublishedRevision, referen
   if (priorVersions.size) {
     const { snapshots, failure } = await queryRevisions(root, true);
     if (!snapshots) return { failure };
+    const currentPins = new Map((current.raw.records as KnowledgeRecord[]).map(record => [record.id, digest(record)]));
     for (const baseline of snapshots) {
       const version = Number(baseline.raw.revision);
       if (!priorVersions.has(version) || version >= Number(current.raw.revision)) continue;
       const paths = new Map<string, Path[]>();
       for (const cause of compareKnowledgeImpact(baseline, current).causes) {
-        for (const { id, path } of cause.affected) addPath(paths, id, { path, reason: cause.reason });
+        const version = currentPins.get(cause.changed) ?? current.digest;
+        for (const { id, path } of cause.affected) addPath(paths, id, { path, reason: cause.reason, version });
       }
       semantic.set(version, paths);
     }
@@ -88,8 +90,9 @@ async function referenceImpact(root: string, current: PublishedRevision, referen
   const graph = traceProjection({ ...projection, edges: projection.edges.filter(edge => !edge.valid_time || activeAt(edge.valid_time, at)) });
   const sources = new Map<string, Path[]>();
   for (const change of changes) {
+    const version = digest([change.code, change.current_sha256 ?? null]);
     for (const { id, path } of impactPath(graph, change.id, change.id)) {
-      addPath(sources, id, { path, reason: '业务依据已变化或不可读，须复核' });
+      addPath(sources, id, { path, reason: '业务依据已变化或不可读，须复核', version });
     }
   }
   return { inspect(reference: Reference) {
@@ -121,7 +124,7 @@ export async function artifactImpact(root: string, snapshot?: PublishedRevision)
       const cause = inspect(reference);
       return cause ? [cause] : [];
     });
-    return causes.length ? [{ id, path, title, revision, causes }] : [];
+    return causes.length ? [{ id, path, title, revision, causes, version: digest([revision, causes]) }] : [];
   });
   return { status: 'completed', reminders };
 }

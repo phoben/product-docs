@@ -55,7 +55,7 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
-      '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice|close <编号>',
+      '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
@@ -102,7 +102,7 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
-      prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'], review: [], flow: ['--attempt'],
+      prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'], review: [], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
@@ -220,7 +220,7 @@ export async function run(args: string[]) {
       case 'flow': {
         const { flowCommand } = await import('../core/orchestration/flow.ts');
         const { projectDirectory } = await import('../core/onboard.ts');
-        result = await flowCommand((await projectDirectory(root)).root, rest, option('--attempt'));
+        result = await flowCommand((await projectDirectory(root)).root, rest, option('--attempt'), used.has('--artifacts'));
         break;
       }
       case 'select': case 'media': {

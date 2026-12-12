@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -159,6 +159,7 @@ test('重复认领和并发收尾只生效一次，复制工作区不会接管�
   assert.equal(closing.flatMap(report => report.notifications).length, 1);
   cpSync(join(root, '.product-docs', 'flows'), join(other, '.product-docs', 'flows'), { recursive: true });
   assert.equal(flow(other, 'status').code, 'FLOW_NOT_FOUND');
+  assert.equal(cli(other, 'flow', 'close', 'warehouse', '--artifacts').code, 'FLOW_NOT_FOUND');
   assert.deepEqual(cli(other, 'flow', 'status').flows, []);
 });
 
@@ -177,4 +178,51 @@ test('急件先复用计划中的必要调查，已在清单中的任务可提�
   assert.deepEqual(report.items, items);
   report = flow(root, 'record', { revision: report.revision, id: 'urgent', checkpoint: '已核超收异常', done: true });
   assert.equal(flow(root, 'take').step.id, 'first');
+});
+
+test('续接原清单时直接收尾登记作品的影响，同版只提醒一次，无影响时静默', t => {
+  const root = project(t);
+  const plan = { items: [{ id: 'handoff', goal: '核对仓管挂图', paths: [] }], budget: 2 };
+  const agreement = readFileSync(new URL('../fixtures/ow-03/agreement.md', import.meta.url), 'utf8');
+  const guide = '挂图第 6 页：普通 A 仓超收上限 5%。';
+  const input = (file: string) => join(root, '.product-docs', 'inputs', file);
+  writeFileSync(join(root, 'agreement.md'), agreement);
+  writeFileSync(join(root, 'guide.md'), guide);
+  writeFileSync(input('knowledge.json'), readFileSync(new URL('../fixtures/ow-03/warehouse.json', import.meta.url)));
+  assert.equal(cli(root, 'knowledge', 'save').status, 'completed');
+  mkdirSync(input('artifacts'));
+  writeFileSync(input('artifacts/handoff.json'), JSON.stringify({ items: [{ key: 'guide', title: '收货挂图',
+    path: 'guide.md', stage: 'formal', register: true, references: [{ id: 'claim_eb128569-8afa-4d77-8fea-d6f47126a08f', page: 6 }] }] }));
+  const { receipt } = cli(root, 'artifact', 'plan', 'handoff').items[0];
+  const close = (id = 'warehouse') => cli(root, 'flow', 'close', id, '--artifacts');
+  flow(root, 'start', plan);
+  const originalInput = readFileSync(input('flow-warehouse.json'), 'utf8');
+
+  assert.deepEqual(close().notifications, []);
+  writeFileSync(join(root, 'agreement.md'), agreement.replace('最多超收 5%', '最多超收 10%'));
+  const impact = cli(root, 'impact', '--artifacts').reminders;
+  assert.equal(impact.length, 1);
+  assert.deepEqual(flow(root, 'status').notices, []);
+  assert.deepEqual(flow(root, 'close').notifications, []);
+  const resumed = close();
+  assert.deepEqual(resumed.items, plan.items);
+  assert.equal(resumed.remaining, 2);
+  assert.equal(resumed.notifications.length, 1);
+  assert.equal(resumed.notifications[0].object, receipt.id);
+  assert.equal(resumed.notifications[0].version, impact[0].version);
+  assert.match(resumed.notifications[0].summary, /收货挂图.*第 6 页.*复核/);
+  assert.deepEqual(close().notifications, []);
+  flow(root, 'start', plan, 'later-session');
+  writeFileSync(join(root, 'unrelated.md'), '独立项目说明');
+  assert.deepEqual(close('later-session').notifications, []);
+
+  writeFileSync(join(root, 'agreement.md'), agreement.replace('最多超收 5%', '最多超收 11%'));
+  const newNotice = close().notifications;
+  assert.equal(newNotice.length, 1);
+  assert.notEqual(newNotice[0].version, resumed.notifications[0].version);
+  writeFileSync(join(root, 'agreement.md'), agreement);
+  assert.deepEqual(close().notifications, []);
+  assert.deepEqual(cli(root, 'artifact', 'list').artifacts, [receipt]);
+  assert.equal(readFileSync(join(root, 'guide.md'), 'utf8'), guide);
+  assert.equal(readFileSync(input('flow-warehouse.json'), 'utf8'), originalInput);
 });
