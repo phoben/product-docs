@@ -53,7 +53,7 @@ export function checkReader(maker: Maker, work: Work, restricted: string[]) {
       if (ownerMarker.test(line)) report('OWNER_MARKER', index + 1);
       if (internalMarker.test(line)) report('INTERNAL_MANIFEST', index + 1);
       if (restricted.some(term => line.normalize('NFKC').toLowerCase().includes(term))) report('RESTRICTED_TERM', index + 1);
-      if (!textFile.test(file.path)) continue;
+      if (!textFile.test(file.path) || /\.md$/i.test(file.path) && maker.inspect) continue;
       const links = raw.matchAll(/(<img\b[^>]*?\bsrc|\bhref|\bsrc)\s*=\s*["']([^"']+)["']/gi);
       for (const [, attribute, reference] of links) {
         const [target, fragment] = reference.split('#', 2);
@@ -65,7 +65,7 @@ export function checkReader(maker: Maker, work: Work, restricted: string[]) {
         }
       }
     }
-    if (maker.inspect) diagnostics.push(...maker.inspect(file, paths));
+    if (maker.inspect) diagnostics.push(...maker.inspect(file, paths, restricted));
   }
   return diagnostics;
 }

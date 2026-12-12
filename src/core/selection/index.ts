@@ -20,8 +20,9 @@ type SelectedItem = {
   sources: ReturnType<typeof sourceLocation>[];
   images: { id: string; sha256: string; path: string }[];
 };
+type Mode = { export: boolean; sections?: boolean } | { media: string };
 
-export async function runSelection(root: string, mode: { export: boolean } | { media: string }) {
+export async function runSelection(root: string, mode: Mode) {
   try {
     return await select(root, mode);
   } catch {
@@ -29,7 +30,7 @@ export async function runSelection(root: string, mode: { export: boolean } | { m
   }
 }
 
-async function select(root: string, mode: { export: boolean } | { media: string }) {
+async function select(root: string, mode: Mode) {
   const request = selectionRequest(await readSelectionJson(root, selectInput).catch(() => undefined));
   if (!request) return blocked('INVALID_SELECTION_REQUEST');
   const grant = findGrant(await readSelectionJson(root, grantFile).catch(() => undefined), request.binding);
@@ -73,6 +74,8 @@ async function select(root: string, mode: { export: boolean } | { media: string 
   const diagnostics: { target?: string; code: string; location?: string }[] = [];
   const items: SelectedItem[] = [];
   const materials: string[] = [];
+  const sections: { text: string; images: string[] }[] = [];
+  const useSections = 'sections' in mode && mode.sections;
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
   const modelNamespaces = new Set<string>();
@@ -132,7 +135,8 @@ async function select(root: string, mode: { export: boolean } | { media: string 
     }
     const pin = documents.get(item.document);
     const selected = pin?.markdown_digest === item.sha256 ? await readDocuments(root, [pin]).catch(() => []) : [];
-    const text = selected[0] && readerText(selected[0].markdown);
+    // Markdown 制作需要在已授权正文中识别作者块。一般选集仍只返回普通文本。
+    const text = selected[0] && (useSections ? selected[0].markdown : readerText(selected[0].markdown));
     if (!text) {
       diagnostics.push({ target, code: 'READER_TEXT_UNAVAILABLE', location: item.document });
       continue;
@@ -151,7 +155,8 @@ async function select(root: string, mode: { export: boolean } | { media: string 
       return [];
     });
     if (attachments.length !== attached.length) continue;
-    materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
+    if (useSections) sections.push({ text, images: attachments.map(({ image }) => image.path) });
+    else materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);
     items.push({ target, document: item.document, sha256: item.sha256, sources: [...sources.values()].map(sourceLocation),
@@ -167,7 +172,8 @@ async function select(root: string, mode: { export: boolean } | { media: string 
   const modelPins = raw.models as { core: unknown; workflow?: unknown; domains: { namespace: string }[] };
   const models = { core: modelPins.core, ...(modelPins.workflow && modelNamespaces.has('workflow') ? { workflow: modelPins.workflow } : {}),
     domains: modelPins.domains.filter(item => modelNamespaces.has(item.namespace)) };
-  const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } : { reader: { text, images: readerImages } };
+  const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } :
+    { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics } };
 }

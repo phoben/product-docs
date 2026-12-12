@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import warehouse from '../ow-03/warehouse.json' with { type: 'json' };
 
-const [entry, image] = process.argv.slice(2);
+const [entry, image, selectedDocument] = process.argv.slice(2);
 if (!entry || !image) throw new Error('请传入核心 CLI 路径和题目 PNG 路径');
 const workspace = mkdtempSync(join(tmpdir(), 'OW22-'));
 const project = join(workspace, 'core-project');
@@ -17,7 +17,8 @@ const png = readFileSync(resolve(image));
 const imagePath = 'docs/knowledge/media/receipt.png';
 const binding = { scope: 'receiving', role: '仓管员', purpose: 'training', language: 'zh-CN', product_version: '2026.12',
   revision: 1, valid_at: '2026-12-12T11:00:00Z', known_at: '2026-12-12T11:00:00Z' };
-const text = '普通 A 仓允许超收时，按订单累计数量验收，最多超收 5%，按件向下取整。超出上限时，暂缓确认并联系仓库主管。\n';
+const text = selectedDocument ? readFileSync(resolve(selectedDocument), 'utf8') :
+  '普通 A 仓允许超收时，按订单累计数量验收，最多超收 5%，按件向下取整。超出上限时，暂缓确认并联系仓库主管。\n';
 
 function write(file, value) {
   const path = join(project, file);

@@ -5,13 +5,15 @@ import { reconcileSources } from '../query/reconcile.ts';
 import { activeAt, compareKnowledgeImpact, impactPath } from '../query/semantic-impact.ts';
 import { readRegistry, type Reference } from './store.ts';
 
-export type ReferenceInput = { id: string; page?: number; knowledge_revision?: number };
+export type ReferenceInput = { id: string; page?: number; chapter?: string; knowledge_revision?: number };
 const positive = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
 export function validReferences(value: unknown): value is ReferenceInput[] {
   return Array.isArray(value) && value.every(item => object(item) &&
-    Object.keys(item).every(key => ['id', 'page', 'knowledge_revision'].includes(key)) &&
+    Object.keys(item).every(key => ['id', 'page', 'chapter', 'knowledge_revision'].includes(key)) &&
     typeof item.id === 'string' && item.id.trim() && (item.page === undefined || positive(item.page)) &&
+    (item.chapter === undefined || typeof item.chapter === 'string' && item.chapter.trim() &&
+      item.chapter.length <= 240 && !/[\x00-\x1f\x7f]/.test(item.chapter)) &&
     (item.knowledge_revision === undefined || positive(item.knowledge_revision)));
 }
 
@@ -33,11 +35,12 @@ export async function pinReferences(root: string, inputs: ReferenceInput[]) {
     const knowledge_revision = input.knowledge_revision ?? latest;
     const claim = versions.get(knowledge_revision)?.get(input.id);
     if (!claim) throw new Error('指定知识修订中没有可引用的结论：' + input.id);
-    const slot = JSON.stringify([input.id, input.page ?? null]);
+    const slot = JSON.stringify([input.id, input.page ?? null, input.chapter ?? null]);
     if (seen.has(slot)) throw new Error('同一制品位置的同一业务引用重复');
     seen.add(slot);
     const reference = { id: claim.id, name: claim.name, revision: claim.revision, digest: digest(claim),
-      knowledge_revision, ...(input.page === undefined ? {} : { page: input.page }) };
+      knowledge_revision, ...(input.page === undefined ? {} : { page: input.page }),
+      ...(input.chapter === undefined ? {} : { chapter: input.chapter }) };
     references.push(reference);
     if (input.knowledge_revision === undefined) current.push(reference.digest);
   }

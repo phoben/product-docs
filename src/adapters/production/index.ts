@@ -9,6 +9,7 @@ import { canonicalProjectPath } from '../../core/paths.ts';
 import { runSelection } from '../../core/selection/index.ts';
 import { checkReader, imageExtension, packReader, portablePath, readExpanded, readRegular, sha, writeReader } from './reader.ts';
 import { sampleMaker } from './sample.ts';
+import { markdownMaker } from './markdown.ts';
 import type { Maker, Material, ReaderFile, Work } from './types.ts';
 
 const area = '.product-docs/production';
@@ -24,7 +25,7 @@ const terms = (words: string[]) => words.map(word => word.normalize('NFKC').toLo
 
 type Source = { type: 'selection' } | { type: 'materials'; version: string; text: string; images: { path: string; label: string }[] };
 type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string };
-type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[] };
+type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[]; sectionTargets?: string[] };
 type Lock = { version: 1; input: string; format: string; maker: string; source: object; references: ReferenceInput[] };
 type Preview = Lock & { entry: string; files: string[][] };
 
@@ -48,7 +49,7 @@ function request(raw: unknown): Request {
 
 async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<typeof blocked>> {
   if (job.source.type === 'selection') {
-    const selection = await runSelection(root, { export: false });
+    const selection = await runSelection(root, { export: false, sections: job.format === 'markdown' });
     if (selection.status !== 'completed' || !('reader' in selection) || !selection.reader || !('internal' in selection) || !selection.internal) {
       return blocked('SELECTION_UNAVAILABLE_FOR_PRODUCTION', {
         reason: 'code' in selection ? selection.code : selection.status,
@@ -60,11 +61,11 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
     const { reader, internal } = selection;
     if (reader.images.length > 50) return blocked('TOO_MANY_IMAGES');
     const images = reader.images.map(image => ({ path: image.path, label: image.label, bytes: Buffer.from(image.data_base64, 'base64') }));
-    const material = { text: reader.text, language: internal.language, images };
+    const material = { text: reader.text, language: internal.language, images, sections: reader.sections };
     const references = internal.items.filter(item => item.target.startsWith('claim_'))
       .map(item => ({ id: item.target, knowledge_revision: internal.revision }));
     const source = { type: 'selection', ...internal, latest_knowledge_digest: head.snapshots[0].digest };
-    return { fingerprint: digest([job, reader, source]), source, material, references };
+    return { fingerprint: digest([job, reader, source]), source, material, references, sectionTargets: internal.items.map(item => item.target) };
   }
   const { source } = job;
   const text = await readRegular(root, source.text).catch(() => undefined);
@@ -84,7 +85,7 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
       const sha256 = sha(bytes);
       const location = 'images/' + sha256 + '.' + extension;
       imagePins.push({ path, sha256 });
-      images.set(location, { path: location, label, bytes });
+      images.set(job.format === 'markdown' ? path : location, { path: location, label, bytes, sourcePath: path });
     }
   }
   if (diagnostics.length) return blocked('MATERIAL_UNAVAILABLE', { diagnostics });
@@ -157,10 +158,14 @@ export function production(makers: readonly Maker[]) {
         const lock: Lock = { version: 1, input: frozen.fingerprint, format: maker.format,
           maker: maker.version, source: frozen.source, references: frozen.references };
         await writeJsonOnce(stage, 'input.json', lock);
-        const work = await maker.render(job.title, structuredCloneMaterial(frozen.material));
-        const diagnostics = checkReader(maker, work, job.restricted);
+        const work = await maker.render(job.title, structuredCloneMaterial(frozen.material), job.restricted);
+        const diagnostics = work.diagnostics?.length ? work.diagnostics : checkReader(maker, work, job.restricted);
         if (diagnostics.length) return blocked('READER_CHECK_FAILED', { diagnostics });
-        const refs = work.materialPage === undefined ? [] : frozen.references.map(ref => ({ ...ref, page: work.materialPage }));
+        const { chapterByMaterial } = work;
+        const refs = chapterByMaterial ? frozen.references.flatMap(ref => {
+          const chapter = chapterByMaterial[frozen.sectionTargets?.indexOf(ref.id) ?? -1];
+          return chapter ? [{ ...ref, chapter }] : [];
+        }) : work.materialPage === undefined ? [] : frozen.references.map(ref => ({ ...ref, page: work.materialPage }));
         await pinReferences(root, refs);
         await mkdir(join(stage, 'reader'));
         await writeReader(join(stage, 'reader'), work.files);
@@ -182,7 +187,7 @@ export function production(makers: readonly Maker[]) {
     const refs = await pinReferences(root, prior.references);
     const referencesCurrent = () => referencesStillCurrent(root, refs.references, refs.references.map(ref => ref.digest));
     if (!await referencesCurrent()) return blocked('REFERENCE_INVALID', {
-      preview: previousEntry, diagnostics: prior.references.map(ref => ({ file: prior.entry, page: ref.page, reference: ref.id })),
+      preview: previousEntry, diagnostics: prior.references.map(ref => ({ file: prior.entry, page: ref.page, chapter: ref.chapter, reference: ref.id })),
     });
 
     const target = await canonicalProjectPath(root, delivery(id));
@@ -231,4 +236,4 @@ function structuredCloneMaterial(material: Material): Material {
   return { ...material, images: material.images.map(image => ({ ...image, bytes: Buffer.from(image.bytes) })) };
 }
 
-export const productionCommand = production([sampleMaker]);
+export const productionCommand = production([sampleMaker, markdownMaker]);
