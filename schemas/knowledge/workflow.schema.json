@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "ids": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" }
+    },
+    "role": {
+      "type": "object",
+      "required": ["domain"],
+      "properties": {
+        "domain": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "required": ["role_id", "subject", "warehouse", "action_ids", "valid_time"],
+      "properties": {
+        "role_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "subject": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "warehouse": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "action_ids": { "$ref": "#/$defs/ids" },
+        "valid_time": { "$ref": "urn:ontowick:knowledge:project#/$defs/interval" },
+        "revoked_at": { "$ref": "urn:ontowick:knowledge:project#/$defs/instant" }
+      }
+    },
+    "workflow_state": { "type": "object" },
+    "workflow": {
+      "type": "object",
+      "required": ["start_state", "end_states", "states", "field_links", "authorization_coverage", "transitions"],
+      "properties": {
+        "start_state": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "end_states": { "$ref": "#/$defs/ids" },
+        "states": { "$ref": "#/$defs/ids" },
+        "field_links": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["from", "to"], "additionalProperties": false,
+            "properties": {
+              "from": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" },
+              "to": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" }
+            }
+          }
+        },
+        "authorization_coverage": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["warehouse", "action_id", "default", "valid_time"], "additionalProperties": false,
+            "properties": {
+              "warehouse": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+              "action_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+              "default": { "const": "deny" },
+              "valid_time": { "$ref": "urn:ontowick:knowledge:project#/$defs/interval" }
+            }
+          }
+        },
+        "transitions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/transition" } }
+      }
+    },
+    "scalar": { "anyOf": [{ "type": "boolean" }, { "type": "number" }, { "type": "string" }] },
+    "transition": {
+      "type": "object",
+      "required": ["key", "from", "to", "action_id", "role_id", "when", "effects", "handoff"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" },
+        "from": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "to": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "action_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "role_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "when": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["field", "equals"], "additionalProperties": false,
+            "properties": {
+              "field": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" },
+              "equals": { "$ref": "#/$defs/scalar" }
+            }
+          }
+        },
+        "effects": { "type": "array", "items": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" } },
+        "handoff": { "anyOf": [{ "$ref": "urn:ontowick:knowledge:project#/$defs/identity" }, { "type": "null" }] },
+        "exit_condition": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" }
+      }
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actor", "warehouse", "case_id", "state_id", "action_id", "at", "operation_key", "fields"],
+      "properties": {
+        "actor": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "warehouse": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "case_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "state_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "action_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "at": { "$ref": "urn:ontowick:knowledge:project#/$defs/instant" },
+        "operation_key": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "fields": {
+          "type": "object",
+          "propertyNames": { "$ref": "urn:ontowick:knowledge:project#/$defs/identifier" },
+          "additionalProperties": { "$ref": "#/$defs/scalar" }
+        }
+      }
+    },
+    "operation_event": {
+      "type": "object",
+      "required": ["authorization_id", "actor", "action_id", "warehouse", "case_id", "occurred_at", "operation_key"],
+      "properties": {
+        "authorization_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "actor": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "action_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/identity" },
+        "warehouse": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "case_id": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" },
+        "occurred_at": { "$ref": "urn:ontowick:knowledge:project#/$defs/instant" },
+        "operation_key": { "$ref": "urn:ontowick:knowledge:project#/$defs/name" }
+      }
+    }
+  }
+}

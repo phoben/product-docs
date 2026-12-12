@@ -4,11 +4,14 @@ import { join } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
 import { validatePackage } from '../../schema/index.ts';
-import { coreModel, digest, object, validateKnowledge, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
+import { coreModel, digest, object, parseWorkflowTrace, validateKnowledge, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
+import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
+import { traceOperation } from './trace.ts';
 
 const revisions = 'docs/knowledge/revisions';
 const versionFile = (revision: number) => String(revision).padStart(16, '0') + '.json';
 const core = { ...coreModel, digest: digest(coreModel) };
+const workflow = { namespace: 'workflow', version: '1.0', digest: digest(workflowSchema) };
 
 function blocked(code: string, target: string, location: string, message: string) {
   return rejected([{ code, target, location, message }]);
@@ -31,6 +34,7 @@ async function listRevisions(root: string) {
 function pins(data: ProjectData) {
   return {
     core,
+    ...(data.records.some(record => object(record) && isWorkflowKind(record.kind)) ? { workflow } : {}),
     domains: (data.domains as Domain[]).map(model => ({ namespace: model.namespace, version: model.version, digest: digest(model) })),
   };
 }
@@ -69,9 +73,12 @@ async function readLegacy(root: string, identity?: string) {
   return record ? { ...summary, record } : blocked('OBJECT_NOT_FOUND', identity, '/records', '在旧版资料中未找到该编号');
 }
 
-export async function readKnowledge(root: string, identity?: string) {
+export async function readKnowledge(root: string, identity?: string, options?: { trace: unknown }) {
   const file = (await listRevisions(root)).at(-1);
-  if (!file) return readLegacy(root, identity);
+  if (!file) {
+    if (options) return blocked('WORKFLOW_NOT_FOUND', identity ?? 'project', '/records', '项目尚无已采纳的流程资料');
+    return readLegacy(root, identity);
+  }
   const revision = await readRevision(root, file);
   if (revision.failure) return revision.failure;
   const data = revision.raw;
@@ -81,6 +88,15 @@ export async function readKnowledge(root: string, identity?: string) {
     return blocked('MODEL_PIN_MISMATCH', file, revision.location, '通用或领域定义与该修订的版本摘要不符');
   }
   const summary = { status: 'completed', schema_version: data.schema_version, project_id: data.project_id, revision: data.revision, digest: revision.digest, models: data.models };
+  if (options) {
+    const workflow = validation.workflow.workflow(identity ?? '');
+    if (!workflow || workflow.lifecycle !== 'active') {
+      return blocked('WORKFLOW_NOT_FOUND', identity ?? 'project', '/records', '未找到可追踪的有效流程');
+    }
+    const parsed = parseWorkflowTrace(options.trace, workflow.id);
+    if (parsed.diagnostics) return rejected(parsed.diagnostics);
+    return { ...summary, trace: traceOperation(validation.workflow, workflow, parsed.request) };
+  }
   if (!identity) return { ...summary, inventory: data.inventory, records: data.records };
   const record = validation.records.get(identity);
   if (!record) return blocked('OBJECT_NOT_FOUND', identity, '/records', '在当前知识修订中未找到该编号');
@@ -88,6 +104,8 @@ export async function readKnowledge(root: string, identity?: string) {
   return {
     ...summary, record, normalized: validation.normalized.get(identity),
     evidence: claim?.evidence_ids.map(id => validation.evidence.get(id)),
+    operation: validation.workflow.history(identity),
+    workflow: validation.workflow.graph(identity),
   };
 }
 

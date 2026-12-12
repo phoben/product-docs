@@ -1,0 +1,13 @@
+{
+  "actor": "人员甲",
+  "warehouse": "A",
+  "state_id": "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+  "action_id": "action_affbd421-60cc-4cf0-91c9-000000000001",
+  "case_id": "入库样例-001",
+  "at": "2026-12-01T01:30:00Z",
+  "operation_key": "新审核-001",
+  "fields": {
+    "quality": "passed",
+    "expected_warehouse": "A"
+  }
+}

@@ -64,7 +64,7 @@
       "required": ["schema_version", "kind", "id", "name", "revision", "lifecycle"],
       "properties": {
         "schema_version": { "const": "2.0" },
-        "kind": { "enum": ["action", "claim", "evidence"] },
+        "kind": { "enum": ["action", "claim", "evidence", "role", "authorization", "operation_event", "workflow_state", "workflow"] },
         "id": { "$ref": "#/$defs/identity" },
         "name": { "$ref": "#/$defs/name" },
         "revision": { "$ref": "#/$defs/whole" },

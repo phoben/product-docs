@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Ajv } from 'ajv';
 import { canonicalProjectPath } from '../core/paths.ts';
+import { isWorkflowKind, WorkflowModel, workflowKinds, workflowSchema, type TraceRequest } from './workflow.ts';
 
 // 此版本是已保存知识的解释契约，变更定义时保留原版本。
 export const coreModel = {
@@ -11,7 +12,7 @@ export const coreModel = {
 } as const;
 
 type RecordData = Record<string, unknown>;
-type KnowledgeRecord = RecordData & { id: string; kind: string; revision: number; lifecycle: string };
+export type KnowledgeRecord = RecordData & { id: string; kind: string; revision: number; lifecycle: string };
 type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
   conditions: RecordData; perspective: string; valid_time: Interval; record_time: Interval; evidence_ids: string[];
@@ -33,9 +34,15 @@ export type Diagnostic = { code: string; target: string; location: string; messa
 
 const schema = JSON.parse(await readFile(new URL('../../schemas/knowledge/project.schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv({ allErrors: true });
+const projectSchemaId = 'urn:ontowick:knowledge:project', workflowSchemaId = 'urn:ontowick:knowledge:workflow';
+ajv.addSchema(schema, projectSchemaId);
+ajv.addSchema(workflowSchema, workflowSchemaId);
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
 for (const name of ['project', 'domain', 'record', 'claim', 'evidence', 'ratio']) {
-  validators.set(name, ajv.compile({ ...schema, $ref: '#/$defs/' + name }));
+  validators.set(name, ajv.compile({ $ref: projectSchemaId + '#/$defs/' + name }));
+}
+for (const name of [...workflowKinds, 'trace']) {
+  validators.set(name, ajv.compile({ $ref: workflowSchemaId + '#/$defs/' + name }));
 }
 
 export function object(value: unknown): value is RecordData {
@@ -56,6 +63,21 @@ function instant(value: string) {
   const midnight = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(+midnight) || midnight.toISOString().slice(0, 10) !== date || value.slice(11, 13) === '24') return NaN;
   return Date.parse(value);
+}
+
+export function parseWorkflowTrace(value: unknown, target: string) {
+  const validate = validators.get('trace')!;
+  if (!validate(value)) {
+    return { diagnostics: (validate.errors ?? []).map(error => ({
+      code: 'INVALID_TRACE_INPUT', target, location: error.instancePath || '/',
+      message: '追踪输入格式不合法：' + (error.params.missingProperty ?? error.params.additionalProperty ?? error.keyword),
+    })) };
+  }
+  const request = value as TraceRequest;
+  if (!Number.isFinite(instant(request.at))) {
+    return { diagnostics: [{ code: 'INVALID_TIME', target, location: '/at', message: '追踪时刻不合法' }] };
+  }
+  return { request };
 }
 
 function validInterval(interval: Interval) {
@@ -91,7 +113,8 @@ export async function validateKnowledge(root: string, raw: unknown) {
   const normalized = new Map<string, ReturnType<typeof normalize>>();
   const domains = new Map<string, Domain>();
   const predicates = new Map<string, { domain: Domain; definition: Predicate }>();
-  const result = { diagnostics, records, claims, evidence, normalized };
+  const workflow = new WorkflowModel();
+  const result = { diagnostics, records, claims, evidence, normalized, workflow };
   if (!shape('project', raw, 'project', '')) return result;
   const data = raw as ProjectData;
 
@@ -155,7 +178,9 @@ export async function validateKnowledge(root: string, raw: unknown) {
     records.set(record.id, record);
     if (record.kind === 'claim' && shape('claim', record, target, location)) claims.set(record.id, record as Claim);
     if (record.kind === 'evidence' && shape('evidence', record, target, location)) evidence.set(record.id, record as Evidence);
+    if (isWorkflowKind(record.kind) && shape(record.kind, record, target, location)) workflow.add(record, location);
   }
+  workflow.validate(records, instant, report);
 
   for (const item of expected.values()) {
     if (!seen.has(item.id)) report('MISSING_TARGET', item.key, '/inventory', '未找到应检对象');

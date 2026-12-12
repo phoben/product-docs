@@ -1,0 +1,219 @@
+{
+  "schema_version": "2.0",
+  "base_digest": null,
+  "project_id": "project_affbd421-60cc-4cf0-91c9-000000000001",
+  "inventory": [],
+  "domains": [],
+  "records": [
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "action_affbd421-60cc-4cf0-91c9-000000000001",
+      "kind": "action",
+      "name": "审核入库"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "role_affbd421-60cc-4cf0-91c9-000000000002",
+      "kind": "role",
+      "name": "临时审核员",
+      "domain": "warehouse"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "authorization_affbd421-60cc-4cf0-91c9-000000000003",
+      "kind": "authorization",
+      "name": "A 仓临时审核授权",
+      "role_id": "role_affbd421-60cc-4cf0-91c9-000000000002",
+      "subject": "人员甲",
+      "warehouse": "A",
+      "action_ids": [
+        "action_affbd421-60cc-4cf0-91c9-000000000001",
+        "action_affbd421-60cc-4cf0-91c9-000000000002"
+      ],
+      "valid_time": {
+        "from": "2026-12-01T08:00:00+08:00",
+        "to": "2026-12-02T08:00:00+08:00"
+      }
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "operation_event_affbd421-60cc-4cf0-91c9-000000000004",
+      "kind": "operation_event",
+      "name": "A 仓入库审核成功",
+      "authorization_id": "authorization_affbd421-60cc-4cf0-91c9-000000000003",
+      "actor": "人员甲",
+      "action_id": "action_affbd421-60cc-4cf0-91c9-000000000001",
+      "warehouse": "A",
+      "case_id": "入库样例-001",
+      "occurred_at": "2026-12-01T10:00:00+08:00",
+      "operation_key": "审核-001"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "action_affbd421-60cc-4cf0-91c9-000000000002",
+      "kind": "action",
+      "name": "撤回入库审核"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "action_affbd421-60cc-4cf0-91c9-000000000003",
+      "kind": "action",
+      "name": "财务确认"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "role_affbd421-60cc-4cf0-91c9-000000000003",
+      "kind": "role",
+      "name": "财务记账员",
+      "domain": "finance"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+      "kind": "workflow_state",
+      "name": "待审核"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "workflow_state_affbd421-60cc-4cf0-91c9-000000000002",
+      "kind": "workflow_state",
+      "name": "库存已增加"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "workflow_state_affbd421-60cc-4cf0-91c9-000000000003",
+      "kind": "workflow_state",
+      "name": "财务已接收"
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "workflow_affbd421-60cc-4cf0-91c9-000000000001",
+      "kind": "workflow",
+      "name": "入库到财务交接",
+      "start_state": "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+      "end_states": [
+        "workflow_state_affbd421-60cc-4cf0-91c9-000000000003"
+      ],
+      "states": [
+        "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+        "workflow_state_affbd421-60cc-4cf0-91c9-000000000002",
+        "workflow_state_affbd421-60cc-4cf0-91c9-000000000003"
+      ],
+      "field_links": [
+        {
+          "from": "warehouse",
+          "to": "expected_warehouse"
+        },
+        {
+          "from": "expected_warehouse",
+          "to": "posting_warehouse"
+        }
+      ],
+      "authorization_coverage": [
+        {
+          "warehouse": "A",
+          "action_id": "action_affbd421-60cc-4cf0-91c9-000000000001",
+          "default": "deny",
+          "valid_time": {
+            "from": "2026-12-01T00:00:00Z",
+            "to": "2026-12-03T00:00:00Z"
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "key": "approve",
+          "from": "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+          "to": "workflow_state_affbd421-60cc-4cf0-91c9-000000000002",
+          "action_id": "action_affbd421-60cc-4cf0-91c9-000000000001",
+          "role_id": "role_affbd421-60cc-4cf0-91c9-000000000002",
+          "when": [
+            {
+              "field": "quality",
+              "equals": "passed"
+            }
+          ],
+          "effects": [
+            "增加可用库存"
+          ],
+          "handoff": "role_affbd421-60cc-4cf0-91c9-000000000003"
+        },
+        {
+          "key": "withdraw",
+          "from": "workflow_state_affbd421-60cc-4cf0-91c9-000000000002",
+          "to": "workflow_state_affbd421-60cc-4cf0-91c9-000000000001",
+          "action_id": "action_affbd421-60cc-4cf0-91c9-000000000002",
+          "role_id": "role_affbd421-60cc-4cf0-91c9-000000000002",
+          "when": [
+            {
+              "field": "finance_status",
+              "equals": "unposted"
+            }
+          ],
+          "effects": [
+            "冲回可用库存"
+          ],
+          "handoff": "role_affbd421-60cc-4cf0-91c9-000000000002"
+        },
+        {
+          "key": "confirm",
+          "from": "workflow_state_affbd421-60cc-4cf0-91c9-000000000002",
+          "to": "workflow_state_affbd421-60cc-4cf0-91c9-000000000003",
+          "action_id": "action_affbd421-60cc-4cf0-91c9-000000000003",
+          "role_id": "role_affbd421-60cc-4cf0-91c9-000000000003",
+          "when": [
+            {
+              "field": "finance_status",
+              "equals": "posted"
+            }
+          ],
+          "effects": [
+            "确认财务交接"
+          ],
+          "handoff": null,
+          "exit_condition": "财务已记账"
+        }
+      ]
+    },
+    {
+      "schema_version": "2.0",
+      "revision": 1,
+      "lifecycle": "active",
+      "id": "authorization_affbd421-60cc-4cf0-91c9-000000000006",
+      "kind": "authorization",
+      "name": "A 仓财务确认授权",
+      "role_id": "role_affbd421-60cc-4cf0-91c9-000000000003",
+      "subject": "人员乙",
+      "warehouse": "A",
+      "action_ids": [
+        "action_affbd421-60cc-4cf0-91c9-000000000003"
+      ],
+      "valid_time": {
+        "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-03T00:00:00Z"
+      }
+    }
+  ]
+}
