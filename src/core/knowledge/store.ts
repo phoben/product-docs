@@ -5,6 +5,7 @@ import { documentationDirectory } from '../config.ts';
 import { validatePackage } from '../../schema/index.ts';
 import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
+import type { EvidenceTrace } from '../../schema/knowledge-evidence.ts';
 import { traceOperation } from './trace.ts';
 import { declarations, type ScopeProgress } from './declarations.ts';
 import { prepareMarkdown, publishMarkdown, readDocuments, type DocumentPin } from './markdown.ts';
@@ -174,7 +175,10 @@ export async function inspectQueryRevision(root: string, snapshot: PublishedRevi
   }
 }
 
-export async function replayKnowledge(root: string, id: string, request: ReplayRequest, snapshots?: PublishedRevision[]) {
+export async function replayKnowledge(root: string, id: string, request: ReplayRequest, options?: {
+  snapshots: PublishedRevision[];
+  projectTrace?: (snapshot: PublishedRevision, trace: EvidenceTrace) => EvidenceTrace | undefined;
+}) {
   const invalid = validateReplayRequest(id, request);
   if (invalid) return invalid;
   const validAt = knowledgeInstant(request.valid_at);
@@ -182,6 +186,7 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
   const { conditions } = request;
   const query = { id, ...request };
   const unknown = (reason: string, location?: string) => ({ status: 'completed', answer: 'unknown' as const, query, reason, ...(location ? { location } : {}) });
+  let snapshots = options?.snapshots;
   if (!snapshots) {
     const history = await queryRevisions(root, true);
     if (history.failure) {
@@ -222,7 +227,8 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
   const validation = await validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false });
   const issues = validation.diagnostics.filter(item => !item.affected_claims || item.affected_claims.includes(id));
   if (issues.length) return { ...unknown('historical_evidence_unavailable', snapshot.location), diagnostics: issues };
-  const trace = validation.evidenceTraces.get(id);
+  const originalTrace = validation.evidenceTraces.get(id);
+  const trace = originalTrace && options?.projectTrace ? options.projectTrace(snapshot, originalTrace) : originalTrace;
   if (!trace?.links.some(link => link.relation === 'supports' && link.perspective === claim.perspective) ||
       trace.links.some(link => link.materials.some(source => knowledgeInstant(source.collected_at) > knownAt))) {
     return unknown('historical_evidence_unavailable', snapshot.location);

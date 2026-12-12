@@ -38,7 +38,7 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
     }
     return {
       close: () => index.close(),
-      projection: (snapshot: PublishedRevision) => readProjection(index, snapshot.digest, false),
+      projection: (snapshot: PublishedRevision, includeFields = false) => readProjection(index, snapshot.digest, includeFields),
       matches(snapshot: PublishedRevision, query: string): Match[] {
         if (!query) return index.prepare('SELECT id FROM records WHERE snapshot = ?').all(snapshot.digest)
           .map(row => ({ id: String(row.id), rank: 5 }));

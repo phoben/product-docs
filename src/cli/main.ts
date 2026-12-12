@@ -69,6 +69,7 @@ export async function run(args: string[]) {
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
       '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
+      '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
@@ -79,14 +80,17 @@ export async function run(args: string[]) {
     const docsDirectory = () => documentationDirectory(root);
     const revisionFlags = ['--revision', '--domain'];
     const timeFlags = ['--valid-at', '--known-at', '--conditions'];
+    const answerFlags = ['--purpose', '--role', '--max-tokens', '--cursor'];
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
-      overview: ['--revision'], roles: revisionFlags, flows: revisionFlags, glossary: revisionFlags,
-      search: [...revisionFlags, ...timeFlags], rules: [...revisionFlags, ...timeFlags], locate: [...revisionFlags, ...timeFlags],
+      overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
+      flows: [...revisionFlags, ...answerFlags], glossary: [...revisionFlags, ...answerFlags],
+      search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags],
+      locate: [...revisionFlags, ...timeFlags, ...answerFlags],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -185,13 +189,18 @@ export async function run(args: string[]) {
           throw new Error('--revision 须为正整数知识修订号');
         }
         const validAt = option('--valid-at'), knownAt = option('--known-at'), conditions = option('--conditions');
+        const purpose = option('--purpose'), maxTokens = option('--max-tokens'), cursor = option('--cursor');
+        if (purpose !== undefined && purpose !== 'development' && purpose !== 'delivery') throw new Error('查询用途须为 development 或 delivery');
+        if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
+        if ((maxTokens || cursor) && Boolean(validAt) !== Boolean(knownAt)) throw new Error('历史续查须同时固定业务时点和记录时点');
         if (revision && (validAt || knownAt || conditions)) throw new Error('请在固定知识修订和双时间查询中选择一种');
         if (conditions && !validAt && !knownAt) throw new Error('--conditions 须与历史时点一起使用');
         const now = new Date().toISOString();
-        const { queryKnowledge } = await import('../core/query/index.ts');
+        const { queryLocalKnowledge } = await import('../core/query/index.ts');
         const kinds: Record<string, string> = { rules: 'claim', roles: 'role', flows: 'workflow', glossary: 'term' };
-        result = await queryKnowledge(root, {
+        result = await queryLocalKnowledge(root, {
           text, kind: kinds[command], domain: option('--domain'), overview: command === 'overview', locate: command === 'locate',
+          purpose, role: option('--role'), maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor,
           revision: revision === undefined ? undefined : Number(revision),
           time: validAt || knownAt ? { valid_at: validAt ?? now, known_at: knownAt ?? now,
             conditions: conditions === undefined ? undefined : JSON.parse(conditions) } : undefined,

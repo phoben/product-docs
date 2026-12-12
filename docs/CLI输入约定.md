@@ -38,6 +38,21 @@
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
 
+## 检索用途与续查
+
+```powershell
+ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 800 --json
+ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 1600 --cursor $cursor --json
+```
+
+开发视图显示当前授权范围内的条件、依据和冲突。读者视图使用 `--purpose delivery`，材料须经可信宿主批准。请求中的 `--role` 只能缩小宿主已授予的范围。直接运行 CLI 时，开发、维护和原始回放使用本机账号的文件访问权限。独立 CLI 没有读者授权时，读者视图返回空结果。
+
+宿主接入时调用 `queryKnowledge(root, request, host)`（构建后位于 `dist/core/query/index.js`）。宿主在用户请求之外固定项目目录和调用者身份，按对象编号及修订提供 `records`、已审读者材料 `delivery` 和可选的 `roles`。完整正文、别名、来源路径和定位器都属于该修订的授权范围，须在授权前核对。游标使用宿主专用的至少 32 字节密钥 `cursorKey`。权限调整时更新 `permissionVersion`，并传入适用的 `sourceVersions` 和 `checkProfile`。受限调用者通过此查询入口检索和回放。
+
+`budget.estimated_tokens` 按完整紧凑 JSON 的 UTF-8 字节数除以 3 后向上取整。输出优先保留完整的适用条件、反例、冲突、时效和依据，可省略较长的描述和扩展关系。`total` 只统计可见命中。使用 `next_cursor` 继续读取，使用 `detail_cursor` 以更大的预算查看当前页详情。预算连一条完整摘要也放不下时，只返回精简状态和续查位置，此时状态本身可能超过预算。
+
+续查时保留原问题、用途、角色和查询范围，可以提高预算。历史续查须同时固定 `--valid-at` 和 `--known-at`。游标失效后重新发起原问题。对于带预算的 `overview`，`results` 按行返回可见的领域、来源、统计或范围条目。
+
 ## 固定来源与恢复任务
 
 在 `product-docs.config.json` 的 `sources` 中，可给某个来源登记需要读取的业务目录。例如，服务代码位于 `backend`，业务规则放在 `backend/rules/out` 时，使用以下配置。
