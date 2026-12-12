@@ -33,7 +33,7 @@ const internalMarker = /\.product-docs(?:[\\/]|\b)|(?:selection-grants|publicati
 const privateFile = /(?:^|\/)(?:publication|maintenance|storyboard|receipt|selection-grants|internal(?:-manifest)?)\.(?:json|txt|html)$/i;
 const textFile = /\.(?:html?|md|txt|css|js|json|svg|xml|csv|vtt|srt)$/i;
 
-export function checkReader(maker: Maker, work: Work, restricted: string[]) {
+export async function checkReader(maker: Maker, work: Work, restricted: string[]) {
   const paths = new Set(work.files.map(file => file.path));
   const diagnostics: Diagnostic[] = [];
   if (!paths.has(work.entry)) diagnostics.push({ code: 'ENTRY_MISSING', file: work.entry });
@@ -65,7 +65,7 @@ export function checkReader(maker: Maker, work: Work, restricted: string[]) {
         }
       }
     }
-    if (maker.inspect) diagnostics.push(...maker.inspect(file, paths));
+    if (maker.inspect) diagnostics.push(...await maker.inspect(file, paths, restricted));
   }
   return diagnostics;
 }

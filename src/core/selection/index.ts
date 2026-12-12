@@ -21,7 +21,9 @@ type SelectedItem = {
   images: { id: string; sha256: string; path: string }[];
 };
 
-export async function runSelection(root: string, mode: { export: boolean } | { media: string }) {
+type SelectionMode = { export: boolean; sections?: true } | { media: string };
+
+export async function runSelection(root: string, mode: SelectionMode) {
   try {
     return await select(root, mode);
   } catch {
@@ -29,7 +31,7 @@ export async function runSelection(root: string, mode: { export: boolean } | { m
   }
 }
 
-async function select(root: string, mode: { export: boolean } | { media: string }) {
+async function select(root: string, mode: SelectionMode) {
   const request = selectionRequest(await readSelectionJson(root, selectInput).catch(() => undefined));
   if (!request) return blocked('INVALID_SELECTION_REQUEST');
   const grant = findGrant(await readSelectionJson(root, grantFile).catch(() => undefined), request.binding);
@@ -73,6 +75,7 @@ async function select(root: string, mode: { export: boolean } | { media: string 
   const diagnostics: { target?: string; code: string; location?: string }[] = [];
   const items: SelectedItem[] = [];
   const materials: string[] = [];
+  const sections: { text: string; images: string[] }[] = [];
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
   const modelNamespaces = new Set<string>();
@@ -150,7 +153,8 @@ async function select(root: string, mode: { export: boolean } | { media: string 
       });
       return [];
     });
-    if (attachments.length !== attached.length) continue;
+    if (attachments.length !== attached.length && !('sections' in mode && mode.sections)) continue;
+    if ('sections' in mode && mode.sections) sections.push({ text, images: [...new Set(attachments.map(({ image }) => image.path))] });
     materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);
@@ -168,6 +172,6 @@ async function select(root: string, mode: { export: boolean } | { media: string 
   const models = { core: modelPins.core, ...(modelPins.workflow && modelNamespaces.has('workflow') ? { workflow: modelPins.workflow } : {}),
     domains: modelPins.domains.filter(item => modelNamespaces.has(item.namespace)) };
   const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } : { reader: { text, images: readerImages } };
-  return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
+  return { status: diagnostics.length ? 'partial' : 'completed', ...reader, ...('sections' in mode && mode.sections ? { sections } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics } };
 }
