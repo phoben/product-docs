@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
 import { validatePackage } from '../../schema/index.ts';
-import { coreModel, digest, object, parseWorkflowTrace, validateKnowledge, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
+import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import { traceOperation } from './trace.ts';
 import { declarations, type ScopeProgress } from './declarations.ts';
@@ -131,6 +131,77 @@ export async function readKnowledge(root: string, identity?: string, options?: {
 }
 
 const failed = (...args: Parameters<typeof blocked>) => ({ failure: blocked(...args) });
+
+type ReplayRequest = { valid_at: string; known_at: string; conditions?: unknown };
+type PublishedRevision = { raw: Record<string, unknown>; digest: string; location: string };
+
+export async function replayKnowledge(root: string, id: string, request: ReplayRequest) {
+  const validAt = knowledgeInstant(request.valid_at);
+  const knownAt = knowledgeInstant(request.known_at);
+  if (!Number.isFinite(validAt)) return blocked('INVALID_TIME', id, '/valid_at', '业务时点须是带时区的有效时间');
+  if (!Number.isFinite(knownAt)) return blocked('INVALID_TIME', id, '/known_at', '知识记录时点须是带时区的有效时间');
+  const { conditions } = request;
+  if (conditions !== undefined && (!object(conditions) || Object.values(conditions).some(value => typeof value !== 'string' || !value.trim()))) {
+    return blocked('INVALID_REPLAY_CONDITIONS', id, '/conditions', '回放条件须为限定项名称及取值组成的对象');
+  }
+  const query = { id, ...request };
+  const unknown = (reason: string, location?: string) => ({ status: 'completed', answer: 'unknown', query, reason, ...(location ? { location } : {}) });
+  const files = await listRevisions(root);
+  let previousDigest: string | null = null;
+  let previousClaim: Claim | undefined;
+  let selected: { claim: Claim; snapshot: PublishedRevision; to: string | null } | undefined;
+  for (const [index, file] of files.entries()) {
+    const snapshot = await readRevision(root, file);
+    if (snapshot.failure || file !== versionFile(index + 1) || snapshot.raw.previous_digest !== previousDigest) {
+      return unknown('history_gap', revisions + '/' + versionFile(index + 1));
+    }
+    previousDigest = snapshot.digest;
+    const claim = (snapshot.raw.records as Claim[]).find(item => item.id === id && item.kind === 'claim');
+    // 同一结论修订沿用首次采纳时的快照和依据。
+    if (!claim || claim.revision === previousClaim?.revision) continue;
+    const begin = knowledgeInstant(claim.record_time.from);
+    if (previousClaim && begin <= knowledgeInstant(previousClaim.record_time.from) && begin <= knownAt) {
+      return unknown('record_time_conflict', snapshot.location);
+    }
+    previousClaim = claim;
+    if (begin <= knownAt) {
+      selected = { claim, snapshot, to: claim.record_time.to };
+    } else if (selected && (selected.to === null || knowledgeInstant(selected.to) > begin)) {
+      selected.to = claim.record_time.from;
+    }
+  }
+  if (!selected || selected.to !== null && knownAt >= knowledgeInstant(selected.to)) return unknown('no_record_at_time');
+  const { claim, snapshot, to } = selected;
+  if (claim.lifecycle !== 'active' || conditions && !matchesScope(claim.conditions, conditions)) return unknown('no_applicable_record');
+  const effective = claim.valid_time;
+  if ('state' in effective) return unknown('valid_time_unknown', snapshot.location);
+  if (validAt < knowledgeInstant(effective.from) || effective.to !== null && validAt >= knowledgeInstant(effective.to)) {
+    return unknown('no_applicable_record');
+  }
+  if (!object(snapshot.raw.models) || digest(snapshot.raw.models) !== digest(pins(snapshot.raw as unknown as ProjectData))) {
+    return unknown('history_gap', snapshot.location);
+  }
+  // 历史查询核对已登记的依据链，工作区中的同名文件可能属于别的来源版本。
+  const validation = await validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false });
+  const issues = validation.diagnostics.filter(item => !item.affected_claims || item.affected_claims.includes(id));
+  if (issues.length) return { ...unknown('historical_evidence_unavailable', snapshot.location), diagnostics: issues };
+  const trace = validation.evidenceTraces.get(id);
+  if (!trace?.links.some(link => link.relation === 'supports' && link.perspective === claim.perspective) ||
+      trace.links.some(link => link.materials.some(source => knowledgeInstant(source.collected_at) > knownAt))) {
+    return unknown('historical_evidence_unavailable', snapshot.location);
+  }
+  return {
+    ...receipt(snapshot.raw, snapshot.digest), answer: 'known', query, location: snapshot.location,
+    record: { ...claim, record_time: { ...claim.record_time, to } },
+    evidence_trace: trace,
+  };
+}
+
+function matchesScope(scope: Record<string, unknown>, requested: Record<string, unknown>) {
+  return Object.entries(requested).every(([key, value]) => Object.hasOwn(scope, key) &&
+    (scope[key] === value || object(scope[key]) && scope[key].mode === 'any')) &&
+    Object.entries(scope).every(([key, value]) => typeof value !== 'string' || Object.hasOwn(requested, key));
+}
 
 async function prepareKnowledge(root: string, candidate: unknown, submissionId?: string) {
   if (!object(candidate) || candidate.schema_version !== '2.0') return failed('UNKNOWN_VERSION', 'project', '/schema_version', '请提供 2.0 知识候选');

@@ -22,6 +22,7 @@
 | knowledge save | knowledge.json | 2.0 项目、领域定义、独立应检清单、对象和候选所基于的项目摘要 |
 | knowledge submit | knowledge.json | 2.0 知识候选、候选编号、三类依赖声明、范围进度和可选 Markdown 建议稿 |
 | knowledge publish 编号 / knowledge recover 编号 resume 或 discard | 无 | 使用本工作树已评审的候选日志 |
+| knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | event | event.json | 已计算的轻量事件，不在回调内重新分析来源 |
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 
@@ -51,3 +52,15 @@
 执行 `knowledge submit --json` 得到候选差异和合并预览。成功时返回 `prepared`，正式读回仍停留在旧修订。遇到同段冲突、缺基线或缺草稿时，评审保留原稿和建议，处理后用新编号提交。确认预览后执行 `knowledge publish <候选编号> --json`。知识、依赖、范围和 Markdown 用同一个修订摘要读回。
 
 中断后执行 `knowledge recover <候选编号> resume --json`，工具从固定候选及日志重试。发布决定写入前也可用 `discard` 撤销候选。决定写入后可在输入仍匹配时继续发布。基线、依据或人工稿已变化时，按当前内容重新评审并提交新编号。已发布的候选可重复查询原收据。使用过评审流程的项目继续走 `submit` 和 `publish`。
+
+## 回放业务生效时间与当时所知
+
+```powershell
+ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 2026-12-03T12:00:00+08:00 --known-at 2026-12-06T09:00:00+08:00 --json
+```
+
+`--valid-at` 选业务时点，`--known-at` 选知识库当时已采纳的说法。都接受带时区的时间，省略时使用本次请求开始时间。按具体场景核对时，用 `--conditions` 传入 JSON 对象，填写结论中有具体值的限定项，并在需要时补充其他条件。例如 A 仓普通收货的条件为 `{"warehouse":"A","warehouse_type":"ordinary","policy":"allow_overage","supplier":"甲"}`。省略条件时按编号读回结论及其适用范围。
+
+补录时分别填写 `valid_time` 和 `record_time`。追溯更正沿用结论编号，提高结论修订号，并用确认更正的记录时间作为新的 `record_time.from`。前一修订到此时结束，若前一修订登记了更早的终点则保留该终点。两个区间都包含起点、排除终点，`to: null` 表示开放终点。整个业务有效期未知时填写 `"valid_time": {"state":"unknown"}`，提交、迁移和采纳时间均不能填补这个缺口。
+
+`answer: "known"` 表示找到了对应结论，响应保留前提、原值、知识修订摘要和已登记的依据链。原始文件要按登记的来源版本和摘要核对。时点或适用条件缺少依据、记录时间有冲突、历史修订缺失时返回 `answer: "unknown"` 和原因，未发布候选和当前文件不会填入历史。乙缺少适用依据时，仍需补查乙的规则。

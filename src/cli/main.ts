@@ -65,6 +65,7 @@ export async function run(args: string[]) {
       '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
+      '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
@@ -77,6 +78,7 @@ export async function run(args: string[]) {
       run: ['--intent'], deps: ['--license-use'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
+      knowledge: ['--valid-at', '--known-at', '--conditions'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -126,8 +128,16 @@ export async function run(args: string[]) {
     const directory = root;
     switch (command) {
       case 'knowledge': {
-        const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge } = await import('../core/knowledge/store.ts');
-        if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
+        const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
+        if (rest[0] !== 'replay') assertFlags([]);
+        if (rest[0] === 'replay' && rest.length === 2) {
+          const now = new Date().toISOString();
+          const conditions = option('--conditions');
+          result = await replayKnowledge(root, rest[1], {
+            valid_at: option('--valid-at', now)!, known_at: option('--known-at', now)!,
+            conditions: conditions === undefined ? undefined : JSON.parse(conditions),
+          });
+        } else if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
         else if (rest[0] === 'submit' && rest.length === 1) result = await submitKnowledge(root, await readInput('knowledge'));
         else if (rest[0] === 'publish' && rest.length === 2) result = await recoverKnowledge(root, rest[1], 'publish');
         else if (rest[0] === 'recover' && rest.length === 3 && ['resume', 'discard'].includes(rest[2])) {

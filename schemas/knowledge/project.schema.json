@@ -81,7 +81,17 @@
         "model_versions": { "$ref": "#/$defs/versions" },
         "conditions": { "type": "object" },
         "perspective": { "enum": ["required", "implemented", "observed"] },
-        "valid_time": { "$ref": "#/$defs/interval" },
+        "valid_time": {
+          "oneOf": [
+            { "$ref": "#/$defs/interval", "not": { "required": ["state"] } },
+            {
+              "type": "object",
+              "required": ["state"],
+              "properties": { "state": { "const": "unknown" } },
+              "additionalProperties": false
+            }
+          ]
+        },
         "record_time": { "$ref": "#/$defs/interval" },
         "evidence_ids": { "$ref": "#/$defs/names" }
       }

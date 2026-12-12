@@ -13,9 +13,9 @@ export const coreModel = {
 
 type RecordData = Record<string, unknown>;
 export type KnowledgeRecord = RecordData & { id: string; kind: string; revision: number; lifecycle: string };
-type Claim = KnowledgeRecord & {
+export type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
-  conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval; record_time: Interval; evidence_ids: string[];
+  conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval | { state: 'unknown' }; record_time: Interval; evidence_ids: string[];
 };
 type Interval = { from: string; to: string | null };
 type Ratio = { amount: string; base: string; unit: string };
@@ -32,6 +32,7 @@ export type ProjectData = {
 export type Diagnostic = { code: string; target: string; location: string; message: string; affected_claims?: string[] };
 
 const schema = JSON.parse(await readFile(new URL('../../schemas/knowledge/project.schema.json', import.meta.url), 'utf8'));
+const instantPattern = new RegExp(schema.$defs.instant.pattern);
 const ajv = new Ajv({ allErrors: true });
 const projectSchemaId = 'urn:ontowick:knowledge:project', workflowSchemaId = 'urn:ontowick:knowledge:workflow';
 ajv.addSchema(schema, projectSchemaId);
@@ -58,6 +59,7 @@ export function digest(value: unknown): string {
 }
 
 export function knowledgeInstant(value: string) {
+  if (!instantPattern.test(value)) return NaN;
   const date = value.slice(0, 10);
   const midnight = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(+midnight) || midnight.toISOString().slice(0, 10) !== date || value.slice(11, 13) === '24') return NaN;
@@ -94,7 +96,7 @@ function normalize(value: Ratio) {
   return { amount: remainder ? whole + '.' + remainder : whole, unit: 'ratio', base: value.base };
 }
 
-export async function validateKnowledge(root: string, raw: unknown) {
+export async function validateKnowledge(root: string, raw: unknown, options: { verifyEvidenceFiles?: boolean } = {}) {
   const diagnostics: Diagnostic[] = [];
   const report = (code: string, target: string, location: string, message: string) => diagnostics.push({ code, target, location, message });
   const shape = (name: string, value: unknown, target: string, location: string) => {
@@ -211,7 +213,7 @@ export async function validateKnowledge(root: string, raw: unknown) {
   for (const claim of claims.values()) {
     const target = expected.get(claim.id)?.key ?? claim.id;
     if (!expected.has(claim.id)) report('UNLISTED_TARGET', target, '/inventory', '规则不在独立应检清单中');
-    if (!validInterval(claim.valid_time)) report('INVALID_INTERVAL', target, '/valid_time', '业务有效时间不合法');
+    if ('from' in claim.valid_time && !validInterval(claim.valid_time)) report('INVALID_INTERVAL', target, '/valid_time', '业务有效时间不合法');
     if (!validInterval(claim.record_time)) report('INVALID_INTERVAL', target, '/record_time', '知识记录时间不合法');
     const registration = predicates.get(claim.predicate);
     if (!registration) {
@@ -239,7 +241,7 @@ export async function validateKnowledge(root: string, raw: unknown) {
     else normalized.set(claim.id, normalize(value));
   }
 
-  const traced = await validateEvidence(root, evidence, claims, knowledgeInstant);
+  const traced = await validateEvidence(root, evidence, claims, knowledgeInstant, options.verifyEvidenceFiles ?? true);
   diagnostics.push(...traced.diagnostics);
   result.evidenceTraces = traced.traces;
   return result;

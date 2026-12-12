@@ -24,6 +24,7 @@ export function sourceRevisionKey(item: Evidence) {
 
 export async function validateEvidence(
   root: string, evidence: Map<string, Evidence>, claims: Map<string, EvidenceClaim>, instant: (value: string) => number,
+  verifyFiles: boolean,
 ) {
   const diagnostics: Diagnostic[] = [];
   const traces = new Map<string, EvidenceTrace>();
@@ -43,7 +44,10 @@ export async function validateEvidence(
 
   for (const item of evidence.values()) {
     if (!Number.isFinite(instant(item.collected_at))) flag(item, 'INVALID_TIME', '/collected_at', '采集时间不合法');
-    if (item.lifecycle === 'active') {
+    if (item.lifecycle !== 'active' && used.has(item.id)) {
+      flag(item, 'EVIDENCE_RETIRED', '/lifecycle', '依据已停用，需要重新核验');
+    }
+    if (verifyFiles && item.lifecycle === 'active') {
       try {
         const content = await readFile(await canonicalProjectPath(root, item.path));
         if (createHash('sha256').update(content).digest('hex') !== item.sha256) {
@@ -52,8 +56,6 @@ export async function validateEvidence(
       } catch {
         flag(item, 'EVIDENCE_UNAVAILABLE', '/path', '无法读取登记的项目依据文件');
       }
-    } else if (used.has(item.id)) {
-      flag(item, 'EVIDENCE_RETIRED', '/lifecycle', '依据已停用，需要重新核验');
     }
     for (const [index, parent] of (item.derived_from ?? []).entries()) {
       const source = evidence.get(parent.id);
