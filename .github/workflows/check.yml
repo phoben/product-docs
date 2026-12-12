@@ -43,5 +43,7 @@ jobs:
           name: candidate-${{ matrix.os }}
           path: |
             build/product-docs/candidate/*/result.json
+            build/product-docs/candidate/*/core-result.json
             build/product-docs/candidate/*/*.tgz
+            build/product-docs/candidate/*/historical/*.tgz
           if-no-files-found: ignore

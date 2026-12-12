@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const entry = process.env.OW24_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const legacyEntry = process.env.OW25_LEGACY_ENTRY ?? entry;
-const example = fileURLToPath(new URL('../examples/generated-cli', import.meta.url));
+const example = process.env.OW24_LEGACY_EXAMPLE ?? fileURLToPath(new URL('../examples/generated-cli', import.meta.url));
 const sourceId = 'source_740fb0f2-06e1-42b8-b9e7-86400286fd1d';
 const featureId = 'feature_8a4c1098-957a-4757-872b-73134e90a742';
 const docs = '业务 资料';

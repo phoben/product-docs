@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const execute = promisify(execFile);
-const entry = resolve('src/index.ts');
+const entry = resolve(process.env.OW23_ENTRY ?? 'src/index.ts');
 
 async function project(t: TestContext) {
   const cwd = await mkdtemp(join(tmpdir(), 'ow23 项目 '));
