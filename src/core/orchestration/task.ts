@@ -67,10 +67,17 @@ async function pinFiles(root: string, paths: string[]): Promise<FilePins> {
   return Object.fromEntries(await Promise.all(paths.map(async path => [path, await filePin(root, path)])));
 }
 
-async function head(root: string) {
+const gitUnavailable = { code: 'TASK_GIT_HEAD_UNAVAILABLE', message: '当前环境无法启动 Git 来固定版本。可核对只读依据，恢复 Git 后再准备写任务或提交收尾。' };
+
+async function head(root: string, allowUnpinned: boolean) {
   try { return (await git('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root })).stdout.trim(); }
   catch (error) {
-    if ([128, 'ENOENT'].includes((error as { code: string | number }).code)) return null;
+    const code = (error as { code: string | number }).code;
+    if ([128, 'ENOENT'].includes(code)) return null;
+    if (code === 'EPERM' || code === 'EACCES') {
+      if (allowUnpinned) return undefined;
+      throw new TaskError(gitUnavailable.code, gitUnavailable.message);
+    }
     throw error;
   }
 }
@@ -96,14 +103,15 @@ async function knowledgePin(root: string): Promise<KnowledgePin> {
   return { project_id: raw.project_id, revision: raw.revision, digest: sha };
 }
 
-async function prepare(root: string) {
-  const [worktree_id, git_head, configuration, platforms, knowledge, journal] = await Promise.all([
-    worktreePin(root), head(root), filePin(root, 'product-docs.config.json'), registeredPlatforms(root),
+async function prepare(root: string, allowUnpinned = false) {
+  const [worktree_id, commit, configuration, platforms, knowledge, journal] = await Promise.all([
+    worktreePin(root), head(root, allowUnpinned), filePin(root, 'product-docs.config.json'), registeredPlatforms(root),
     knowledgePin(root), filePin(root, '.product-docs/install-journal.json'),
     documentationDirectory(root), sourceSettings(root),
   ]);
   return {
-    worktree_id, git_head, git_ref: git_head ? await branch(root) : null, configuration, platforms, knowledge,
+    worktree_id, git_head: commit ?? null, ...(commit === undefined ? { git_head_status: 'unavailable' as const } : {}),
+    git_ref: commit ? await branch(root) : null, configuration, platforms, knowledge,
     capabilities: {
       project_assets: journal ? 'recovery_required' : platforms.length ? 'registered' : 'unregistered',
       knowledge: knowledge ? 'available' : 'unavailable', reconciliation: 'on_demand',
@@ -156,10 +164,11 @@ async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
 
 async function makeContext(root: string, id: string, goal: string) {
   const { scope, summary } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
-  const project = await prepare(root);
+  const allowUnpinned = scope.mode === 'read';
+  const project = await prepare(root, allowUnpinned);
   const files = await pinFiles(root, scope.paths);
   const { evidence, source_review, evidenceFiles, ambiguity, index, source_check } = await queryContext(root, scope, project.knowledge);
-  requireTask(digest(await prepare(root)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
+  requireTask(digest(await prepare(root, allowUnpinned)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
     'TASK_INPUT_CHANGED', '准备期间项目输入已变化，请重试');
   const pending: Todo[] = [];
   if (!evidence.length) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
@@ -171,6 +180,7 @@ async function makeContext(root: string, id: string, goal: string) {
     pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: '请核对适用范围、时效或冲突说法' });
   }
   const investigate = pending.length > 0;
+  if (project.git_head_status === 'unavailable') pending.push(gitUnavailable);
   if (scope.mode === 'change') pending.push({ code: 'TASK_RESULT_REQUIRED', message: '请提交本任务经核验的结果' });
   const report: Report = {
     status: pending.length ? 'needs_agent' : 'completed', pending,
@@ -355,6 +365,12 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     let context = await readContext(root, id);
     if (!context && command === 'context' && args.length) {
       const body = await makeContext(root, id, args[0]);
+      if (body.project.git_head_status === 'unavailable') {
+        const unpinned = { ...body, task_id: null, checkpoint: null };
+        return body.project.capabilities.project_assets === 'recovery_required'
+          ? { ...unpinned, status: 'blocked', pending: [{ code: 'INSTALL_RECOVERY_REQUIRED', message: '项目资产事务需要恢复' }, ...body.pending], next: next('recover') }
+          : unpinned;
+      }
       context = await writeJsonOnce(root, area(id) + '/context.json', { version: 1, digest: seal(body), body })
         ? body : await readContext(root, id);
     }

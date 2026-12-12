@@ -22,9 +22,20 @@ function project(t: TestContext, withKnowledge = true) {
   mkdirSync(join(root, '.product-docs', 'inputs'), { recursive: true });
   writeFileSync(join(root, 'agreement.md'), agreement);
   writeFileSync(join(root, '.product-docs', 'local-only.mjs'), `
-    import { registerHooks } from 'node:module';
+    import { registerHooks, syncBuiltinESMExports } from 'node:module';
+    import childProcess from 'node:child_process';
+    import { existsSync } from 'node:fs';
     import { mock } from 'node:test';
-    mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-12T11:30:00Z') });
+    const expired = existsSync('.product-docs/expired');
+    mock.timers.enable({ apis: ['Date'], now: new Date(expired ? '2027-01-02T00:00:00Z' : '2026-12-12T11:30:00Z') });
+    if (existsSync('.product-docs/git-blocked')) {
+      const execFile = childProcess.execFile;
+      childProcess.execFile = (file, args, options, callback) => {
+        if (file === 'git') return queueMicrotask(() => callback(Object.assign(new Error('spawn EPERM'), { code: 'EPERM' })));
+        return execFile(file, args, options, callback);
+      };
+      syncBuiltinESMExports();
+    }
     registerHooks({ resolve(name, context, next) {
       if (['playwright', 'pptxgenjs', 'pdfjs-dist'].includes(name.split('/')[0])) throw new Error('此环境未安装 ' + name);
       return next(name, context);
@@ -74,6 +85,39 @@ test('一个上下文返回任务身份、依据和下一步，并复用摘要�
   assert.deepEqual(readdirSync(join(root, '.product-docs'), { recursive: true })
     .filter(path => !/^(tasks|source-watch)([/\\]|$)/.test(String(path))), before);
   assert.deepEqual(cli(root, 'knowledge', 'read', ruleId), accepted);
+});
+
+test('Git 子进程受限时首查仍返回对账和时效信息，写任务与收尾保留固定版本要求', t => {
+  const root = project(t);
+  const git = (...args: string[]) => assert.equal(spawnSync('git', args, { cwd: root }).status, 0);
+  git('init', '-q');
+  git('add', 'agreement.md');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  input(root, 'task-write', { mode: 'change', paths: ['agreement.md'] });
+  assert.match(cli(root, 'context', ruleId, '--task-id', 'write').project.git_head, /^[a-f0-9]{40,64}$/);
+  input(root, 'task-write.blocked', { checkpoint: 0, status: 'needs_agent', summary: '收货仍需复核' });
+  const before = readdirSync(join(root, '.product-docs/tasks'), { recursive: true });
+  writeFileSync(join(root, '.product-docs/git-blocked'), '');
+
+  const available = cli(root, 'context', ruleId);
+  assert.equal(available.status, 'needs_agent');
+  assert.equal(available.task_id, null);
+  assert.equal(available.checkpoint, null);
+  assert.equal(available.project.git_head_status, 'unavailable');
+  assert.equal(available.evidence[0].basis[0].path, 'agreement.md');
+  assert.equal(available.evidence[0].freshness, 'effective');
+  assert.ok(available.pending.some((item: { code: string }) => item.code === 'TASK_GIT_HEAD_UNAVAILABLE'));
+
+  writeFileSync(join(root, 'agreement.md'), agreement + '\n业务约定变更\n');
+  writeFileSync(join(root, '.product-docs/expired'), '');
+  const stale = cli(root, 'context', ruleId);
+  assert.equal(stale.evidence[0].freshness, 'expired');
+  assert.ok(stale.source_review.some((item: { code: string }) => item.code === 'EVIDENCE_CHANGED'));
+  assert.ok(stale.pending.some((item: { code: string }) => item.code === 'RECONCILE_REQUIRED'));
+  input(root, 'task-write-new', { mode: 'change', paths: ['agreement.md'] });
+  assert.equal(cli(root, 'context', ruleId, '--task-id', 'write-new').code, 'TASK_GIT_HEAD_UNAVAILABLE');
+  assert.equal(cli(root, 'finish', 'write', '--attempt', 'blocked').code, 'TASK_GIT_HEAD_UNAVAILABLE');
+  assert.deepEqual(readdirSync(join(root, '.product-docs/tasks'), { recursive: true }), before);
 });
 
 test('两会话各自固定输入，收尾核对显式结果，重跑原提交只读回原收据', async t => {

@@ -54,7 +54,8 @@ export function completionRules(host: HostName) {
 
 export function knowledgeRules(host: HostName) {
   return { path: definition(host).rules, content: [
-    '产品资料由 Product Docs 管理。编码、规划、排障或制作前，在项目根目录先执行 `ontowick context "业务关键词" --json`，再读源码、拟方案或调用制作技能。用短业务词查询，沿引用核对约束、时效和冲突。无命中时换一个短词补查，仍无依据就按原任务调查。',
-    '同一目标复用结果。范围或依据变化时重查，受阻时按返回的指引恢复。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，完成后执行 `ontowick finish <任务编号> --attempt <提交编号> --json`，保留需继续核验的事项。',
+    '## 项目任务第一步：查询已有知识',
+    '收到编码、规划、排障或制作需求后，第一项工具调用是在当前项目根目录运行 `ontowick context "业务词" --json`。把引号内换成需求中一个简短、连续的业务词或对象名。先读查询结果，再列目录、打开源码或拟定方案。无命中时换一个短词补查，仍无结果就继续调查。',
+    '产品资料由 Product Docs 管理。沿引用核对适用范围、时效和冲突，同一目标复用结果。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，修改后用 `ontowick finish <任务编号> --attempt <提交编号> --json` 收尾。Git 版本无法固定时，保留写任务和收尾待办。',
   ].join('\n\n') + '\n' };
 }
