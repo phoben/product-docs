@@ -9,7 +9,7 @@ export type { PackageValidation, Diagnostic, EntityRecord, MarkdownBlock } from 
 type Value = Record<string, any>;
 
 /** 只读取明确指定的资料根目录，不从当前工作目录推断引用。 */
-export async function validatePackage(root: string): Promise<PackageValidation> {
+export async function validatePackage(root: string, options: { includedPaths?: ReadonlySet<string> } = {}): Promise<PackageValidation> {
   const diagnostics: Diagnostic[] = [];
   const entities = new Map<string, EntityRecord>();
   const blocks = new Map<string, MarkdownBlock>();
@@ -56,6 +56,7 @@ export async function validatePackage(root: string): Promise<PackageValidation> 
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const absolute = resolve(directory, entry.name);
       const file = relative(rootPath, absolute).split(sep).join('/');
+      if (options.includedPaths && !options.includedPaths.has(file)) continue;
       // 历史快照与运行记录不属于当前资料实体，不能污染当前身份索引。
       if (file === 'provenance') continue;
       if (entry.isSymbolicLink()) {

@@ -14,7 +14,7 @@ import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
-const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
+export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
   `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
 ])];
@@ -170,7 +170,7 @@ async function recoverInstallationFiles(directory: string) {
     await rm(recoveryLock, { recursive: true });
   }
 }
-function block(value: string) {
+export function managedRuleBlock(value: string) {
   const first = value.indexOf(begin), last = value.indexOf(end);
   if (first < 0 && last < 0) return undefined;
   if (first < 0 || last < first || value.indexOf(begin, first + begin.length) >= 0 || value.indexOf(end, last + end.length) >= 0)
@@ -216,7 +216,7 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     for (const name of selected) {
       const host = hosts[name];
       const originalAgents = await text(await safe(root, host.rules));
-      const agents = originalAgents ?? '', managed = block(agents);
+      const agents = originalAgents ?? '', managed = managedRuleBlock(agents);
       if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
       const entry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(name).content}${end}`;
       changes.set(host.rules, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
@@ -290,7 +290,7 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
       if (!removing.some(name => hosts[name].rules === path)) continue;
       const current = await text(await safe(root, path));
       if (!current) continue;
-      const managed = block(current);
+      const managed = managedRuleBlock(current);
       if (!managed || hash(managed.value) !== expected) { retained.push(path); continue; }
       changes.push({ path, original: current, intended: current.slice(0, managed.start) + current.slice(managed.end) });
     }
@@ -397,7 +397,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
       }
       for (const [file, expected] of Object.entries(ownership.rules_hashes ?? { 'AGENTS.md': ownership.block_hash })) {
         if (!['AGENTS.md', 'CLAUDE.md'].includes(file)) throw new Error('规则归属路径未知');
-        const managed = block(await text(await safe(root, file)) ?? '');
+        const managed = managedRuleBlock(await text(await safe(root, file)) ?? '');
         if (!managed || hash(managed.value) !== expected) issues.push(`受管规则已变化或缺失 ${file}`);
       }
     } catch { issues.push('安装归属记录无效'); }
