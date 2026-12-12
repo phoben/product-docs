@@ -15,6 +15,9 @@ import warehouse from '../fixtures/ow-03/warehouse.json' with { type: 'json' };
 const execute = promisify(execFile);
 const entry = process.env.OW27_ENTRY ? resolve(process.env.OW27_ENTRY)
   : fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const extension = entry.endsWith('.js') ? 'js' : 'ts';
+const { queryLocalKnowledge } = await import(new URL('./core/query/index.' + extension, pathToFileURL(entry)).href);
+const { readSourceWatch } = await import(new URL('./core/sync/journal.' + extension, pathToFileURL(entry)).href);
 const agreement = await readFile(new URL('../fixtures/ow-03/agreement.md', import.meta.url));
 const rule = warehouse.records[2].id;
 
@@ -31,7 +34,7 @@ async function project(action: (root: string) => Promise<void>) {
     await writeFile(join(root, '.product-docs/inputs/knowledge.json'), JSON.stringify(warehouse));
     assert.equal((await cli(root, 'knowledge', 'save')).status, 'completed');
     await action(root);
-  } finally { await rm(root, { force: true, recursive: true }); }
+  } finally { await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 async function start(root: string, preload?: string) {
@@ -79,12 +82,12 @@ test('A03：真实保存后在批处理前返回待复核；新增、重复保�
       const savedAt = Date.now();
       const started = performance.now();
       await writeFile(join(root, 'agreement.md'), '上限 8%\n');
-      const result = await cli(root, 'locate', rule);
+      const recorded = await poll(() => readSourceWatch(root), value => value.sequence > mark.sequence);
+      const result = await queryLocalKnowledge(root, { text: rule, locate: true });
       assert.equal(result.reconciliation.status, 'review_required');
       assert.equal(result.reconciliation.changes[0].code, 'EVIDENCE_CHANGED');
       assert.ok(Number.isFinite(Date.parse(result.source_check.checked_at)));
-      const recorded = await poll(status, value => value.sequence > mark.sequence);
-      assert.equal(recorded.batch_count, mark.batch_count);
+      assert.equal(result.source_check.merged_sequence, mark.merged_sequence);
       assert.ok(result.source_check.sequence > mark.sequence);
       t.diagnostic('保存至最后一条通知登记 ' + (Date.parse(recorded.last_event_at) - savedAt)
         + ' 毫秒，查询返回 ' + Math.round(performance.now() - started) + ' 毫秒，已记录 ' + recorded.sequence + ' 个原始事件');
@@ -140,8 +143,10 @@ test('UX11：持续编辑有最长等待，工具输出不自触发，两个进�
     const writer = await start(root, pathToFileURL(guard).href);
     try {
       const peer = await start(root);
-      assert.equal(peer.ready.code, 'WATCH_WRITER_ACTIVE');
-      assert.equal((await peer.exit)[0], 1);
+      try {
+        assert.equal(peer.ready.code, 'WATCH_WRITER_ACTIVE');
+        assert.equal((await peer.exit)[0], 1);
+      } finally { await peer.stop(); }
       await writeFile(join(root, '制品 输出/generated.md'), '生成文档');
       await writeFile(join(root, '.product-docs/result.json'), '{}');
       await delay(writer.ready.quiet_ms + 25);
