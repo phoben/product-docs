@@ -131,6 +131,7 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
             const handle = await open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
             try {
               if (!(await handle.stat()).isFile()) throw new Error('扫描期间文件类型变化');
+              signal?.throwIfAborted();
               file = await readSnapshotText(relativePath, handle.createReadStream({ autoClose: false, signal }));
             } finally { await handle.close(); }
           }
