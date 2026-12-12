@@ -1,0 +1,151 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-12",
+  "issue": 31,
+  "application_code": "a0ec4782546e31a451dd3a87dece2b89c360f729",
+  "scope": "当前目录、固定输入、多平台资产初始化/更新/卸载；旧蓝图30项证据保留为历史",
+  "regression": {
+    "tests": 217,
+    "passed": 217,
+    "failed": 0,
+    "skipped": 0,
+    "log_sha256": "687d132670206f887835b3717e098fd189b3478c918349da997ecb874685e5a5",
+    "enabled": [
+      "RUN_REMOTION_TEST",
+      "RUN_RUNTIME_LIFECYCLE_TEST",
+      "RUN_HISTORICAL_RUNTIME_TEST"
+    ]
+  },
+  "review": {
+    "standards": "passed, 0 remaining findings",
+    "spec": "passed, 0 remaining findings",
+    "resolved": [
+      "独立Hook批量事务",
+      "旧版未登记受管Hook保护",
+      "恢复提示取消旧路径参数"
+    ]
+  },
+  "windows_terminal": {
+    "method": "actual-PowerShell-PTY",
+    "init_cancel": "passed",
+    "initialize_codex_and_claude": "passed",
+    "uninstall_claude": "passed",
+    "remaining_registry": [
+      "codex"
+    ],
+    "ctrl_c_cancels_uninstall": "passed",
+    "upgrade_remaining_codex": "passed",
+    "native_host_started": false
+  },
+  "contracts": {
+    "legacy_path_options_rejected": true,
+    "request_inputs_fixed": true,
+    "platform_update_atomic": true,
+    "hook_and_platform_removal_atomic": true,
+    "other_platform_preserved": true,
+    "user_changes_preserved": true,
+    "legacy_hook_recovery_preflight": true
+  },
+  "local_candidate": {
+    "status": "passed",
+    "platform": "win32",
+    "archive_sha256": "823bc0b0d54274f1b177d3af3e1805907e3962126928619852a8e4f17cbd0077",
+    "task_checkpoints": {
+      "run_id": "run_d84ed44e-8a67-49f7-8bc3-c8b269da3fc4",
+      "created_pending": true,
+      "submitted_removed": true,
+      "installed_guide_present": true,
+      "native_host_started": false
+    },
+    "maintenance_rounds": 2,
+    "formats": [
+      "html",
+      "pdf",
+      "pptx",
+      "video"
+    ],
+    "native_host_started": false
+  },
+  "ci": {
+    "status": "passed",
+    "source": "a0ec4782546e31a451dd3a87dece2b89c360f729",
+    "url": "https://github.com/phoben/product-docs/actions/runs/48914463957",
+    "checked_at": "2026-12-12T01:49:48.705Z",
+    "downloaded_archive_hashes_checked": true,
+    "platforms": [
+      {
+        "platform": "win32",
+        "artifact": "candidate-windows-latest",
+        "archive_sha256": "c654d7c7604d80a21e3bee29c7da9b871ab819d479247e30e854ff7cbab177ce",
+        "task_checkpoints": {
+          "run_id": "run_9af30c72-769f-445c-bbf0-370fadb78474",
+          "created_pending": true,
+          "submitted_removed": true,
+          "installed_guide_present": true,
+          "native_host_started": false
+        },
+        "no_legacy_path_arguments": true,
+        "selective_and_final_uninstall": "passed",
+        "all_and_remaining_platform_upgrade": "passed",
+        "two_maintenance_rounds": "passed",
+        "formats": [
+          {
+            "format": "html",
+            "sha256": "24c4f2faee814d75b574b7e662f0ba7fb417b8086d77933d8de5b306f40f14f2"
+          },
+          {
+            "format": "pdf",
+            "sha256": "0a8159ca2b7d4631fa7d452db9013623013b72f542f0f372ee91f6dd7ba56253"
+          },
+          {
+            "format": "pptx",
+            "sha256": "0de3185ca56450d32882d0623a1e17ba974f2543d6c2cd369f72d5efd4e8a433"
+          },
+          {
+            "format": "video",
+            "sha256": "318e8f781043928339a01f7c322faaea2fdc26fb9252e46e84858dafa275677b"
+          }
+        ]
+      },
+      {
+        "platform": "linux",
+        "artifact": "candidate-ubuntu-latest",
+        "archive_sha256": "21d78b09dd0698485786208b42f79c94935f9f6e77987cae88a7b1e5b0208354",
+        "task_checkpoints": {
+          "run_id": "run_a48fd946-baa0-4ebe-acac-3a72de28ffcc",
+          "created_pending": true,
+          "submitted_removed": true,
+          "installed_guide_present": true,
+          "native_host_started": false
+        },
+        "no_legacy_path_arguments": true,
+        "selective_and_final_uninstall": "passed",
+        "all_and_remaining_platform_upgrade": "passed",
+        "two_maintenance_rounds": "passed",
+        "formats": [
+          {
+            "format": "html",
+            "sha256": "7bb847e1b90a8df05730c1f0bd3fc4c0d12f164adcae600c4c4c128fb50292c9"
+          },
+          {
+            "format": "pdf",
+            "sha256": "1b42a239b3f5d253da8143a508fd5972a0d1377fc7e6eadfae18a5d44d335bcb"
+          },
+          {
+            "format": "pptx",
+            "sha256": "2b7fa4eb0d378f0464fb1c2fb0aa4c4ce914f56c1260f012ba4fdad81b8e834c"
+          },
+          {
+            "format": "video",
+            "sha256": "4a91d2c8b5829f91755e27ac6ad8a1001d294cebf516e3aa0f2642bf20dc0663"
+          }
+        ]
+      }
+    ]
+  },
+  "limitations": [
+    "新Hook定义未代用户审核；旧项目更新CLI后需运行upgrade刷新定义并按宿主规则审核",
+    "未重新运行两宿主七技能模型会话；已检查技能的新命令和实际CLI固定输入",
+    "npm仍为未发布的0.0.0开发候选；产品资料、用户接管、缓存、共享锁和外部运行环境不随平台卸载删除"
+  ]
+}
