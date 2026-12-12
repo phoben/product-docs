@@ -15,9 +15,11 @@ const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
 const skillPath = (host: HostName, skill: string) => `${hosts[host].skills_directory}/${skill}/SKILL.md`;
+const siteScriptPath = (host: HostName) => `${hosts[host].skills_directory}/manual-site/site.mjs`;
 const rolePath = (host: HostName) => `${hosts[host].roles_directory}/feature-discovery.${host === 'claude' ? 'md' : 'toml'}`;
 export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => skillPath(host.name, name)),
+  siteScriptPath(host.name),
   rolePath(host.name),
 ])];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
@@ -249,6 +251,9 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
       for (const skill of skillNames) {
         const path = skillPath(name, skill);
         if (options.artifactSkills || owned.has(path)) inputs.push([path, await readFile(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url), 'utf8')]);
+      }
+      if (options.artifactSkills || owned.has(skillPath(name, 'manual-site'))) {
+        inputs.push([siteScriptPath(name), await readFile(new URL('../../skills/manual-site/site.mjs', import.meta.url), 'utf8')]);
       }
       if (options.artifactSkills || owned.has(rolePath(name))) {
         const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(new URL('../../agents/feature-discovery.md', import.meta.url), 'utf8') });
