@@ -15,7 +15,7 @@ const objectKinds = new Set<string>(['action', 'claim', 'evidence', ...workflowK
 type Data = Record<string, unknown>;
 type Revision = { schema_version: '1.0'; kind: Kind; scope: string; revision: number; base_digest: string | null; digest: string };
 type Survey = { view: string; status: 'inspected' | 'unreachable' | 'not_applicable'; reason: string };
-type Clue = {
+export type Clue = {
   id: string; view: string; source_id: string; path: string; locator: string; note: string; reason: string;
   disposition: 'included' | 'merged' | 'excluded' | 'pending';
   into?: string; owner_question?: string; derived_from?: string[];
@@ -27,7 +27,10 @@ type Candidates = Revision & {
   sources: SourcePin[];
   unavailable_sources: SourceGap[];
 };
-type Target = { id: string; key: string; kind: string; clue_id: string };
+export type Target = { id: string; key: string; kind: string; clue_id: string };
+export type QuestionCheck = { judgment: Data; required_clues: string[] };
+export type ReviewQuestion = { id: string; target_keys: string[]; model_versions: Record<string, string>;
+  checks: Record<string, QuestionCheck> };
 type Expected = Revision & { candidates_revision: number; candidates_digest: string; targets: Target[] };
 type Questions = Revision & { expected_revision: number; expected_digest: string; questions: { id: string }[] };
 
@@ -187,6 +190,16 @@ async function questionsBody(root: string, scope: string, raw: Data) {
       strings(item.prerequisites) && strings(item.forbidden_inferences) && strings(item.variants) &&
       object(item.model_versions) && Object.keys(item.model_versions).length && Object.values(item.model_versions).every(text),
     '能力问题须填写业务条件、期望、所需原始线索、固定模型版本及禁止推断：' + item.id);
+    if (item.checks === undefined) continue;
+    const variants = ['base', ...(item.variants as string[])];
+    verify(object(item.checks) && new Set(variants).size === variants.length && Object.keys(item.checks).length === variants.length &&
+      variants.every(variant => {
+        const check = (item.checks as Data)[variant];
+        return object(check) && Object.keys(check).length === 2 && object(check.judgment) && Object.keys(check.judgment).length > 0 &&
+          strings(check.required_clues) && check.required_clues.length > 0 && check.required_clues.every(id =>
+            candidates.clues.some(clue => clue.id === id && !clue.derived_from?.length));
+      }) && digest([...((item.checks.base as QuestionCheck).required_clues)].sort()) === digest([...(item.required_clues as string[])].sort()),
+    '能力问题及每个变体须固定结构化结论和直接引用的原始线索：' + item.id);
   }
   return { expected_revision: expected.revision, expected_digest: expected.digest, questions };
 }

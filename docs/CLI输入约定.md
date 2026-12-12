@@ -25,7 +25,7 @@
 | checkpoint save | checkpoint.json | 完整来源向量、范围和有依据的维护建议 |
 | knowledge save | knowledge.json | 2.0 项目、领域定义、独立应检清单、对象和候选所基于的项目摘要 |
 | knowledge submit | knowledge.json | 2.0 知识候选、候选编号、三类依赖声明、范围进度和可选 Markdown 建议稿 |
-| knowledge create / knowledge prioritize | investigation.json | 分域调查计划或紧急范围 |
+| knowledge create / knowledge prioritize / knowledge retry | investigation.json | 调查计划、紧急范围或单题补查 |
 | knowledge claim 宿主 / knowledge renew 范围 令牌 | 无 | 认领下一项可执行的调查范围或续约 |
 | knowledge submit 范围 令牌 | 认领回执的 result_input | 该认领专用的调查候选 |
 | knowledge pause / knowledge resume / knowledge investigation [范围] | 无 | 暂停、接续当前计划或查阅调查记录 |
@@ -111,6 +111,18 @@ ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 16
 执行 `knowledge submit 范围 令牌` 保存候选。重复提交同一份内容返回原收据。用 `knowledge investigation 范围` 查阅候选。全量进度中的 `completed` 表示已收到的全量范围候选数。待确认的内容随候选保留，正式采纳和业务运行核验仍各有验收流程。
 
 `knowledge pause` 保存队列位置和预算并释放认领。切换宿主后在同一工作树执行 `knowledge resume`，无需手工查找计划号。进程强退时，其他宿主可领取独立范围，原范围在租约到期后重新开放。来源、盘点或知识修订漂移时，旧候选仍可查阅。需先核对变更，暂停原计划，再用新固定版本创建计划。
+
+### 按独立范围审核和发布
+
+要采用调查结果，由盘点方先固定应有对象和问题集。为 `questions` 中的每道题添加 `checks`，其中 `base` 对应原题，其他键与 `variants` 的编号一致。每一项写 `{judgment, required_clues}`。`judgment` 用结构化值列出角色和条件对应的业务判断，`required_clues` 填直接引用的原始线索编号。原题引用与该题的 `required_clues` 一致。禁推项通过明确的判断字段和隐藏反例控制。例如无运行回执的题目只接受 `{"observation":"unverified"}`，增加现场已验证字段会判错。盘点方持有判分标准，宿主答题只接收给定条件和材料。
+
+在 `investigation.json` 增加 `questions_revision`，并为每个范围填写 `target_keys`。若该范围有待确认线索，用 `pending_clues` 登记。每个应有对象和待确认线索都归入一个范围，问题引用的对象同属一个范围。依赖另一个范围时使用 `requires`。审核计划中，依赖方在前置范围通过发布后才能认领。可选的 `operations` 使用 `{id, required, target}`。其中 `target` 与 `verify` 目标同格式，绑定该范围对象的修订、固定输入、角色、环境、构建、来源和断言；`required` 决定观察缺口是否阻止该范围发布。
+
+宿主在自己的 `result_input` 按原方式写 `findings`，另写 `knowledge` 和 `answers`。`knowledge` 是 2.0 结构的候选模型，所纳入对象应有调查发现引用盘点原文。已发布的前置对象可按原摘要带入。`answers` 每项形如 `{"question_id":"CQ-02","variant":"base","judgment":{"decision":"allow","total":110},"citations":["receipt-total"]}`。`citations` 填原始线索编号。已有运行观察时另写 `observations`，以计划中的操作编号对应 `verify` 返回的观察编号。
+
+`knowledge check <范围>` 单列答题、建模和操作核验结果，并按问题编号列出失败变体。用 `knowledge investigation <范围>` 追查宿主提交的候选及各方依据。补查时向 `investigation.json` 写 `{base_digest, answers}`，`base_digest` 取上一次审核或补查输出的 `answer_digest`。执行 `knowledge retry <范围> <问题>`，只更新该题上次失败的变体。其他题及已通过的变体继续使用原回答。修改来源和独立清单需要重新固定输入，等待业务确认的线索由盘点方记录确认后升版。
+
+`knowledge publish-scope <范围>` 在检查通过后保存该范围收据。重复发布同一范围返回同一收据。`knowledge released <范围>` 读取本调查已经采纳的对象。收据包含固定版本与三项计数，开发视图保留候选及争议线索。现有正式知识修订、查询授权和成品制作继续走各自入口。
 
 ## 固定来源与恢复任务
 

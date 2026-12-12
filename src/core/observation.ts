@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { runHttpJourney, type HttpJourneyPlan } from '../adapters/runners/http.ts';
-import { runWebJourney, type WebJourneyPlan } from '../adapters/runners/web.ts';
+import type { HttpJourneyPlan } from '../adapters/runners/http.ts';
+import type { WebJourneyPlan } from '../adapters/runners/web.ts';
 import { validSources } from '../adapters/runners/common.ts';
 import type { ObservationExecution } from '../adapters/runners/observation-context.ts';
 import { writeDependencyFile } from '../dependencies/project-lock.ts';
@@ -11,7 +11,7 @@ import { canonicalProjectPath } from './paths.ts';
 type Revision = { id: string; revision: number };
 type Binding = { step_id: string; assertion_id: string };
 type Runner = 'web' | 'http';
-type Target = ObservationExecution & {
+export type ObservationTarget = ObservationExecution & {
   conclusion: Revision;
   input: Revision;
   runner: Runner;
@@ -19,6 +19,7 @@ type Target = ObservationExecution & {
   environment: string;
   build: string;
 };
+type Target = ObservationTarget;
 type Status = 'passed' | 'failed' | 'blocked';
 type Material = { kind: 'screenshot' | 'http-response'; step_id: string; sha256: string; asset_id?: string };
 type Observation = {
@@ -44,7 +45,7 @@ function revision(value: unknown): Revision {
   return { id: value.id, revision: value.revision };
 }
 
-function parseTarget(raw: unknown): Target {
+export function parseObservationTarget(raw: unknown): Target {
   if (!isObject(raw)) throw new Error('结论核验需要独立的 target。');
   const { scope, runner, journey, environment, role, build, configuration, sources, assertions } = raw;
   if (!isId(scope) || (runner !== 'web' && runner !== 'http') || !isId(journey) || !isId(environment)
@@ -100,7 +101,7 @@ function applicability(observation: Observation, target: Target) {
 }
 
 export async function verifyObservation(root: string, runner: string, input: Record<string, unknown>) {
-  const target = parseTarget(input.target);
+  const target = parseObservationTarget(input.target);
   if (runner !== target.runner) throw new Error('命令执行器须与结论核验目标一致。');
   if (Object.hasOwn(input, 'observation_id')) {
     const id = input.observation_id;
@@ -121,8 +122,9 @@ export async function verifyObservation(root: string, runner: string, input: Rec
   observation.code = plan ? planMismatch(plan, target) : 'EXECUTION_NOT_CONFIGURED';
   if (plan && !observation.code) {
     const result = runner === 'web'
-      ? await runWebJourney(plan as unknown as WebJourneyPlan, await canonicalProjectPath(root, '.product-docs/evidence'), target)
-      : await runHttpJourney(plan as unknown as HttpJourneyPlan, target);
+      ? await (await import('../adapters/runners/web.ts')).runWebJourney(plan as unknown as WebJourneyPlan,
+        await canonicalProjectPath(root, '.product-docs/evidence'), target)
+      : await (await import('../adapters/runners/http.ts')).runHttpJourney(plan as unknown as HttpJourneyPlan, target);
     observation.run_id = result.run_id;
     observation.collected_at = result.collected_at;
     observation.steps = result.steps.map(step => ({ step_id: step.step_id, status: step.status,
