@@ -68,6 +68,8 @@ ontowick doctor --json
 
 ## 项目资料
 
+- [业务知识查询与索引恢复](docs/validation/OW-17.md)
+
 - [实施方案](product_docs_implementation_plan_v1.md)和[开发蓝图](docs/实施任务蓝图.md)
 - [GitHub 任务索引](docs/实施任务索引.md)
 - [候选交接与已知限制](docs/发行交接.md)和[逐项需求验收](docs/需求与验收对照.md)

@@ -64,11 +64,37 @@
       "required": ["schema_version", "kind", "id", "name", "revision", "lifecycle"],
       "properties": {
         "schema_version": { "const": "2.0" },
-        "kind": { "enum": ["action", "claim", "evidence", "role", "authorization", "operation_event", "workflow_state", "workflow"] },
+        "kind": { "enum": ["action", "claim", "evidence", "role", "authorization", "operation_event", "workflow_state", "workflow", "feature", "term"] },
         "id": { "$ref": "#/$defs/identity" },
         "name": { "$ref": "#/$defs/name" },
         "revision": { "$ref": "#/$defs/whole" },
         "lifecycle": { "enum": ["active", "retired"] }
+      }
+    },
+    "navigation": {
+      "type": "object",
+      "required": ["domain"],
+      "properties": {
+        "domain": { "$ref": "#/$defs/identifier" },
+        "aliases": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["name", "confirmed"], "additionalProperties": false,
+            "properties": { "name": { "$ref": "#/$defs/name" }, "confirmed": { "type": "boolean" } }
+          }
+        },
+        "related_ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "references": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["relation", "target"], "additionalProperties": false,
+            "properties": {
+              "relation": { "enum": ["uses", "documents"] },
+              "target": { "$ref": "#/$defs/identity" }
+            }
+          }
+        },
+        "description": { "type": "string" }
       }
     },
     "claim": {
@@ -83,7 +109,7 @@
         "perspective": { "enum": ["required", "implemented", "observed"] },
         "valid_time": {
           "oneOf": [
-            { "$ref": "#/$defs/interval", "not": { "required": ["state"] } },
+            { "$ref": "#/$defs/interval", "not": { "type": "object", "required": ["state"] } },
             {
               "type": "object",
               "required": ["state"],

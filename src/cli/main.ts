@@ -67,6 +67,8 @@ export async function run(args: string[]) {
       '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
+      '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
+      '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
@@ -75,12 +77,16 @@ export async function run(args: string[]) {
     let result: unknown;
     const root = process.cwd();
     const docsDirectory = () => documentationDirectory(root);
+    const revisionFlags = ['--revision', '--domain'];
+    const timeFlags = ['--valid-at', '--known-at', '--conditions'];
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
+      overview: ['--revision'], roles: revisionFlags, flows: revisionFlags, glossary: revisionFlags,
+      search: [...revisionFlags, ...timeFlags], rules: [...revisionFlags, ...timeFlags], locate: [...revisionFlags, ...timeFlags],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -156,7 +162,40 @@ export async function run(args: string[]) {
         else if (rest[0] === 'derive' && rest.length === 3) {
           const { deriveKnowledge } = await import('../core/knowledge/inference.ts');
           result = await deriveKnowledge(root, rest[1], rest[2]);
+        } else if (rest[0] === 'rebuild-index' && rest.length === 1) {
+          const { rebuildQueryIndex } = await import('../core/query/index.ts');
+          result = await rebuildQueryIndex(root);
         } else throw new Error('请按 --help 指定知识命令及编号');
+        break;
+      }
+      case 'overview':
+      case 'search':
+      case 'locate':
+      case 'rules':
+      case 'roles':
+      case 'flows':
+      case 'glossary': {
+        const count = command === 'overview' ? 0 : 1;
+        const text = rest[0]?.trim();
+        if (rest.length > count || (command === 'search' || command === 'locate') && !text || rest.length && !text) {
+          throw new Error('请使用 --help 查看检索命令和检索词用法');
+        }
+        const revision = option('--revision');
+        if (revision !== undefined && (!/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))) {
+          throw new Error('--revision 须为正整数知识修订号');
+        }
+        const validAt = option('--valid-at'), knownAt = option('--known-at'), conditions = option('--conditions');
+        if (revision && (validAt || knownAt || conditions)) throw new Error('请在固定知识修订和双时间查询中选择一种');
+        if (conditions && !validAt && !knownAt) throw new Error('--conditions 须与历史时点一起使用');
+        const now = new Date().toISOString();
+        const { queryKnowledge } = await import('../core/query/index.ts');
+        const kinds: Record<string, string> = { rules: 'claim', roles: 'role', flows: 'workflow', glossary: 'term' };
+        result = await queryKnowledge(root, {
+          text, kind: kinds[command], domain: option('--domain'), overview: command === 'overview', locate: command === 'locate',
+          revision: revision === undefined ? undefined : Number(revision),
+          time: validAt || knownAt ? { valid_at: validAt ?? now, known_at: knownAt ?? now,
+            conditions: conditions === undefined ? undefined : JSON.parse(conditions) } : undefined,
+        });
         break;
       }
       case 'checkpoint':

@@ -12,7 +12,11 @@ export const coreModel = {
 } as const;
 
 type RecordData = Record<string, unknown>;
-export type KnowledgeRecord = RecordData & { id: string; kind: string; revision: number; lifecycle: string };
+export type KnowledgeRecord = RecordData & { id: string; kind: string; name: string; revision: number; lifecycle: string };
+export type NavigationRecord = KnowledgeRecord & {
+  kind: 'feature' | 'term'; domain: string; aliases?: { name: string; confirmed: boolean }[];
+  related_ids?: string[]; references?: { relation: 'uses' | 'documents'; target: string }[];
+};
 export type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
   conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval | { state: 'unknown' }; record_time: Interval; evidence_ids: string[];
@@ -38,7 +42,7 @@ const projectSchemaId = 'urn:ontowick:knowledge:project', workflowSchemaId = 'ur
 ajv.addSchema(schema, projectSchemaId);
 ajv.addSchema(workflowSchema, workflowSchemaId);
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
-for (const name of ['project', 'domain', 'record', 'claim', 'evidence', 'ratio']) {
+for (const name of ['project', 'domain', 'record', 'claim', 'evidence', 'ratio', 'navigation']) {
   validators.set(name, ajv.compile({ $ref: projectSchemaId + '#/$defs/' + name }));
 }
 for (const name of [...workflowKinds, 'trace']) {
@@ -167,6 +171,7 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
     keys.add(item.key);
   }
   const seen = new Set<string>();
+  const navigation = new Map<NavigationRecord, string>();
   for (const [index, value] of data.records.entries()) {
     const location = '/records/' + index;
     const identity = object(value) && typeof value.id === 'string' ? value.id : undefined;
@@ -180,7 +185,19 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
     records.set(record.id, record);
     if (record.kind === 'claim' && shape('claim', record, target, location)) claims.set(record.id, record as Claim);
     if (record.kind === 'evidence' && shape('evidence', record, target, location)) evidence.set(record.id, record as Evidence);
+    if ((record.kind === 'feature' || record.kind === 'term') && shape('navigation', record, target, location)) {
+      navigation.set(record as NavigationRecord, location);
+    }
     if (isWorkflowKind(record.kind) && shape(record.kind, record, target, location)) workflow.add(record, location);
+  }
+  for (const [record, location] of navigation) {
+    if (!domains.has(record.domain)) report('UNKNOWN_DOMAIN', record.id, location + '/domain', '功能或术语须归属已登记的领域');
+    for (const [index, id] of (record.related_ids ?? []).entries()) {
+      if (!records.has(id)) report('INVALID_ENDPOINT', record.id, location + '/related_ids/' + index, '相关对象不存在：' + id);
+    }
+    for (const [index, { target }] of (record.references ?? []).entries()) {
+      if (!records.has(target)) report('INVALID_ENDPOINT', record.id, location + '/references/' + index, '引用对象不存在：' + target);
+    }
   }
   workflow.validate(records, knowledgeInstant, report);
 
