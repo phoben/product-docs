@@ -20,7 +20,7 @@ type SelectedItem = {
   sources: ReturnType<typeof sourceLocation>[];
   images: { id: string; sha256: string; path: string }[];
 };
-type Mode = { export: boolean; sections?: boolean } | { media: string };
+type Mode = { export: boolean; sections?: boolean; production?: boolean } | { media: string };
 
 export async function runSelection(root: string, mode: Mode) {
   try {
@@ -76,6 +76,7 @@ async function select(root: string, mode: Mode) {
   const materials: string[] = [];
   const sections: { text: string; images: { path: string; sourcePath: string }[] }[] = [];
   const useSections = 'sections' in mode && mode.sections;
+  const referenceTexts: string[] = [];
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
   const modelNamespaces = new Set<string>();
@@ -157,6 +158,7 @@ async function select(root: string, mode: Mode) {
     if (attachments.length !== attached.length) continue;
     if (useSections) sections.push({ text, images: attachments.map(({ image, pin }) => ({ path: image.path, sourcePath: pin.path })) });
     else materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
+    if ('production' in mode && mode.production && record.kind === 'claim') referenceTexts.push(text);
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);
     items.push({ target, document: item.document, sha256: item.sha256, sources: [...sources.values()].map(sourceLocation),
@@ -175,5 +177,6 @@ async function select(root: string, mode: Mode) {
   const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } :
     { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
+    ...(mode.production ? { referenceTexts } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics } };
 }

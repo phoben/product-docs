@@ -8,6 +8,6 @@ export const markdownMaker: Maker = {
   format: 'markdown',
   version: '1',
   allow: allowMarkdown,
-  render: make,
+  render: (title, material, { restricted }) => make(title, material, restricted),
   inspect,
 };
