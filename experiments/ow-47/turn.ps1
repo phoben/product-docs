@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$Log,
     [string]$Resume,
     [switch]$LocalPath,
-    [switch]$Write
+    [switch]$Write,
+    [switch]$Install,
+    [ValidateRange(4, 30)][int]$Turns = 16
 )
 $ErrorActionPreference = 'Stop'
 $location = (Resolve-Path -LiteralPath $Project).Path
@@ -25,13 +27,14 @@ try {
         $launch = if ($Resume) { @('exec', 'resume') + $options + @($Resume, '-') } else { @('exec') + $options + @('-') }
         $promptText | codex @launch > $logPath 2> "$logPath.stderr"
     } else {
-        $tools = 'Read,Glob,Grep,Bash(ontowick *),Bash(./node_modules/.bin/ontowick *),Bash(npm exec --offline *),Bash(node --test *),Bash(git status *),Bash(git diff *),Bash(git rev-parse *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(cat *)'
+        $tools = 'Read,Glob,Grep,Bash(ontowick *),PowerShell(ontowick *),Bash(./node_modules/.bin/ontowick *),Bash(npm exec --offline *),PowerShell(npm exec --offline *),Bash(node --test *),Bash(git status *),Bash(git diff *),Bash(git rev-parse *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(cat *)'
         $permission = if ($Write) { 'acceptEdits' } else { 'default' }
         $available = 'Read,Glob,Grep,Bash,PowerShell'
         if ($Write) { $tools += ',Edit,Write'; $available += ',Edit,Write' }
+        if ($Install) { $tools += ',Bash(tar *),Bash(sha256sum *),Bash(npm install *),PowerShell(tar *),PowerShell(Get-FileHash *),PowerShell(npm install *)' }
         $launch = @('-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--settings',
             '{"disableAllHooks":true}', '--permission-mode', $permission, '--tools', $available, '--allowedTools', $tools,
-            '--disallowedTools', 'Agent,WebFetch,WebSearch', '--max-turns', '16', '--effort', 'medium')
+            '--disallowedTools', 'Agent,WebFetch,WebSearch', '--max-turns', "$Turns", '--effort', 'medium')
         if ($Resume) { $launch += @('--resume', $Resume) }
         claude @launch -- $promptText > $logPath 2> "$logPath.stderr"
     }
