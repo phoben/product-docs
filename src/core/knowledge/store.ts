@@ -484,14 +484,14 @@ export async function recoverKnowledge(root: string, id: string, action: 'publis
   if (await readDecision(root, id) === 'discard') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
   if (journal.review.status === 'conflict') return blocked('MERGE_CONFLICT', id, '/documents', '冲突已保留，请处理人工稿与建议后提交新候选');
   const source = await checkedSourceSequence(root, true);
-  if (source.failure) return source.failure;
-  // 老日志未固定监听序号，只能在项目从未使用监听时继续恢复。
-  const expectedSequence = journal.source_sequence ?? null;
-  if (source.sequence !== expectedSequence) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? sequenceChanged();
   const prepared = await prepareKnowledge(root, journal.request, id);
   if ('failure' in prepared) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? prepared.failure;
   if (prepared.conflicts || digest(prepared.body) !== journal.revision_digest) {
     return blocked('REVIEW_CHANGED', id, '/', '重新核对后的修订与已评审内容不同');
   }
+  if (source.failure) return source.failure;
+  // 老日志未固定监听序号，只能在项目从未使用监听时继续恢复。
+  const expectedSequence = journal.source_sequence ?? null;
+  if (source.sequence !== expectedSequence) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? sequenceChanged();
   return publishRevision(root, prepared.body, prepared.blobs, { id, sequence: expectedSequence });
 }

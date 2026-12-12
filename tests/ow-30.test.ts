@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import warehouse from '../fixtures/ow-03/warehouse.json' with { type: 'json' };
 import inbound from '../fixtures/ow-04/inbound.json' with { type: 'json' };
@@ -22,7 +23,7 @@ const { id: ruleId } = rule;
 const pin = ({ id, revision }: { id: string; revision: number }) => ({ id, revision });
 const interval = { from: '2026-12-01T00:00:00Z', to: null };
 
-async function project(t: TestContext) {
+async function project(t: TestContext, now?: string) {
   const root = await mkdtemp(join(tmpdir(), 'ow30 规则复核 '));
   const cleanups: (() => Promise<void>)[] = [];
   t.after(async () => {
@@ -32,8 +33,15 @@ async function project(t: TestContext) {
   await mkdir(join(root, '.product-docs/inputs/artifacts'), { recursive: true });
   const file = (path: string, value: string) => writeFile(join(root, path), value);
   await file('agreement.md', agreement);
+  const nodeOptions = [];
+  if (now) {
+    const clock = '.product-docs/clock.mjs';
+    await file(clock, `import { mock } from 'node:test';
+mock.timers.enable({ apis: ['Date'], now: new Date(${JSON.stringify(now)}) });`);
+    nodeOptions.push('--import', pathToFileURL(join(root, clock)).href);
+  }
   const cli = async (...args: string[]) => {
-    try { return JSON.parse((await execute(process.execPath, [entry, ...args, '--json'], { cwd: root, timeout: 20000 })).stdout); }
+    try { return JSON.parse((await execute(process.execPath, [...nodeOptions, entry, ...args, '--json'], { cwd: root, timeout: 20000 })).stdout); }
     catch (error) {
       const result = error as { code?: number; stdout?: string };
       if (result.code === 1 && result.stdout) {
@@ -51,7 +59,7 @@ async function project(t: TestContext) {
 }
 
 test('规则变化沿已登记关系找到角色、流程、库存断言和相关作品，未涉及字节保持一致', async t => {
-  const { root, cli, file, submit } = await project(t);
+  const { root, cli, file, submit } = await project(t, '2026-12-12T11:30:00Z');
   const source = await cli('run', 'create');
   const role = inbound.records.find(record => record.kind === 'role')!;
   const workflow = inbound.records.find(record => record.kind === 'workflow')!;
