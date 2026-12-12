@@ -27,7 +27,7 @@ import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
 import { manageRuntimeCapability } from '../dependencies/runtime.ts';
 import { readCheckpoint, recoverCheckpoint, saveCheckpoint, resolveCheckpointReminder } from '../core/checkpoint.ts';
-import { canonicalProjectPath } from '../core/paths.ts';
+import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 import { optionalDependencyFile, writeDependencyFile } from '../dependencies/project-lock.ts';
 import { safePublicationPath } from '../adapters/renderers/common.ts';
 import { readInput } from './inputs.ts';
@@ -46,9 +46,11 @@ export async function run(args: string[]) {
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
     console.log(['用法：ontowick <命令>（兼容入口：pdocs）',
-      'Product Docs：所有命令仅作用于当前目录，不接受路径参数。',
+      'Product Docs：项目命令使用当前目录，不接受路径参数。接入和任务首查可从当前目录识别项目根。',
       '项目：init（默认仅安装知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
+      '接入：onboard [目标] [--host codex|claude] [--language zh-CN|en] [--yes]，从当前目录识别项目；--yes 确认接入该项目。',
+      '用户级发现：discovery install|status|upgrade|remove|recover [--host codex|claude]；修改须 --yes，install --workspace 授权从当前目录识别子项目。',
       '资料：validate | status；资料目录来自当前项目配置。',
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
@@ -80,6 +82,12 @@ export async function run(args: string[]) {
     return;
   }
   try {
+    if (command === '--version' && rawRest.every(value => value === '--json') && rawRest.length <= 1) {
+      const { packageVersion } = await import('../adapters/hosts/discovery.ts');
+      const version = await packageVersion();
+      console.log(json ? JSON.stringify(version) : `${version.name} ${version.version}`);
+      return;
+    }
     let result: unknown;
     const root = process.cwd();
     const docsDirectory = () => documentationDirectory(root);
@@ -90,6 +98,8 @@ export async function run(args: string[]) {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
       prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'],
+      onboard: ['--host', '--language', '--yes'],
+      discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
@@ -107,7 +117,7 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
-      if (argument === '--yes') continue;
+      if (argument === '--yes' || argument === '--workspace') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
@@ -157,9 +167,34 @@ export async function run(args: string[]) {
         } else throw new Error('监听只支持 watch 或 watch status');
         break;
       }
+      case 'onboard': {
+        const { onboard } = await import('../core/onboard.ts');
+        const host = option('--host'), language = option('--language');
+        if (rest.length > 1 || rest[0] !== undefined && (!rest[0].trim() || rest[0].trim().length > 512) ||
+          host !== undefined && host !== 'codex' && host !== 'claude' ||
+          language !== undefined && language !== 'zh-CN' && language !== 'en') throw new Error('接入请求的目标、宿主或语言无效');
+        result = await onboard(root, { goal: rest[0], host, language, yes: used.has('--yes') });
+        break;
+      }
+      case 'discovery': {
+        const { manageDiscovery } = await import('../adapters/hosts/discovery.ts');
+        const { currentHost } = await import('../adapters/hosts/index.ts');
+        const { projectDirectory } = await import('../core/onboard.ts');
+        const host = option('--host') ?? currentHost();
+        const [action] = rest;
+        const workspace = used.has('--workspace');
+        if (rest.length !== 1 || action !== 'install' && action !== 'upgrade' && action !== 'remove' &&
+          action !== 'status' && action !== 'recover' || workspace && action !== 'install') throw new Error('用户级发现操作无效');
+        if (host !== 'codex' && host !== 'claude') throw new Error('请确定用户级入口适用的宿主');
+        if (action !== 'status' && !used.has('--yes')) throw new Error('修改用户级入口需要明确授权');
+        const scope = action !== 'install' ? undefined : { root: workspace ? await canonicalPath(root) : (await projectDirectory(root)).root, workspace };
+        result = await manageDiscovery(host, action, scope);
+        break;
+      }
       case 'prepare': case 'context': case 'finish': {
         const { orchestrateTask } = await import('../core/orchestration/task.ts');
-        result = await orchestrateTask(root, command, rest, option('--task-id'), option('--attempt'));
+        const { projectDirectory } = await import('../core/onboard.ts');
+        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'));
         break;
       }
       case 'select': case 'media': {
