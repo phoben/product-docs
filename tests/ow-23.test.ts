@@ -45,9 +45,7 @@ test('正式作品一次询问，部分同意、拒绝和沉默各有结果，�
   assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '原稿 slides');
 });
 
-test('Windows 工作区禁止硬链接时，并发登记仍只生成一份收据且原作品可读', {
-  skip: process.platform !== 'win32',
-}, async t => {
+test('工作区禁止硬链接时，Windows 可安全并发登记，其他系统保留原件并停止', async t => {
   const { cwd, file, request } = await project(t);
   await file('slides.txt', '讲师原稿');
   await request('restricted', [formal('slides', 'slides.txt')]);
@@ -60,6 +58,13 @@ test('Windows 工作区禁止硬链接时，并发登记仍只生成一份收据
   `);
   const call = async (...args: string[]) => JSON.parse((await execute(process.execPath,
     ['--import', pathToFileURL(preload).href, entry, 'artifact', ...args, '--json'], { cwd })).stdout);
+  if (process.platform !== 'win32') {
+    await assert.rejects(call('plan', 'restricted'), /工作区禁止硬链接/);
+    assert.deepEqual((await call('list')).artifacts, []);
+    assert.deepEqual(await readdir(join(cwd, '.product-docs/artifacts')), []);
+    assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '讲师原稿');
+    return;
+  }
   const plans = await Promise.all([call('plan', 'restricted'), call('plan', 'restricted')]);
   assert.equal(plans.filter(plan => plan.question !== null).length, 1);
   const approved = await Promise.all([call('decide', 'restricted', 'approve', 'slides'),
