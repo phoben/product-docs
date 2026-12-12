@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
@@ -7,6 +6,9 @@ import { validatePackage } from '../../schema/index.ts';
 import { coreModel, digest, object, parseWorkflowTrace, validateKnowledge, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import { traceOperation } from './trace.ts';
+import { declarations, type ScopeProgress } from './declarations.ts';
+import { prepareMarkdown, publishMarkdown, readDocuments, type DocumentPin } from './markdown.ts';
+import { decide, readDecision, readJournal, validSubmissionId, worktreePin, writeJournal, writeJsonOnce } from './transaction.ts';
 
 const revisions = 'docs/knowledge/revisions';
 const versionFile = (revision: number) => String(revision).padStart(16, '0') + '.json';
@@ -93,7 +95,17 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   if (!object(data.models) || digest(data.models) !== digest(pins(data as unknown as ProjectData))) {
     return blocked('MODEL_PIN_MISMATCH', file, revision.location, '通用或领域定义与该修订的版本摘要不符');
   }
-  const summary = { status: 'completed', schema_version: data.schema_version, project_id: data.project_id, revision: data.revision, digest: revision.digest, models: data.models };
+  let documents;
+  if (data.submission) {
+    try { documents = await readDocuments(root, data.documents as DocumentPin[]); }
+    catch {
+      return blocked('MARKDOWN_MISMATCH', file, revision.location, '已发布 Markdown 缺失或与知识修订不一致');
+    }
+  }
+  const summary = {
+    ...receipt(data, revision.digest),
+    ...(data.submission ? { dependencies: data.dependencies, scopes: data.scopes } : {}),
+  };
   if (options) {
     const workflow = validation.workflow.workflow(identity ?? '');
     if (!workflow || workflow.lifecycle !== 'active') {
@@ -103,7 +115,9 @@ export async function readKnowledge(root: string, identity?: string, options?: {
     if (parsed.diagnostics) return rejected(parsed.diagnostics);
     return { ...summary, trace: traceOperation(validation.workflow, workflow, parsed.request) };
   }
-  if (!identity) return { ...summary, inventory: data.inventory, records: data.records };
+  if (!identity) {
+    return { ...summary, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}) };
+  }
   const record = validation.records.get(identity);
   if (!record) return blocked('OBJECT_NOT_FOUND', identity, '/records', '在当前知识修订中未找到该编号');
   const claim = validation.claims.get(identity);
@@ -116,19 +130,24 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   };
 }
 
-export async function saveKnowledge(root: string, candidate: unknown) {
-  if (!object(candidate) || candidate.schema_version !== '2.0') return blocked('UNKNOWN_VERSION', 'project', '/schema_version', '请提供 2.0 知识候选');
+const failed = (...args: Parameters<typeof blocked>) => ({ failure: blocked(...args) });
+
+async function prepareKnowledge(root: string, candidate: unknown, submissionId?: string) {
+  if (!object(candidate) || candidate.schema_version !== '2.0') return failed('UNKNOWN_VERSION', 'project', '/schema_version', '请提供 2.0 知识候选');
   const files = await listRevisions(root);
   const latest = files.at(-1);
   const previous = latest ? await readRevision(root, latest) : undefined;
-  if (previous?.failure) return previous.failure;
-  if (candidate.base_digest !== (previous?.digest ?? null)) return blocked('BASE_CHANGED', 'project', '/base_digest', '候选基于其他修订，请读取当前摘要后重新核对');
+  if (previous?.failure) return { failure: previous.failure };
+  if (candidate.base_digest !== (previous?.digest ?? null)) return failed('BASE_CHANGED', 'project', '/base_digest', '候选基于其他修订，请读取当前摘要后重新核对');
+  if (!submissionId && (previous?.raw.submission || ['submission_id', 'dependencies', 'scopes', 'documents'].some(key => Object.hasOwn(candidate, key)))) {
+    return failed('REVIEW_REQUIRED', 'project', '/', '有依赖、范围或人工稿的项目须先用 knowledge submit 提交评审');
+  }
   const validation = await validateKnowledge(root, candidate);
-  if (validation.diagnostics.length) return rejected(validation.diagnostics);
+  if (validation.diagnostics.length) return { failure: rejected(validation.diagnostics) };
   const { schema_version, project_id, domains, inventory, records } = candidate as unknown as ProjectData;
   const project = { schema_version, project_id, domains, inventory, records };
   if (previous && previous.raw.project_id !== project_id) {
-    return blocked('IDENTITY_CHANGED', project_id, '/project_id', '项目编号不能在后续修订中更改');
+    return failed('IDENTITY_CHANGED', project_id, '/project_id', '项目编号不能在后续修订中更改');
   }
   if (previous) {
     const prior = previous.raw as unknown as ProjectData;
@@ -136,14 +155,14 @@ export async function saveKnowledge(root: string, candidate: unknown) {
     const next = new Map(inventory.map(item => [item.id, item.key]));
     for (const item of prior.inventory) {
       if (keys.get(item.key) !== item.id || next.get(item.id) !== item.key) {
-        return blocked('IDENTITY_CHANGED', item.key, '/inventory', '保留已登记的规则编号和业务键，停用时更新生命周期');
+        return failed('IDENTITY_CHANGED', item.key, '/inventory', '保留已登记的规则编号和业务键，停用时更新生命周期');
       }
     }
     for (const record of prior.records) {
       if (!object(record) || typeof record.id !== 'string' || typeof record.revision !== 'number') continue;
       const updated = validation.records.get(record.id);
       if (!updated || updated.revision < record.revision || (updated.revision === record.revision && digest(updated) !== digest(record))) {
-        return blocked('RECORD_REVISION_CONFLICT', record.id, '/records', '应保留已有对象，内容变化时需提高其修订编号');
+        return failed('RECORD_REVISION_CONFLICT', record.id, '/records', '应保留已有对象，内容变化时需提高其修订编号');
       }
     }
   }
@@ -151,35 +170,147 @@ export async function saveKnowledge(root: string, candidate: unknown) {
   const requested = new Map(models.domains.map(model => [model.namespace + '@' + model.version, model]));
   for (const file of files) {
     const history = file === latest ? previous! : await readRevision(root, file);
-    if (history.failure) return history.failure;
+    if (history.failure) return { failure: history.failure };
     for (const model of (history.raw.models as typeof models).domains) {
       const current = requested.get(model.namespace + '@' + model.version);
       if (current && model.digest !== current.digest) {
-        return blocked('MODEL_REDEFINED', model.namespace, '/domains', '此领域版本已有固定定义，变更定义须升版');
+        return failed('MODEL_REDEFINED', model.namespace, '/domains', '此领域版本已有固定定义，变更定义须升版');
       }
     }
   }
   const revision = latest ? Number(latest.slice(0, -5)) + 1 : 1;
-  if (!Number.isSafeInteger(revision)) return blocked('INVALID_REVISION', 'project', '/revision', '修订编号超出支持范围');
+  if (!Number.isSafeInteger(revision)) return failed('INVALID_REVISION', 'project', '/revision', '修订编号超出支持范围');
   const body = { ...project, revision, previous_digest: previous?.digest ?? null, models };
-  const sha256 = digest(body);
-  const file = await canonicalProjectPath(root, revisions + '/' + versionFile(revision));
-  await mkdir(await canonicalProjectPath(root, revisions), { recursive: true });
-  const temporary = await canonicalProjectPath(root, revisions + '/' + randomUUID() + '.tmp');
-  const output = await open(temporary, 'wx');
-  try {
-    try {
-      await output.writeFile(JSON.stringify({ ...body, digest: sha256 }, null, 2) + '\n');
-      await output.sync();
-    } finally { await output.close(); }
-    // 一次性发布已写完的文件，目标已存在时拒绝同一修订的第二位写者。
-    await link(temporary, file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return blocked('BASE_CHANGED', 'project', '/base_digest', '其他写者已提交此修订，请读回核对');
-    throw error;
-  } finally {
-    // 清理失败时临时文件仍不参与读回，也不改变已经发布的结果。
-    await unlink(temporary).catch(() => undefined);
+  if (!submissionId) return { body };
+  const meta = declarations(candidate, validation.records, (previous?.raw.scopes ?? []) as ScopeProgress[],
+    [models.core, ...models.domains, ...(models.workflow ? [models.workflow] : [])], revision);
+  const markdown = await prepareMarkdown(root, candidate.documents, (previous?.raw.documents ?? []) as DocumentPin[]);
+  if (!meta.data || meta.diagnostics.length || markdown.diagnostics.length) {
+    return { failure: rejected([...meta.diagnostics, ...markdown.diagnostics]) };
   }
-  return { status: 'completed', schema_version, project_id, revision, digest: sha256, models: body.models };
+  const changes = { ...meta.data };
+  return {
+    body: { ...body, ...changes, documents: markdown.pins, submission: { id: submissionId, request_digest: digest(candidate) } },
+    conflicts: markdown.reviewed.some(item => item.conflicts.length),
+    blobs: markdown.blobs,
+    diff: {
+      records: recordDiff(previous?.raw.records, validation.records),
+      models: modelDiff(previous?.raw.models, models),
+      previous_dependencies: previous?.raw.dependencies ?? [],
+      previous_scopes: previous?.raw.scopes ?? [],
+      ...changes,
+      documents: markdown.reviewed,
+    },
+  };
+}
+
+function recordDiff(old: unknown, next: Map<string, unknown>) {
+  const previous = new Map((Array.isArray(old) ? old : []).map(record => [record.id, record]));
+  return [...next].flatMap(([id, after]) => {
+    const before = previous.get(id) ?? null;
+    return digest(before) === digest(after) ? [] : [{ id, before, after }];
+  });
+}
+
+function modelDiff(before: unknown, after: unknown) {
+  return digest(before ?? null) === digest(after) ? null : { before: before ?? null, after };
+}
+
+function receipt(body: Record<string, unknown>, sha256: string) {
+  const { schema_version, project_id, revision, models, submission } = body;
+  return { status: 'completed', schema_version, project_id, revision, digest: sha256, models,
+    ...(object(submission) ? { submission_id: submission.id } : {}) };
+}
+
+async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }) {
+  const sha256 = digest(body);
+  const file = versionFile(body.revision);
+  if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 })) return receipt(body, sha256);
+  const current = await readRevision(root, file);
+  if (current.failure) return current.failure;
+  if (body.submission && current.digest === sha256) return receipt(current.raw, current.digest);
+  return blocked('BASE_CHANGED', 'project', '/base_digest', '其他写者已提交此修订，请读回核对');
+}
+
+export async function saveKnowledge(root: string, candidate: unknown) {
+  const prepared = await prepareKnowledge(root, candidate);
+  if ('failure' in prepared) return prepared.failure;
+  return publishRevision(root, prepared.body);
+}
+
+async function committedReceipt(root: string, revision: number, sha256: string) {
+  const file = versionFile(revision);
+  if (!(await listRevisions(root)).includes(file)) return;
+  const published = await readRevision(root, file);
+  if (published.failure) return published.failure;
+  if (published.digest === sha256) return receipt(published.raw, published.digest);
+}
+
+async function findPublishedSubmission(root: string, id: string, requestDigest?: string) {
+  for (const file of (await listRevisions(root)).reverse()) {
+    const published = await readRevision(root, file);
+    if (published.failure) return published.failure;
+    const submission = published.raw.submission;
+    if (!object(submission) || submission.id !== id) continue;
+    if (requestDigest !== undefined && submission.request_digest !== requestDigest) {
+      return blocked('SUBMISSION_REUSED', id, '/submission_id', '此编号已用于另一份候选');
+    }
+    return receipt(published.raw, published.digest);
+  }
+}
+
+async function existingSubmission(root: string, id: string, candidate: Record<string, unknown>, existing: NonNullable<Awaited<ReturnType<typeof readJournal>>>) {
+  if (digest(existing.request) !== digest(candidate)) return blocked('SUBMISSION_REUSED', id, '/submission_id', '此编号已用于另一份候选');
+  return await committedReceipt(root, existing.revision, existing.revision_digest) ??
+    (await readDecision(root, id) === 'discard' ? { status: 'discarded', submission_id: id } : existing.review);
+}
+
+export async function submitKnowledge(root: string, candidate: unknown) {
+  if (!object(candidate) || !validSubmissionId(candidate.submission_id)) {
+    return blocked('INVALID_SUBMISSION', 'project', '/submission_id', '请指定唯一候选编号，只使用小写字母、数字和连字符');
+  }
+  const id = candidate.submission_id;
+  const existing = await readJournal(root, id);
+  if (existing) return existingSubmission(root, id, candidate, existing);
+  const published = await findPublishedSubmission(root, id, digest(candidate));
+  if (published) return published;
+  const prepared = await prepareKnowledge(root, candidate, id);
+  if ('failure' in prepared) {
+    const concurrent = await readJournal(root, id);
+    return concurrent ? existingSubmission(root, id, candidate, concurrent) : prepared.failure;
+  }
+  const sha256 = digest(prepared.body);
+  const review = { status: prepared.conflicts ? 'conflict' : 'prepared', submission_id: id, base_digest: candidate.base_digest,
+    digest: sha256, diff: prepared.diff };
+  const recorded = await writeJournal(root, id, {
+    version: 1, worktree: await worktreePin(root), request: candidate, revision: prepared.body.revision, revision_digest: sha256, review,
+  });
+  if (recorded) return review;
+  const concurrent = await readJournal(root, id);
+  if (!concurrent) throw new Error('候选日志在写入期间被移除');
+  return existingSubmission(root, id, candidate, concurrent);
+}
+
+export async function recoverKnowledge(root: string, id: string, action: 'publish' | 'discard') {
+  if (!validSubmissionId(id)) return blocked('INVALID_SUBMISSION', 'project', '/submission_id', '候选编号不合法');
+  const journal = await readJournal(root, id);
+  if (!journal) return await findPublishedSubmission(root, id) ??
+    blocked('SUBMISSION_NOT_FOUND', id, '/submission_id', '本工作树未找到候选日志');
+  const published = await committedReceipt(root, journal.revision, journal.revision_digest);
+  if (published) return published;
+  if (action === 'discard') {
+    if (await decide(root, id, 'discard') === 'discard') return { status: 'discarded', submission_id: id };
+    return await committedReceipt(root, journal.revision, journal.revision_digest) ??
+      blocked('PUBLISH_DECIDED', id, '/submission_id', '已开始发布，请恢复发布并核对结果');
+  }
+  if (await readDecision(root, id) === 'discard') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
+  if (journal.review.status === 'conflict') return blocked('MERGE_CONFLICT', id, '/documents', '冲突已保留，请处理人工稿与建议后提交新候选');
+  const prepared = await prepareKnowledge(root, journal.request, id);
+  if ('failure' in prepared) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? prepared.failure;
+  if (prepared.conflicts || digest(prepared.body) !== journal.revision_digest) {
+    return blocked('REVIEW_CHANGED', id, '/', '重新核对后的修订与已评审内容不同');
+  }
+  if (await decide(root, id, 'publish') !== 'publish') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
+  if (prepared.blobs) await publishMarkdown(root, prepared.blobs);
+  return publishRevision(root, prepared.body);
 }

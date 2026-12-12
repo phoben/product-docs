@@ -57,7 +57,7 @@ export function digest(value: unknown): string {
   return createHash('sha256').update(canonical(value)).digest('hex');
 }
 
-function instant(value: string) {
+export function knowledgeInstant(value: string) {
   const date = value.slice(0, 10);
   const midnight = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(+midnight) || midnight.toISOString().slice(0, 10) !== date || value.slice(11, 13) === '24') return NaN;
@@ -73,15 +73,15 @@ export function parseWorkflowTrace(value: unknown, target: string) {
     })) };
   }
   const request = value as TraceRequest;
-  if (!Number.isFinite(instant(request.at))) {
+  if (!Number.isFinite(knowledgeInstant(request.at))) {
     return { diagnostics: [{ code: 'INVALID_TIME', target, location: '/at', message: '追踪时刻不合法' }] };
   }
   return { request };
 }
 
 function validInterval(interval: Interval) {
-  const from = instant(interval.from);
-  return Number.isFinite(from) && (interval.to === null || instant(interval.to) > from);
+  const from = knowledgeInstant(interval.from);
+  return Number.isFinite(from) && (interval.to === null || knowledgeInstant(interval.to) > from);
 }
 
 function normalize(value: Ratio) {
@@ -180,7 +180,7 @@ export async function validateKnowledge(root: string, raw: unknown) {
     if (record.kind === 'evidence' && shape('evidence', record, target, location)) evidence.set(record.id, record as Evidence);
     if (isWorkflowKind(record.kind) && shape(record.kind, record, target, location)) workflow.add(record, location);
   }
-  workflow.validate(records, instant, report);
+  workflow.validate(records, knowledgeInstant, report);
 
   for (const item of expected.values()) {
     if (!seen.has(item.id)) report('MISSING_TARGET', item.key, '/inventory', '未找到应检对象');
@@ -239,7 +239,7 @@ export async function validateKnowledge(root: string, raw: unknown) {
     else normalized.set(claim.id, normalize(value));
   }
 
-  const traced = await validateEvidence(root, evidence, claims, instant);
+  const traced = await validateEvidence(root, evidence, claims, knowledgeInstant);
   diagnostics.push(...traced.diagnostics);
   result.evidenceTraces = traced.traces;
   return result;
