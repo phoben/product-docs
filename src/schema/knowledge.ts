@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Ajv } from 'ajv';
-import { canonicalProjectPath } from '../core/paths.ts';
+import { validateEvidence, type Evidence, type EvidencePerspective, type EvidenceTrace } from './knowledge-evidence.ts';
 import { isWorkflowKind, WorkflowModel, workflowKinds, workflowSchema, type TraceRequest } from './workflow.ts';
 
 // 此版本是已保存知识的解释契约，变更定义时保留原版本。
@@ -15,9 +15,8 @@ type RecordData = Record<string, unknown>;
 export type KnowledgeRecord = RecordData & { id: string; kind: string; revision: number; lifecycle: string };
 type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
-  conditions: RecordData; perspective: string; valid_time: Interval; record_time: Interval; evidence_ids: string[];
+  conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval; record_time: Interval; evidence_ids: string[];
 };
-type Evidence = KnowledgeRecord & { path: string; sha256: string; supports: string[]; collected_at: string };
 type Interval = { from: string; to: string | null };
 type Ratio = { amount: string; base: string; unit: string };
 type Dimensions = Record<string, string[]>;
@@ -30,7 +29,7 @@ export type ProjectData = {
   schema_version: '2.0'; project_id: string; domains: unknown[];
   inventory: { id: string; key: string; kind: 'claim' }[]; records: unknown[];
 };
-export type Diagnostic = { code: string; target: string; location: string; message: string };
+export type Diagnostic = { code: string; target: string; location: string; message: string; affected_claims?: string[] };
 
 const schema = JSON.parse(await readFile(new URL('../../schemas/knowledge/project.schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv({ allErrors: true });
@@ -110,11 +109,12 @@ export async function validateKnowledge(root: string, raw: unknown) {
     return false;
   };
   const records = new Map<string, KnowledgeRecord>(), claims = new Map<string, Claim>(), evidence = new Map<string, Evidence>();
+  const evidenceTraces = new Map<string, EvidenceTrace>();
   const normalized = new Map<string, ReturnType<typeof normalize>>();
   const domains = new Map<string, Domain>();
   const predicates = new Map<string, { domain: Domain; definition: Predicate }>();
   const workflow = new WorkflowModel();
-  const result = { diagnostics, records, claims, evidence, normalized, workflow };
+  const result = { diagnostics, records, claims, evidence, evidenceTraces, normalized, workflow };
   if (!shape('project', raw, 'project', '')) return result;
   const data = raw as ProjectData;
 
@@ -213,9 +213,6 @@ export async function validateKnowledge(root: string, raw: unknown) {
     if (!expected.has(claim.id)) report('UNLISTED_TARGET', target, '/inventory', '规则不在独立应检清单中');
     if (!validInterval(claim.valid_time)) report('INVALID_INTERVAL', target, '/valid_time', '业务有效时间不合法');
     if (!validInterval(claim.record_time)) report('INVALID_INTERVAL', target, '/record_time', '知识记录时间不合法');
-    for (const id of claim.evidence_ids) {
-      if (!evidence.get(id)?.supports.includes(claim.id)) report('EVIDENCE_MISSING', target, '/evidence_ids', '依据不存在或未说明支持此规则：' + id);
-    }
     const registration = predicates.get(claim.predicate);
     if (!registration) {
       report('UNKNOWN_PREDICATE', target, '/predicate', '谓词未登记：' + claim.predicate);
@@ -242,14 +239,8 @@ export async function validateKnowledge(root: string, raw: unknown) {
     else normalized.set(claim.id, normalize(value));
   }
 
-  for (const item of evidence.values()) {
-    if (!Number.isFinite(instant(item.collected_at))) report('INVALID_TIME', item.id, '/collected_at', '采集时间不合法');
-    try {
-      const content = await readFile(await canonicalProjectPath(root, item.path));
-      if (createHash('sha256').update(content).digest('hex') !== item.sha256) report('EVIDENCE_CHANGED', item.id, '/sha256', '依据文件与登记摘要不符');
-    } catch {
-      report('EVIDENCE_UNAVAILABLE', item.id, '/path', '无法读取登记的项目依据文件');
-    }
-  }
+  const traced = await validateEvidence(root, evidence, claims, instant);
+  diagnostics.push(...traced.diagnostics);
+  result.evidenceTraces = traced.traces;
   return result;
 }
