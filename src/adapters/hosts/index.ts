@@ -51,3 +51,10 @@ export function completionRules(host: HostName) {
   const entry = definition(host);
   return { path: entry.rules, content: '资料任务：使用 pdocs run create、resume、submit 维护真实任务；待处理和受阻任务自动记入检查点，提交校验通过后自动移除。启动或接续时执行 pdocs checkpoint show --json 查询。开发阶段完成且发现有依据的业务影响时，按 .product-docs/checkpoint-guide.md 保存维护建议；无相关变化无需生成建议。同步中断时先执行 pdocs checkpoint recover --json，再继续任务。Hook 只读取已有检查点，未启用时仍使用这些显式命令。\n', hooks_registered: false };
 }
+
+export function knowledgeRules(host: HostName) {
+  return { path: definition(host).rules, content: [
+    '产品资料由 Product Docs 管理。编码、规划、排障或制作前，在项目根目录先执行 `ontowick context "业务关键词" --json`，再读源码、拟方案或调用制作技能。用短业务词查询，沿引用核对约束、时效和冲突。无命中时换一个短词补查，仍无依据就按原任务调查。',
+    '同一目标复用结果。范围或依据变化时重查，受阻时按返回的指引恢复。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，完成后执行 `ontowick finish <任务编号> --attempt <提交编号> --json`，保留需继续核验的事项。',
+  ].join('\n\n') + '\n' };
+}

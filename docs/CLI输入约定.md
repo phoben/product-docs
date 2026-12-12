@@ -4,7 +4,7 @@
 
 | 命令 | 固定文件 | 内容 |
 | --- | --- | --- |
-| init --yes | init.json | hosts 平台数组；可选 docsDir、language、sources 字符串数组、hooks 布尔值 |
+| init --yes | init.json | hosts 平台数组；可选 docsDir、language、sources 字符串数组、hooks 与 artifactSkills 布尔值 |
 | uninstall --yes | uninstall.json | hosts 已登记平台数组，必须明确选择 |
 | run create | remote.json（可选） | remote Git 地址、ref 固定版本和可选的 include_directories。缺省使用项目配置 sources |
 | run resume 编号 | 无 | 检查当前输入与原任务的差异，返回原任务固定正文及受影响路径 |
@@ -85,6 +85,8 @@
 ```json
 {"hosts":["codex","claude"],"docsDir":"docs/product","language":"zh-CN","sources":["."],"hooks":false}
 ```
+
+省略 `artifactSkills` 时只安装知识核心。显式设为 `true` 时，为本次选择的平台另行安装自带制品技能和功能发现角色。后续升级沿用原有的技能与角色归属。
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
 

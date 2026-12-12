@@ -37,13 +37,15 @@ ontowick doctor --json
 
 自动化使用 `init --yes`、`uninstall --yes`，必须预先在 `.product-docs/inputs/init.json` 或 `uninstall.json` 明确平台选择。没有交互终端且没有明确输入时停止，不默认卸载全部。完整固定文件表见 [CLI 输入约定](docs/CLI输入约定.md)。
 
-初始化后创建来源任务，按返回的任务包接续分析和写作。`needs_agent` 表示等待宿主。安装器追加自己的规则段和技能，保留已有规则。用户接管的入口在升级时报告冲突，卸载时保留。
+初始化默认只装知识核心。新会话的项目指引会要求先用 `ontowick context "业务关键词" --json` 查询，再沿引用调查。需要自带制品技能时，在 `init.json` 设置 `"artifactSkills":true`。用户接管的入口在升级时报告冲突，卸载时保留。
 
 资料位置通过配置的 `docs_dir` 调整。正文、证据和生成基线跟随资料包保存。临时任务和独立工具环境放在 `.product-docs/`。实际运行版本不明或与目标不一致时，核验保留为受阻。
 
 建站或视频环境准备成功后，`product-docs.lock.json` 保存可移交的固定版本、完整性和包探测记录，可提交给团队共用；实际安装位置、归属和 Remotion 使用声明保存在本机。普通准备与修复遵循共享锁，升级才切到本工具当前锁定的组合，回退会同步选中的历史组合。卸载保留共享锁及产品资料。共享事务中断时执行 `deps recover site` 或 `deps recover video`，发现人工改动后停止覆盖。
 
 ## 维护和培训输出
+
+使用候选包时，可按需在安装候选包的 npm 项目中准备制作依赖。网页核验、PDF 和浏览器录制用 `npm install --save-exact playwright@1.66.0` 和 `npx playwright install chromium`，课件用 `npm install --save-exact pptxgenjs@4.0.1`。
 
 - `run create`、`run submit` 管理固定输入和宿主提交结果。
 - `checkpoint` 保存、查询和恢复会话待办与维护建议，真实任务状态自动同步，见[会话检查点](docs/会话检查点.md)。

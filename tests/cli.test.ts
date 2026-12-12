@@ -21,7 +21,7 @@ test('非交互需要固定明确选择；初始化、全平台更新、局部�
     await assert.rejects(cli(root, 'init'), /交互终端/);
     await assert.rejects(cli(root, 'init', '--yes'), /inputs\/init.json/);
     await assert.rejects(access(join(root, '.product-docs')));
-    await input(root, 'init', { hosts: ['codex', 'claude'], hooks: true });
+    await input(root, 'init', { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true });
     assert.deepEqual((await cli(root, 'init', '--yes')).registered_platforms, ['codex', 'claude']);
     await rm(join(root, '.claude/skills/manual-site/SKILL.md'));
     assert.deepEqual((await cli(root, 'upgrade')).updated_platforms, ['codex', 'claude']);

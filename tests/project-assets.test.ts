@@ -111,7 +111,7 @@ test('一次更新全部平台及已启用Hook，修复旧资产并保留其他�
   try {
     await mkdir(join(root, '.claude'));
     await writeFile(join(root, '.claude/settings.json'), '{"env":{"TEAM":"保留"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"team-hook"}]}]}}');
-    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, cliEntry: resolve('old/index.js') });
+    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true, cliEntry: resolve('old/index.js') });
     const manifestFile = join(root, '.product-docs/install-manifest.json');
     const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
     for (const name of ['.agents', '.claude']) {
@@ -133,7 +133,7 @@ test('一次更新全部平台及已启用Hook，修复旧资产并保留其他�
 test('部分卸载自动解除自己的Hook，保留另一平台；最终卸载保留资料、锁和接管技能', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-remove-selected-'));
   try {
-    await initialize(root, { hosts: ['codex', 'claude'], hooks: true });
+    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true });
     const codex = await readFile(join(root, '.codex/hooks.json'), 'utf8');
     await mkdir(join(root, 'docs/product'), { recursive: true });
     await writeFile(join(root, 'docs/product/note.md'), '用户资料');

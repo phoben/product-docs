@@ -20,9 +20,10 @@ function platforms(value: unknown): HostName[] {
 export function initRequest(value: unknown): InitializeOptions {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('初始化配置必须是对象');
   const request = value as Record<string, unknown>;
-  if (Object.keys(request).some(key => !['hosts', 'docsDir', 'language', 'sources', 'hooks'].includes(key))) throw new Error('初始化配置包含未支持字段');
+  if (Object.keys(request).some(key => !['hosts', 'docsDir', 'language', 'sources', 'hooks', 'artifactSkills'].includes(key))) throw new Error('初始化配置包含未支持字段');
   if (request.docsDir !== undefined && typeof request.docsDir !== 'string' || request.language !== undefined && typeof request.language !== 'string'
     || request.hooks !== undefined && typeof request.hooks !== 'boolean'
+    || request.artifactSkills !== undefined && typeof request.artifactSkills !== 'boolean'
     || request.sources !== undefined && (!Array.isArray(request.sources) || request.sources.some(path => typeof path !== 'string'))) throw new Error('初始化配置字段类型无效');
   return { ...request, hosts: platforms(request.hosts) } as InitializeOptions;
 }

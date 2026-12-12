@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises'
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { hosts, probeHost, convertRole, completionRules, type HostName } from '../adapters/hosts/index.ts';
+import { hosts, probeHost, convertRole, knowledgeRules, type HostName } from '../adapters/hosts/index.ts';
 import { assertCheckpointSettled } from './checkpoint.ts';
 import { inspectEnvironment } from '../dependencies/environments.ts';
 import { sitePython } from '../dependencies/site.ts';
@@ -14,9 +14,11 @@ import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
+const skillPath = (host: HostName, skill: string) => `${hosts[host].skills_directory}/${skill}/SKILL.md`;
+const rolePath = (host: HostName) => `${hosts[host].roles_directory}/feature-discovery.${host === 'claude' ? 'md' : 'toml'}`;
 export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
-  ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
-  `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
+  ...skillNames.map(name => skillPath(host.name, name)),
+  rolePath(host.name),
 ])];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
 const hookRecoveryFiles = ['codex', 'claude'].flatMap(name => [`.product-docs/${name}-hooks-journal.json`, `.product-docs/${name}-hooks.lock`]);
@@ -24,7 +26,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
 interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
-export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; sources?: string[]; hooks?: boolean; cliEntry?: string }
+export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; sources?: string[]; hooks?: boolean; artifactSkills?: boolean; cliEntry?: string }
 function platformList(value: unknown): HostName[] {
   if (!Array.isArray(value) || !value.length || value.some(host => typeof host !== 'string' || !Object.hasOwn(hosts, host)) || new Set(value).size !== value.length) throw new Error('请选择至少一个有效平台，且不能重复');
   return value;
@@ -214,16 +216,21 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     const hookChanges: Journal['changes'] = [];
     const review: HostName[] = [];
     for (const name of selected) {
-      const host = hosts[name];
-      const originalAgents = await text(await safe(root, host.rules));
+      const rules = knowledgeRules(name);
+      const originalAgents = await text(await safe(root, rules.path));
       const agents = originalAgents ?? '', managed = managedRuleBlock(agents);
-      if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
-      const entry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(name).content}${end}`;
-      changes.set(host.rules, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
-      originals.set(host.rules, originalAgents); ruleHashes[host.rules] = hash(entry);
-      for (const skill of skillNames) inputs.push([`${host.skills_directory}/${skill}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url)), 'utf8')]);
-      const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
-      inputs.push([role.path, role.content]);
+      if (managed && (!manifest || hash(managed.value) !== ruleHashes[rules.path])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
+      const entry = `${begin}\n${rules.content}${end}`;
+      changes.set(rules.path, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
+      originals.set(rules.path, originalAgents); ruleHashes[rules.path] = hash(entry);
+      for (const skill of skillNames) {
+        const path = skillPath(name, skill);
+        if (options.artifactSkills || owned.has(path)) inputs.push([path, await readFile(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url), 'utf8')]);
+      }
+      if (options.artifactSkills || owned.has(rolePath(name))) {
+        const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(new URL('../../agents/feature-discovery.md', import.meta.url), 'utf8') });
+        inputs.push([role.path, role.content]);
+      }
       if (options.hooks || await optionalDependencyFile(root, `.product-docs/${name}-hooks.json`) !== null) {
         const planned = await hookAssetPlans[name].install(root, { cli_entry: options.cliEntry ?? fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
         hookChanges.push(...planned);
@@ -375,6 +382,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
   const config = await text(await safe(root, 'product-docs.config.json'));
   const manifest = await text(await safe(root, '.product-docs/install-manifest.json'));
   const issues: string[] = [];
+  const skills: string[] = [];
   let selected: HostName = options.host ?? 'codex';
   if (!config) issues.push('尚未初始化项目'); else {
     try {
@@ -394,6 +402,10 @@ export async function doctor(directory: string, options: { host?: HostName } = {
         if (!managedFiles.includes(item.path)) throw new Error('归属路径未知');
         if (item.path === 'product-docs.lock.json') continue;
         if (hash(await text(await safe(root, item.path)) ?? '') !== item.hash) issues.push(`受管文件已变化 ${item.path}`);
+        else {
+          const skill = skillNames.find(name => skillPath(selected, name) === item.path);
+          if (skill) skills.push(skill);
+        }
       }
       for (const [file, expected] of Object.entries(ownership.rules_hashes ?? { 'AGENTS.md': ownership.block_hash })) {
         if (!['AGENTS.md', 'CLAUDE.md'].includes(file)) throw new Error('规则归属路径未知');
@@ -439,7 +451,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
     }
   } catch (error) { issues.push(`共享依赖锁诊断失败：${(error as Error).message}`); }
   if (Number(process.versions.node.split('.')[0]) !== 24) issues.push('当前仅验证 Node.js 24');
-  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego, shared_lock: sharedLock, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
+  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills, dependencies, ego, shared_lock: sharedLock, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
     capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues,
-    message: '已分项探测依赖。浏览器文件存在仍需启动核验，技能已安装仍需宿主加载。复用的外部环境不会因本项目卸载而删除。' };
+    message: '已分项探测依赖与当前宿主的受管技能文件。实际加载技能或启动浏览器须另行验证。' };
 }
