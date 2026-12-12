@@ -54,6 +54,7 @@ export async function run(args: string[]) {
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
+      '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
@@ -145,6 +146,17 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'watch': {
+        if (rest.length === 1 && rest[0] === 'status') {
+          const { readSourceWatch } = await import('../core/sync/journal.ts');
+          result = await readSourceWatch(root);
+        } else if (!rest.length) {
+          const { watchProject } = await import('../core/sync/watch.ts');
+          result = await watchProject(root, value => console.log(json ? JSON.stringify(value) : JSON.stringify(value, null, 2)));
+          if ((result as { status: string }).status === 'degraded') process.exitCode = 1;
+        } else throw new Error('监听只支持 watch 或 watch status');
+        break;
+      }
       case 'prepare': case 'context': case 'finish': {
         const { orchestrateTask } = await import('../core/orchestration/task.ts');
         result = await orchestrateTask(root, command, rest, option('--task-id'), option('--attempt'));

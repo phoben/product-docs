@@ -14,6 +14,7 @@ import { cursorBinding, paginate, validateBudget } from './budget.ts';
 import { reconcileSources } from './reconcile.ts';
 import { decideReceipt, invalidReceipt, receiptMaterialState, validReceipt, type ReceiptQuery } from './receipt.ts';
 import { queryImpact } from './impact.ts';
+import { readSourceWatch } from '../sync/journal.ts';
 
 export type QueryRequest = {
   text?: string; domain?: string; kind?: string; locate?: boolean; overview?: boolean;
@@ -93,13 +94,38 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   }
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
   const selectedRecords = projections.get(selected.digest)!.records;
+  const live = !request.time && !request.revision;
+  const paths = new Set(selectedRecords.filter(record => record.kind === 'evidence')
+    .map(record => (record as Evidence).path));
+  const readWatch = () => readSourceWatch(root, paths);
+  const watched = live && !view ? await readWatch() : undefined;
   const current = request.time || request.revision ? undefined : await reconcileSources(root, selectedRecords, host?.sourceVersions);
   const reviewChanges = view ? current?.changes.map(({ current_sha256: _current, ...item }) => item) : current?.changes;
+  const scopeReview = Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.status === 'stopped');
+  const watchKey = (value: Awaited<ReturnType<typeof readWatch>>) =>
+    [value.sequence, value.merged_sequence, value.status, value.code, value.uncovered].join(':');
+  const sourceCheck = (value: Awaited<ReturnType<typeof readWatch>>, raced = false) => ({
+    status: value.status === 'degraded' ? 'degraded' : value.status === 'stopped' ? 'unknown'
+      : raced || value.uncovered || reviewChanges?.length ? 'review_required' : 'checked',
+    checked_at: new Date().toISOString(), sequence: value.sequence, merged_sequence: value.merged_sequence,
+    ...(value.code ? { code: value.code } : {}),
+  });
   const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus,
-    ...(reviewChanges?.length ? { reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED',
-      ...(!budgeted ? { changes: reviewChanges } : {}) } } : {}) };
+    ...(watched && watched.status !== 'not_started' ? { source_check: sourceCheck(watched) } : {}),
+    ...(reviewChanges?.length || scopeReview ? { reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED',
+      ...(!budgeted ? { changes: reviewChanges ?? [] } : {}) } } : {}) };
+  const finalize = async <T>(answer: T) => {
+    if (!watched) return answer;
+    const currentWatch = await readWatch();
+    if (watchKey(watched) === watchKey(currentWatch)) return answer;
+    // 本次检查途中发生变化，旧结果与游标均不得作为现行依据返回。
+    if (request.cursor) return { status: 'blocked', code: 'CURSOR_INVALID', message: '续查期间来源已变化，请从第一页重新查询' };
+    return { ...summary, ambiguous: false, results: [], total: 0, source_check: sourceCheck(currentWatch, true),
+      reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED', changes: reviewChanges ?? [] } };
+  };
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
-    snapshots.map(snapshot => snapshot.digest), selectedRecords, now, current?.observed) : undefined;
+    snapshots.map(snapshot => snapshot.digest), selectedRecords, now, !watched || watched.status === 'not_started'
+      ? current?.observed : [current?.observed, watchKey(watched)]) : undefined;
   if (request.overview) {
     const { records } = projections.get(selected.digest)!;
     const objectCounts: Record<string, number> = {};
@@ -117,10 +143,10 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       .map(({ namespace, version }) => ({ namespace, version }));
     const sourceList = [...sources].map(([id, versions]) => ({ id, versions: [...versions] }));
     const scopes = view ? [] : selected.raw.scopes ?? [];
-    if (!seal) return { ...summary, domains, counts: objectCounts, sources: sourceList, scopes };
+    if (!seal) return finalize({ ...summary, domains, counts: objectCounts, sources: sourceList, scopes });
     const entries = [...domains.map(domain => ({ domain })), ...sourceList.map(source => ({ source })),
       ...Object.entries(objectCounts).map(([kind, count]) => ({ kind, count })), ...(scopes as unknown[]).map(scope => ({ scope }))];
-    return paginate<unknown>(summary, entries, hit => hit, request.maxTokens, request.cursor, seal);
+    return finalize(paginate<unknown>(summary, entries, hit => hit, request.maxTokens, request.cursor, seal));
   }
   const at = request.time ? knowledgeInstant(request.time.valid_at) : now;
   const known = request.time ? knowledgeInstant(request.time.known_at) : now;
@@ -158,6 +184,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
         }
       }
     }
+    if (decision && scopeReview && (decision.status === 'allowed' || decision.status === 'rejected')) {
+      decision = { status: 'unknown', code: 'RECONCILE_REQUIRED', verification: 'unverified' };
+    }
     const related = budgeted && reviewChanges?.length ? new Set([record.id, ...walk(record.id, 'upstream').map(item => item.id)]) : undefined;
     const source_review = related ? reviewChanges!.filter(item => related.has(item.id)) : [];
     const common = { ...pin(snapshot), match: matchNames[match.rank], record, ...detail, ...(decision ? { decision } : {}),
@@ -175,7 +204,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     const grantSources = grant ? walk(grant.id, 'upstream').flatMap(item =>
       item.kind === 'evidence' ? [sourceLocation(records.get(item.id) as Evidence)] : []) : [];
     const relevantSources = [...new Map([...sources, ...grantSources].map(source => [source.id, source])).values()];
-    const operation = relevantSources.some(source => changed.has(source.id)) ? { decision: 'unknown', reason: 'RECONCILE_REQUIRED' }
+    const operation = scopeReview || relevantSources.some(source => changed.has(source.id)) ? { decision: 'unknown', reason: 'RECONCILE_REQUIRED' }
       : view && result.decision === 'denied' ? { decision: 'unknown', reason: 'AUTHORIZATION_SCOPE_UNCONFIRMED' }
       : result;
     return { ...common, upstream, downstream, sources: relevantSources,
@@ -229,8 +258,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     ...(request.receipt || request.operation ? { match_status: results.length ? 'matched' : 'unmatched' } : {}),
     ...(request.receipt ? { comparison: compared ? 'deviation' : 'none',
       verification: results.some(hit => hit.decision?.verification === 'recorded_observation') ? 'recorded_observation' : 'unverified' } : {}) };
-  return seal ? paginate(outcome, results, compactHit, request.maxTokens, request.cursor, seal)
-    : { ...outcome, total: results.length, results };
+  return finalize(seal ? paginate(outcome, results, compactHit, request.maxTokens, request.cursor, seal)
+    : { ...outcome, total: results.length, results });
 }
 
 const unavailable = () => ({ status: 'blocked', code: 'QUERY_UNAVAILABLE', message: '无法读取已采纳知识，请核对项目版本后重试' });

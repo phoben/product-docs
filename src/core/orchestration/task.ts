@@ -142,19 +142,23 @@ async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
     const review = reviews.get(item.id);
     return evidenceFiles[item.path] === (review?.code === 'EVIDENCE_UNAVAILABLE' ? null : review?.current_sha256 ?? item.sha256);
   }), 'TASK_QUERY_CHANGED', '查询期间相关来源已变化，请重试');
-  return { evidence, source_review, evidenceFiles, ambiguity: result.ambiguous, index: result.index };
+  const source_check = 'source_check' in result ? result.source_check : undefined;
+  return { evidence, source_review, evidenceFiles, ambiguity: result.ambiguous, index: result.index, source_check };
 }
 
 async function makeContext(root: string, id: string, goal: string) {
   const { scope, summary } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
   const project = await prepare(root);
   const files = await pinFiles(root, scope.paths);
-  const { evidence, source_review, evidenceFiles, ambiguity, index } = await queryContext(root, scope, project.knowledge);
+  const { evidence, source_review, evidenceFiles, ambiguity, index, source_check } = await queryContext(root, scope, project.knowledge);
   requireTask(digest(await prepare(root)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
     'TASK_INPUT_CHANGED', '准备期间项目输入已变化，请重试');
   const pending: Todo[] = [];
   if (!evidence.length) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
   if (source_review.length) pending.push({ code: 'RECONCILE_REQUIRED', message: '相关来源已变化，请核对待复核依据' });
+  else if (source_check?.status === 'review_required' || source_check?.status === 'degraded' || source_check?.status === 'unknown') {
+    pending.push({ code: 'RECONCILE_REQUIRED', message: '存在尚未确认的来源变化或监听缺口，请补查后再使用知识' });
+  }
   if (ambiguity || evidence.some(hit => 'conflict' in hit && hit.conflict || 'freshness' in hit && hit.freshness !== 'effective')) {
     pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: '请核对适用范围、时效或冲突说法' });
   }
@@ -168,7 +172,7 @@ async function makeContext(root: string, id: string, goal: string) {
   };
   return {
     ...report, task_id: id, scope, project, inputs: { knowledge: project.knowledge, files, evidence_files: evidenceFiles },
-    evidence, source_review, index, checkpoint: 0,
+    evidence, source_review, index, ...(source_check ? { source_check } : {}), checkpoint: 0,
   };
 }
 
