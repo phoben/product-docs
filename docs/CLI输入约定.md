@@ -14,6 +14,10 @@
 | context --task-id 编号 | 无 | 按现有编号接续，读回原依据和最新检查点 |
 | finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
+| impact --artifacts | 无 | 按现行已采纳结论检查已登记作品，返回复核原因和已知页码 |
+| artifact plan 批次 | artifacts/批次.json | 同一次交付或受托维护的作品列表 |
+| artifact decide 批次 approve、reject 或 skip 条目编号… | 无 | 按用户决定处理本批指定条目 |
+| artifact read 批次 / artifact list / artifact history 编号 | 无 | 读回批次、现行登记或版本历史 |
 | update | update.json | 原更新请求，含 baseRevision、scopeId、changeId、完整 target、文件变更 |
 | progress | progress.json | 原带依据的进度请求 |
 | verify --runner web/cli/http | verify.json | 流程请求。web 和 http 也可按结论登记或复核运行观察 |
@@ -40,6 +44,41 @@
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 
 `validate`、`status`、`build`、`audit` 和维护命令使用配置的资料位置；`serve` 预览当前项目最近成功生成的 HTML。`doctor`、`recover` 和项目资产命令不接受目录参数。编号、版本、格式、角色等非路径参数仍按命令帮助使用。
+
+## 通用制品登记
+
+用户自己制作或用第三方工具生成的课件、文档和视频，都可以随正式交付登记。先完成作品交付。只有接手维护或交付正式作品时才准备登记请求。只在磁盘上看到文件时，以及交付临时预览时，都跳过登记。
+
+例如，把《采购入库培训》作为正式作品交付时，将下面的请求保存到 `.product-docs/inputs/artifacts/inbound-training.json`。每批用一个新编号，同一批重试沿用原编号。批次和条目编号使用小写字母、数字与连字符。
+
+```json
+{
+  "items": [
+    {
+      "key": "training",
+      "title": "采购入库培训",
+      "path": "培训/采购入库.pptx",
+      "stage": "formal",
+      "references": [{ "id": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f", "page": 6 }]
+    },
+    {
+      "key": "preview",
+      "title": "采购入库临时预览",
+      "path": "培训/预览.pdf",
+      "stage": "preview"
+    }
+  ]
+}
+```
+
+- `path` 用项目相对文件路径。配图、字幕和临时文件无需作为独立条目。作品位置、摘要和业务关联保存在项目内部，原件仍由用户管理。
+- `references` 仅填写核对过的结论编号。省略 `page` 时提示复核整份作品。无法确认业务关联时，省略 `references`，登记后只可查找作品。默认固定当前已采纳的结论。确认作品引用历史版本时，用 `knowledge_revision` 指定当时的项目知识修订号。
+- 项目配置 `product-docs.config.json` 中的 `artifact_registration` 默认为 `ask`。`auto` 表示用户已允许自动登记正式作品，仍尊重单件拒绝。`manual` 只执行明确指令。用户说「接手维护」「直接处理交接」或确认业务关联时，省略 `register`，按项目偏好处理。只有用户明确要求登记或补登指定作品，才加 `"register": true`。单次决定不改变项目偏好。
+- 执行 `ontowick artifact plan inbound-training --json`。若返回 `question`，一次列出其中的作品、保存范围和复核精度。优先使用结构化提问，允许部分同意、拒绝或本次跳过。例如「要登记《采购入库培训》吗？以后超收规则变了，可以提醒你复核第 6 页。项目会保存文件位置、版本摘要和业务引用，原文件仍由你管理。」
+- 收到明确同意后执行 `ontowick artifact decide inbound-training approve training --json`。一次可指定多个条目。明确拒绝用 `reject`，换会话后同一作品也不再询问，用户仍可主动补登。本次跳过用 `skip`。没有答复时不执行决定。重复计划不会再发问。中断后用 `artifact read inbound-training` 查看已有决定，若用户明确继续且条目仍为 `ask`，可接续该批。
+- 返回 `stale` 时，先核对新的文件内容、登记修订和实际引用，再准备新批次。移动时用新位置，同内容可按摘要找回；同时移动和改版时，用 `artifact_id` 指明原登记编号。字节相同的独立副本使用新位置并加 `"independent": true`。同一版本在另一个会话已完成登记时，返回已有收据。
+- 同一作品在原授权范围内追加修订。文件变动后，重新核对再填写业务引用。内容相同且只移动文件时可沿用已固定的引用。扩大到其他业务结论时，按当前偏好与用户指令处理。已登记作品的历史可以用 `artifact history <登记编号>` 查阅。
+- `ontowick impact --artifacts --json` 显示规则改动或退出后需要复核的作品，已知页码时指出对应页。登记授权、制作质量和真实业务核验各自独立。新登记的质量与核验均为未知。询问、决定和收据留在会话或项目内部记录里。
 
 ## Agent 任务上下文与收尾
 

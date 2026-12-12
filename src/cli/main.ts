@@ -53,11 +53,12 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
-      '维护：impact | progress | update | recover-update <事务编号> | audit',
+      '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
+      '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
       '依赖：deps probe | deps plan <能力> | deps prepare site|ego|video | deps inspect|upgrade|repair|rollback|uninstall|recover site|video',
       '视频许可使用声明：--license-use individual-research 或 commercial-licensed',
       '批次：batch create | batch claim <批次> <项> | batch finish <批次> <项> <token> | batch resume|report <批次> | batch merge <批次> <修订>',
@@ -91,13 +92,13 @@ export async function run(args: string[]) {
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
       prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
-      impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
+      impact: ['--artifacts'], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
       overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
       locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
-      select: [], media: [],
+      select: [], media: [], artifact: [],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -107,7 +108,7 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
-      if (argument === '--yes') continue;
+      if (argument === '--yes' || argument === '--artifacts') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
@@ -146,6 +147,11 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'artifact': {
+        const { artifactCommand } = await import('../core/artifacts/registration.ts');
+        result = await artifactCommand(root, rest);
+        break;
+      }
       case 'watch': {
         if (rest.length === 1 && rest[0] === 'status') {
           const { readSourceWatch } = await import('../core/sync/journal.ts');
@@ -400,6 +406,11 @@ export async function run(args: string[]) {
         result = await auditPackage(await docsDirectory(), await readInput('audit'));
         break;
       case 'impact': {
+        if (used.has('--artifacts')) {
+          const { artifactImpact } = await import('../core/artifacts/references.ts');
+          result = await artifactImpact(root);
+          break;
+        }
         const request = await readInput('impact');
         if (!request || typeof request !== 'object' || Array.isArray(request) || Object.entries(request).some(([key, value]) => !['from_run', 'to_run', 'source_id', 'commit', 'from', 'to', 'release_from', 'release_to', 'pr', 'repo'].includes(key) || typeof value !== 'string' || !value.trim())) throw new Error('impact.json 请求字段无效');
         const modes = [!!request.from_run, !!request.commit, request.from !== undefined || request.to !== undefined, request.release_from !== undefined || request.release_to !== undefined, !!request.pr].filter(Boolean).length;
