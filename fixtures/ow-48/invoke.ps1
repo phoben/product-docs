@@ -5,17 +5,21 @@ param(
     [Parameter(Mandatory)][ValidateSet('pdf', 'external', 'course', 'auto', 'manual')][string]$Scenario,
     [Parameter(Mandatory)][string]$Turn,
     [Parameter(Mandatory)][string]$Prompt,
-    [string]$Resume
+    [string]$Resume,
+    [ValidatePattern('^[a-z0-9-]+$')][string]$ProjectName,
+    [string]$CliBin
 )
 
 $ErrorActionPreference = 'Stop'
 $Fixture = (Resolve-Path -LiteralPath $Fixture).Path
-$project = Join-Path $Fixture "$HostName-$Scenario"
+if (!$ProjectName) { $ProjectName = "$HostName-$Scenario" }
+$project = Join-Path $Fixture $ProjectName
 $log = Join-Path $Fixture "$HostName-$Scenario-$Turn"
 $originalPath = $env:Path
 $originalBrowserPath = $env:PLAYWRIGHT_BROWSERS_PATH
 $originalEncoding = $OutputEncoding
-$env:Path = "$(Join-Path $Fixture 'bin');$env:Path"
+if (!$CliBin) { $CliBin = Join-Path $Fixture 'bin' }
+$env:Path = "$((Resolve-Path -LiteralPath $CliBin).Path);$env:Path"
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $project 'print-browser-cache'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Push-Location -LiteralPath $project

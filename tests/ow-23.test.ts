@@ -1,10 +1,12 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 const execute = promisify(execFile);
 const entry = resolve(process.env.OW23_ENTRY ?? 'src/index.ts');
@@ -28,7 +30,7 @@ test('正式作品一次询问，部分同意、拒绝和沉默各有结果，�
   await request('delivery', [formal('handbook'), formal('slides'), formal('video'), { ...formal('preview'), stage: 'preview' }]);
   const first = await cli('artifact', 'plan', 'delivery');
   assert.deepEqual(first.question.items, ['handbook', 'slides', 'video']);
-  assert.match(first.question.message, /复核.*保存.*原文件仍由你管理/);
+  assert.match(first.question.message, /查找文件.*没有业务引用.*不会触发规则变更提醒.*原文件仍由你管理/);
   assert.equal((await cli('artifact', 'plan', 'delivery')).question, null);
   assert.deepEqual((await cli('artifact', 'list')).artifacts, []);
   await cli('artifact', 'decide', 'delivery', 'approve', 'handbook');
@@ -41,6 +43,80 @@ test('正式作品一次询问，部分同意、拒绝和沉默各有结果，�
   await request('backfill', [{ ...formal('slides'), register: true }]);
   assert.equal((await cli('artifact', 'plan', 'backfill')).items[0].status, 'registered');
   assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '原稿 slides');
+});
+
+test('Windows 工作区禁止硬链接时，并发登记仍只生成一份收据且原作品可读', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { cwd, file, request } = await project(t);
+  await file('slides.txt', '讲师原稿');
+  await request('restricted', [formal('slides', 'slides.txt')]);
+  const preload = join(cwd, 'restricted.mjs');
+  await writeFile(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.promises.link = async () => { throw Object.assign(new Error('工作区禁止硬链接'), { code: 'EPERM' }); };
+    syncBuiltinESMExports();
+  `);
+  const call = async (...args: string[]) => JSON.parse((await execute(process.execPath,
+    ['--import', pathToFileURL(preload).href, entry, 'artifact', ...args, '--json'], { cwd })).stdout);
+  const plans = await Promise.all([call('plan', 'restricted'), call('plan', 'restricted')]);
+  assert.equal(plans.filter(plan => plan.question !== null).length, 1);
+  const approved = await Promise.all([call('decide', 'restricted', 'approve', 'slides'),
+    call('decide', 'restricted', 'approve', 'slides')]);
+  assert.equal(approved[0].items[0].receipt.id, approved[1].items[0].receipt.id);
+  assert.equal((await call('list')).artifacts.length, 1);
+  assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '讲师原稿');
+});
+
+test('登记提交前进程中断，重试可恢复写入且保留原作品', { timeout: 15000 }, async t => {
+  const { cwd, cli, file, request } = await project(t);
+  await file('slides.txt', '讲师原稿');
+  await request('crash', [{ ...formal('slides'), register: true }]);
+  const preload = join(cwd, 'pause.mjs');
+  await writeFile(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const link = fs.promises.link;
+    fs.promises.link = async (source, target) => {
+      if (target.endsWith('000000000001.json')) {
+        process.stdout.write('即将提交');
+        await new Promise(resolve => setTimeout(resolve, 60000));
+      }
+      return link(source, target);
+    };
+    syncBuiltinESMExports();
+  `);
+  const processUnderTest = spawn(process.execPath, [
+    '--import', pathToFileURL(preload).href, entry, 'artifact', 'plan', 'crash', '--json',
+  ], { cwd, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => { processUnderTest.kill(); });
+  const exit = once(processUnderTest, 'exit');
+  const [signal] = await Promise.race([
+    once(processUnderTest.stdout, 'data'),
+    exit.then(() => { throw new Error('登记进程在约定的中断点前已经退出'); }),
+  ]);
+  assert.equal(String(signal), '即将提交');
+  processUnderTest.kill();
+  await exit;
+  assert.deepEqual((await cli('artifact', 'list')).artifacts, []);
+  assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '讲师原稿');
+  const retry = await cli('artifact', 'plan', 'crash');
+  assert.equal(retry.items[0].status, 'registered');
+  assert.deepEqual((await cli('artifact', 'list')).artifacts, [retry.items[0].receipt]);
+  assert.ok(!(await readdir(join(cwd, '.product-docs/artifacts'))).some(name => name.endsWith('.write-lock')));
+});
+
+test('登记事务路径经目录链接指向项目外时拒绝写入', async t => {
+  const { cwd, cli, file, request } = await project(t);
+  const outside = await mkdtemp(join(tmpdir(), 'ow23 登记目录外部 '));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await symlink(outside, join(cwd, '.product-docs/artifacts'), 'junction');
+  await file('slides.txt', '讲师原稿');
+  await request('outside-store', [{ ...formal('slides'), register: true }]);
+  await assert.rejects(cli('artifact', 'plan', 'outside-store'), /项目路径不能经过符号链接/);
+  assert.deepEqual(await readdir(outside), []);
+  assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '讲师原稿');
 });
 
 test('自动和仅按指令偏好只处理正式作品，拒绝优先于自动，单次同意不改变偏好', async t => {
@@ -139,6 +215,7 @@ test('规则改版分别提醒复核整份作品和第 6 页，登记不改变�
   await request('more-scope', [{ ...formal('unmapped'), references: [{ id: rule, knowledge_revision: 1 }] }]);
   const proposed = await cli('artifact', 'plan', 'more-scope');
   assert.deepEqual(proposed.question.items, ['unmapped']);
+  assert.match(proposed.question.message, /关联的规则变化时会提醒复核/);
   assert.equal((await cli('artifact', 'list')).artifacts.find((item: { title: string }) => item.title === 'unmapped').revision, 1);
   const approved = await cli('artifact', 'decide', 'more-scope', 'approve', 'unmapped');
   assert.equal(approved.items[0].receipt.revision, 2);

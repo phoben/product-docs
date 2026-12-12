@@ -176,7 +176,7 @@ test('修订已发布后进程强退，恢复补建索引并返回同一收据�
   const root = await fixture(t);
   const plan = cli(root, ['migrate', 'plan']);
   const relative = 'docs/knowledge/revisions/0000000000000001.json';
-  // 在真正的发布链接写入之后杀掉进程，截断最终清理而保留已写入的文件。
+  // 在正式修订文件发布后杀掉进程，截断最终清理而保留已写入的文件。
   const probe = [
     "import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';",
     "const original = fs.link; const target = process.argv.at(-1);",

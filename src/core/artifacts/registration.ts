@@ -102,10 +102,18 @@ function sameRevision(current: Revision, proposal: Proposal) {
 }
 
 function reply(batch: Batch, ask = false) {
-  const pending = batch.items.filter(item => item.status === 'ask');
-  return { status: 'completed', batch_id: batch.id, items: batch.items,
-    question: ask && pending.length ? { items: pending.map(item => item.key),
-      message: '登记后，业务规则变化时可提醒你复核关联作品。项目会保存文件位置、版本摘要和已确认的业务引用，原文件仍由你管理。' } : null };
+  const result = { status: 'completed', batch_id: batch.id, items: batch.items };
+  const pending = ask ? batch.items.filter(item => item.status === 'ask') : [];
+  if (!pending.length) return { ...result, question: null };
+  const linked = pending.filter(item => item.proposal?.references.length);
+  const message = ['登记后可以查找文件。项目会保存文件位置、版本摘要和已有的业务引用。'];
+  if (linked.length) {
+    const titles = linked.map(item => '《' + item.title + '》').join('、');
+    message.push(titles + '关联的规则变化时会提醒复核。');
+  }
+  if (linked.length < pending.length) message.push('没有业务引用的作品不会触发规则变更提醒。');
+  message.push('原文件仍由你管理。');
+  return { ...result, question: { items: pending.map(item => item.key), message: message.join('') } };
 }
 
 async function plan(root: string, id: string) {

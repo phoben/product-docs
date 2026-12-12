@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, rmdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
+import { moveWithoutReplacing } from './move-without-replacing.ts';
+import { withWriteOnceLock } from './write-once-lock.ts';
 
 export const validSubmissionId = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
@@ -18,22 +20,39 @@ export async function readOptional(root: string, path: string) {
 // 读者只通过正式文件名访问完全写入的内容。并发写者不能替换同名结果。
 export async function writeOnce(root: string, path: string, contents: string) {
   const file = await canonicalProjectPath(root, path);
-  const dir = dirname(file);
-  await mkdir(dir, { recursive: true });
-  const temporary = await canonicalProjectPath(root, path + '.' + randomUUID() + '.tmp');
-  const output = await open(temporary, 'wx');
+  await mkdir(dirname(file), { recursive: true });
+  try { await lstat(file); return false; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const id = randomUUID();
+  const owner = 'owner-' + process.pid + '-' + id;
+  const temporary = await canonicalProjectPath(root, path + '.' + id + '.tmp');
+  const staging = await canonicalProjectPath(root, path + '.' + id + '.claim');
+  await mkdir(staging);
   try {
+    const output = await open(temporary, 'wx');
     try {
       await output.writeFile(contents);
       await output.sync();
     } finally { await output.close(); }
-    await link(temporary, file);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
+    // 共用旧候选的锁，同时用提交原语防止更早、不识别该锁的写入者与我们竞争。
+    return await withWriteOnceLock(root, path, staging, owner, async (ownerPath, delegate) => {
+      const target = await canonicalProjectPath(root, path);
+      try {
+        await link(temporary, target);
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') return false;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'ENOTSUP')) {
+          return await moveWithoutReplacing(await canonicalProjectPath(root, temporary), target, ownerPath, delegate);
+        }
+        throw error;
+      }
+    });
   } finally {
     await unlink(temporary).catch(() => undefined);
+    await unlink(staging + '/' + owner).catch(() => undefined);
+    await rmdir(staging).catch(() => undefined);
   }
 }
 
