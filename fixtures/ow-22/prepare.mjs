@@ -41,10 +41,10 @@ run('knowledge', 'submit');
 const accepted = run('knowledge', 'publish', 'receiving');
 write('.product-docs/selection-grants.json', { grants: [{ ...binding, digest: accepted.digest,
   records: [action, evidence, claim].map(({ id, revision }) => ({ id, revision })),
-  items: [{ target: claim.id, document: 'training', sha256: sha(text),
+  items: [{ target: claim.id, questions: ['CQ-01'], document: 'training', sha256: sha(text),
     images: [{ id: 'receipt', path: imagePath, label: '订单和到货信息', sha256: sha(png) }] }],
 }] });
-write('.product-docs/inputs/select.json', { ...binding, targets: [claim.id] });
+write('.product-docs/inputs/select.json', { ...binding, targets: ['CQ-01'] });
 const selected = run('select', 'export');
 cpSync(join(project, selected.reader_directory), reader, { recursive: true });
 const skill = join(reader, '.claude', 'skills', 'ow22-interactive-practice', 'SKILL.md');

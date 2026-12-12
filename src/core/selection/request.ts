@@ -21,9 +21,14 @@ const binding = (raw: unknown): raw is Binding & Record<string, unknown> => obje
   positive(raw.revision) && instant(raw.valid_at) && instant(raw.known_at);
 const unique = <T>(items: T[]) => new Set(items).size === items.length;
 const pin = (raw: unknown): raw is Pin => object(raw) && text(raw.id) && positive(raw.revision);
+const mediaDirectory = 'docs/knowledge/media/';
+function mediaPath(path: unknown): path is string {
+  return typeof path === 'string' && path.startsWith(mediaDirectory) && /\.(?:png|jpg|jpeg|webp)$/i.test(path) &&
+    path.slice(mediaDirectory.length).split('/').every(part =>
+      text(part) && !part.endsWith('.') && !/[:\\<>"|?*]/.test(part));
+}
 const image = (raw: unknown): raw is ImagePin => object(raw) && text(raw.id) && text(raw.label) &&
-  !/[<>\[\]]/.test(raw.label) && sha(raw.sha256) && typeof raw.path === 'string' &&
-  /^docs\/knowledge\/media\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:png|jpg|jpeg|webp)$/.test(raw.path);
+  !/[<>\[\]]/.test(raw.label) && sha(raw.sha256) && mediaPath(raw.path);
 const item = (raw: unknown): raw is Item => object(raw) && text(raw.target) && text(raw.document) &&
   sha(raw.sha256) && Array.isArray(raw.images) && raw.images.every(image) && unique(raw.images.map(entry => entry.id)) &&
   (raw.questions === undefined || Array.isArray(raw.questions) && raw.questions.every(text));

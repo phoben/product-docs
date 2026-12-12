@@ -25,7 +25,7 @@ export async function readImage(root: string, pin: ImagePin): Promise<ReaderImag
     const info = await lstat(path);
     if (!info.isFile() || info.size > maxImageBytes) return;
     const data = await readFile(path);
-    const extension = pin.path.split('.').at(-1)!.replace('jpeg', 'jpg');
+    const extension = pin.path.split('.').at(-1)!.toLowerCase().replace('jpeg', 'jpg');
     if (data.length > maxImageBytes || !signatures[extension]?.(data) ||
         createHash('sha256').update(data).digest('hex') !== pin.sha256) return;
     return { path: 'images/' + pin.sha256 + '.' + extension, label: pin.label, data_base64: data.toString('base64') };

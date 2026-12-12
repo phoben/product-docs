@@ -12,7 +12,7 @@ const cli = process.env.OW22_CORE_ENTRY ?? fileURLToPath(new URL('../src/index.t
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1YAAAAASUVORK5CYII=', 'base64');
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const [action, evidence, claim] = warehouse.records;
-const media = 'docs/knowledge/media/receipt.png';
+const media = 'docs/knowledge/media/示意图/收货 单.png';
 const document = '普通 A 仓按订单累计数量验收，最多超收 5%，按件向下取整。\n';
 const independent = '到货后先核对采购单号。\n';
 const retired = { ...action, id: 'action_00000000-0000-4000-8000-000000000031', lifecycle: 'retired' };
@@ -33,7 +33,7 @@ function write(root: string, path: string, value: Buffer | string | object) {
 }
 
 function project(t: TestContext, scenario?: 'retired' | 'conflict') {
-  const root = mkdtempSync(join(tmpdir(), '授权选集-'));
+  const root = mkdtempSync(join(tmpdir(), '授权 选集-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, 'agreement.md', readFileSync(new URL('../fixtures/ow-03/agreement.md', import.meta.url)));
   write(root, media, png);
@@ -139,6 +139,16 @@ test('换版本、语言、受众或范围不能沿用旧授权，缺素材和�
   assert.deepEqual(partial.internal.diagnostics, [{ target: claim.id, code: 'IMAGE_UNAVAILABLE', location: 'training/images/receipt' }]);
   write(root, media, png);
   assert.equal(run(root, 'select').data.status, 'completed');
+  const grantsFile = '.product-docs/selection-grants.json';
+  const originalGrant = readFileSync(join(root, grantsFile));
+  const restricted = JSON.parse(originalGrant.toString());
+  restricted.grants[0].records = restricted.grants[0].records.filter(({ id }: { id: string }) => id !== evidence.id);
+  write(root, grantsFile, restricted);
+  const unauthorized = run(root, 'select').data;
+  assert.equal(unauthorized.reader.text, independent);
+  assert.deepEqual(unauthorized.internal.diagnostics, [{ target: claim.id, code: 'DEPENDENCY_UNAVAILABLE' }]);
+  assert.doesNotMatch(JSON.stringify(unauthorized), /agreement\.md|收货约定/);
+  write(root, grantsFile, originalGrant);
   const original = readFileSync(join(root, 'agreement.md'));
   write(root, 'agreement.md', '待复核的新版本');
   const changed = run(root, 'select').data;
