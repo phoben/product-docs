@@ -151,11 +151,12 @@ export function validateReplayRequest(id: string, request: ReplayRequest) {
   }
 }
 
-export async function queryRevisions(root: string, history: boolean) {
+export async function queryRevisions(root: string, history: boolean, checkBudget?: () => void) {
   const files = await listRevisions(root);
   if (!files.length) return { failure: blocked('KNOWLEDGE_NOT_FOUND', 'project', revisions, '项目尚无已采纳的知识修订') };
   const snapshots: PublishedRevision[] = [];
   for (const [index, file] of (history ? files : files.slice(-1)).entries()) {
+    checkBudget?.();
     const snapshot = await readRevision(root, file);
     if (snapshot.failure) return { failure: snapshot.failure };
     if (history && (file !== versionFile(index + 1) || snapshot.raw.previous_digest !== (snapshots.at(-1)?.digest ?? null))) {

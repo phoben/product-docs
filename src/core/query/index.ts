@@ -6,7 +6,7 @@ import {
   inspectQueryRevision, queryRevisions, replayKnowledge, validateReplayRequest,
   type PublishedRevision, type ReplayRequest,
 } from '../knowledge/store.ts';
-import { openQueryIndex, replaceQueryIndex } from './sqlite.ts';
+import { openQueryIndex, QueryIndexReadError, replaceQueryIndex, withQueryIndexWriter } from './sqlite.ts';
 import { compareText, matchNames, matchProjection, normalizeQuery, projectKnowledge, traceProjection, type Match, type Projection } from './projection.ts';
 import { accessView, authorizedProjection, authorizedTrace, type QueryHost, type QueryPurpose } from './access.ts';
 import { compactHit, describeClaims, sourceLocation } from './answer.ts';
@@ -34,15 +34,25 @@ function readPin(snapshot: PublishedRevision) {
 }
 
 export async function rebuildQueryIndex(root: string) {
-  const history = await queryRevisions(root, true);
+  return withQueryIndexWriter(root, () => rebuildIndex(root));
+}
+
+async function rebuildIndex(root: string, checkBudget?: () => void) {
+  const history = await queryRevisions(root, true, checkBudget);
   if (history.failure) return history.failure;
   const generations = [];
   for (const snapshot of history.snapshots) {
+    checkBudget?.();
     const checked = await inspectQueryRevision(root, snapshot);
     if (checked.failure) return checked.failure;
     generations.push({ snapshot, projection: projectKnowledge(snapshot, checked.documents) });
   }
-  const path = await replaceQueryIndex(root, generations);
+  const path = await replaceQueryIndex(root, generations, async () => {
+    const latest = await queryRevisions(root, false);
+    if (latest.failure || latest.snapshots[0].digest !== history.snapshots.at(-1)?.digest) {
+      throw new Error('重建期间已采纳版本变化');
+    }
+  }, checkBudget);
   return { status: 'completed', ...readPin(history.snapshots.at(-1)!), index: { status: 'ready', path },
     revisions: generations.length, objects: generations.at(-1)!.projection.records.length };
 }
@@ -71,14 +81,15 @@ function historicalProjection(projection: Projection, time: ReplayRequest): Proj
 
 async function searchSnapshots(root: string, request: QueryRequest, snapshots: PublishedRevision[],
   selected: PublishedRevision, access: { host?: QueryHost; view?: ReadonlySet<string>; now: number },
-  index: QueryIndex | undefined, reason?: string) {
+  index: QueryIndex | undefined, reason?: string, recovery?: { attempts: 1; status: 'recovered' | 'deferred'; reason: string }) {
   const { view, host, now } = access;
   const query = normalizeQuery(request.text ?? '');
   const pins = new Map(snapshots.map(snapshot => [snapshot.digest, snapshot]));
   const pin = (snapshot: PublishedRevision) => view ? { revision: snapshot.raw.revision } : readPin(snapshot);
   const projections = new Map<string, Projection>();
   const matches = new Map<string, Match[]>();
-  const indexStatus = index ? { status: 'ready' } : { status: 'degraded', source: 'published_knowledge', ...(!view ? { reason } : {}) };
+  const indexStatus = { ...(index ? { status: 'ready' } : { status: 'degraded', source: 'published_knowledge', ...(!view ? { reason } : {}) }),
+    ...(recovery ? { recovery } : {}) };
   const relevant = request.time ? snapshots : [selected];
   for (const snapshot of relevant) {
     let projection;
@@ -327,13 +338,33 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
   const { snapshots } = history;
   const selected = request.revision ? snapshots.find(snapshot => snapshot.raw.revision === request.revision) : snapshots.at(-1);
   if (!selected) return view ? unavailable() : { status: 'blocked', code: 'REVISION_NOT_FOUND', revision: request.revision, message: '未找到指定的已采纳修订' };
+  const runIndexed = async (index: QueryIndex, recovery?: { attempts: 1; status: 'recovered'; reason: string }) => {
+    try { return await searchSnapshots(root, request, snapshots, selected, access, index, undefined, recovery); }
+    catch (error) { if (!(error instanceof QueryIndexReadError)) throw error; }
+    finally { index.close(); }
+  };
   const index = await openQueryIndex(root, snapshots);
-  if ('reason' in index) return searchSnapshots(root, request, snapshots, selected, access, undefined, index.reason);
-  try {
-    return await searchSnapshots(root, request, snapshots, selected, access, index);
-  } catch {
-    return searchSnapshots(root, request, snapshots, selected, access, undefined, 'unavailable');
-  } finally {
-    index.close();
+  if (!('reason' in index)) {
+    const answer = await runIndexed(index);
+    if (answer) return answer;
   }
+  const reason = index.reason ?? 'unavailable';
+  // 受限调用入口维持只读，不以共享索引恢复扩张其访问范围。
+  if (host) return searchSnapshots(root, request, snapshots, selected, access, undefined, reason);
+  const deadline = performance.now() + 2_000;
+  const checkBudget = () => {
+    if (performance.now() >= deadline) throw new Error('查询索引恢复预算已耗尽');
+  };
+  let rebuilt;
+  try {
+    rebuilt = await withQueryIndexWriter(root, () => rebuildIndex(root, checkBudget));
+  } catch { /* 写入受限、索引竞争或预算用尽时直接读取持久资料。 */ }
+  if (rebuilt?.status === 'completed') {
+    const repaired = await openQueryIndex(root, snapshots);
+    if (!('reason' in repaired)) {
+      const answer = await runIndexed(repaired, { attempts: 1, status: 'recovered', reason });
+      if (answer) return answer;
+    }
+  }
+  return searchSnapshots(root, request, snapshots, selected, access, undefined, reason, { attempts: 1, status: 'deferred', reason });
 }

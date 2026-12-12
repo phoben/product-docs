@@ -10,6 +10,24 @@ import type { Match, Projection } from './projection.ts';
 const cachePath = '.product-docs/cache/knowledge.sqlite';
 const indexVersion = 1;
 
+export class QueryIndexReadError extends Error {}
+
+function indexedRead<T>(read: () => T) {
+  try { return read(); }
+  catch (cause) { throw new QueryIndexReadError('无法读取查询索引', { cause }); }
+}
+
+export async function withQueryIndexWriter<T>(root: string, write: () => Promise<T>) {
+  const path = await canonicalProjectPath(root, cachePath + '.writer');
+  await mkdir(dirname(path), { recursive: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(toNamespacedPath(path), { timeout: 0 });
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    return await write();
+  } finally { db.close(); }
+}
+
 function readProjection(db: DatabaseSync, key: string, includeFields: boolean): Projection {
   return {
     records: db.prepare('SELECT body FROM records WHERE snapshot = ? ORDER BY id').all(key)
@@ -38,16 +56,19 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
     }
     return {
       close: () => index.close(),
-      projection: (snapshot: PublishedRevision, includeFields = false) => readProjection(index, snapshot.digest, includeFields),
+      projection: (snapshot: PublishedRevision, includeFields = false) =>
+        indexedRead(() => readProjection(index, snapshot.digest, includeFields)),
       matches(snapshot: PublishedRevision, query: string): Match[] {
-        if (!query) return index.prepare('SELECT id FROM records WHERE snapshot = ?').all(snapshot.digest)
+        return indexedRead(() => {
+          if (!query) return index.prepare('SELECT id FROM records WHERE snapshot = ?').all(snapshot.digest)
           .map(row => ({ id: String(row.id), rank: 5 }));
-        return index.prepare(`SELECT id, min(rank) AS rank FROM (
+          return index.prepare(`SELECT id, min(rank) AS rank FROM (
           SELECT id, rank FROM fields WHERE snapshot = ? AND rank < 4 AND text = ?
           UNION ALL
           SELECT id, rank FROM fields WHERE snapshot = ? AND rank = 4 AND instr(text, ?) > 0
         ) GROUP BY id`).all(snapshot.digest, query, snapshot.digest, query)
-          .map(row => ({ id: String(row.id), rank: Number(row.rank) }));
+            .map(row => ({ id: String(row.id), rank: Number(row.rank) }));
+        });
       },
     };
   } catch {
@@ -56,7 +77,8 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
   }
 }
 
-export async function replaceQueryIndex(root: string, generations: { snapshot: PublishedRevision; projection: Projection }[]) {
+export async function replaceQueryIndex(root: string, generations: { snapshot: PublishedRevision; projection: Projection }[],
+  beforeCutover?: () => Promise<void>, checkBudget?: () => void) {
   const path = await canonicalProjectPath(root, cachePath);
   const temporary = path + '.' + randomUUID() + '.tmp';
   await mkdir(dirname(path), { recursive: true });
@@ -81,17 +103,29 @@ export async function replaceQueryIndex(root: string, generations: { snapshot: P
     const fieldRow = db.prepare('INSERT INTO fields VALUES (?, ?, ?, ?, ?)');
     const edgeRow = db.prepare('INSERT INTO edges VALUES (?, ?, ?)');
     for (const { snapshot, projection } of generations) {
+      checkBudget?.();
       const key = snapshot.digest;
       snapshotRow.run(Number(snapshot.raw.revision), key);
-      for (const record of projection.records) recordRow.run(key, record.id, JSON.stringify(record));
-      for (const [position, field] of projection.fields.entries()) fieldRow.run(key, position, field.id, field.rank, field.text);
-      for (const [position, edge] of projection.edges.entries()) edgeRow.run(key, position, JSON.stringify(edge));
+      for (const record of projection.records) {
+        checkBudget?.();
+        recordRow.run(key, record.id, JSON.stringify(record));
+      }
+      for (const [position, field] of projection.fields.entries()) {
+        checkBudget?.();
+        fieldRow.run(key, position, field.id, field.rank, field.text);
+      }
+      for (const [position, edge] of projection.edges.entries()) {
+        checkBudget?.();
+        edgeRow.run(key, position, JSON.stringify(edge));
+      }
       if (digest(readProjection(db, key, true)) !== digest(projection)) throw new Error('索引记录或关系摘要不一致');
     }
     db.exec('COMMIT');
     if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('SQLite 索引校验失败');
     db.close();
     db = undefined;
+    await beforeCutover?.();
+    checkBudget?.();
     // 只切换已结束事务且关闭的库。中断留下的临时文件不会成为读取入口。
     await rename(temporary, path);
   } finally {

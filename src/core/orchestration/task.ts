@@ -4,7 +4,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { digest, object } from '../../schema/knowledge.ts';
 import { documentationDirectory, sourceSettings } from '../config.ts';
-import { registeredPlatforms } from '../install.ts';
+import { recoverInterruptedInstallation, registeredPlatforms } from '../install.ts';
 import { queryRevisions } from '../knowledge/store.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -68,6 +68,7 @@ async function pinFiles(root: string, paths: string[]): Promise<FilePins> {
 }
 
 const gitUnavailable = { code: 'TASK_GIT_HEAD_UNAVAILABLE', message: '当前环境无法启动 Git 来固定版本。可核对只读依据，恢复 Git 后再准备写任务或提交收尾。' };
+const installationPending = { code: 'INSTALL_RECOVERY_REQUIRED', message: '项目接入的中断现场需要核实。已有依据仍可查看，接入状态核实后可继续写任务。' };
 
 async function head(root: string, allowUnpinned: boolean) {
   try { return (await git('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root })).stdout.trim(); }
@@ -276,7 +277,7 @@ async function currentReport(root: string, context: Context, latest?: FinishRepo
   if (!observed.moved && !observed.recover && !independent.length) return { ...context, ...latest };
   const status = observed.recover || observed.moved ? 'blocked' : 'needs_agent';
   const code = observed.recover ? 'INSTALL_RECOVERY_REQUIRED' : observed.moved ? 'TASK_INPUT_CHANGED' : 'TASK_UNATTRIBUTED_CHANGES';
-  const message = observed.recover ? '请先恢复项目资产事务，再读取原检查点'
+  const message = observed.recover ? installationPending.message
     : '任务输入或相关文件已变化，请保留原收据，用新任务编号重新固定范围';
   return { ...context, ...latest, status, separate_pending: independent, pending: [
     { code, message },
@@ -350,26 +351,32 @@ async function finish(root: string, context: Context, attempt: string) {
 
 export async function orchestrateTask(root: string, command: 'prepare' | 'context' | 'finish', args: string[],
   requestedId?: string, attempt?: string) {
+  let recovery: Awaited<ReturnType<typeof recoverInterruptedInstallation>>;
+  const report = <T extends object>(value: T) => ({ ...value, ...(recovery && {
+    installation_recovery: { attempts: 1, reason: 'interrupted_installation', status: recovery },
+  }) });
   try {
     if (command === 'prepare' && args.length === 0 && requestedId === undefined) {
+      recovery = await recoverInterruptedInstallation(root);
       const project = await prepare(root);
-      const recovery = project.capabilities.project_assets === 'recovery_required';
-      return { status: recovery ? 'blocked' : 'completed', project, task_id: null, scope: null, evidence: [],
-        pending: recovery ? [{ code: 'INSTALL_RECOVERY_REQUIRED', message: '项目资产事务需要恢复' }] : [],
-        next: recovery ? next('recover') : null };
+      const pending = project.capabilities.project_assets === 'recovery_required';
+      return report({ status: pending ? 'blocked' : 'completed', project, task_id: null, scope: null, evidence: [],
+        pending: pending ? [installationPending] : [], next: pending ? next('recover') : null });
     }
     requireTask(args.length <= 1 && (command === 'context' || command === 'prepare' && !args.length || command === 'finish' && args.length),
       'TASK_ARGUMENT_INVALID', '请按帮助提供任务目标或编号');
     const id = (command === 'finish' ? args[0] : requestedId) ?? randomUUID();
     requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号须为非保留的小写字母、数字或连字符组合');
     let context = await readContext(root, id);
+    requireTask(context || command === 'context' && args.length, 'TASK_NOT_FOUND', '当前工作树没有此任务收据');
+    recovery = await recoverInterruptedInstallation(root);
     if (!context && command === 'context' && args.length) {
       const body = await makeContext(root, id, args[0]);
       if (body.project.git_head_status === 'unavailable') {
         const unpinned = { ...body, task_id: null, checkpoint: null };
-        return body.project.capabilities.project_assets === 'recovery_required'
-          ? { ...unpinned, status: 'blocked', pending: [{ code: 'INSTALL_RECOVERY_REQUIRED', message: '项目资产事务需要恢复' }, ...body.pending], next: next('recover') }
-          : unpinned;
+        return report(body.project.capabilities.project_assets === 'recovery_required'
+          ? { ...unpinned, status: 'blocked', pending: [installationPending, ...body.pending], next: next('recover') }
+          : unpinned);
       }
       context = await writeJsonOnce(root, area(id) + '/context.json', { version: 1, digest: seal(body), body })
         ? body : await readContext(root, id);
@@ -385,9 +392,9 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
           'TASK_ID_CONFLICT', '该编号已有不同的任务范围或摘要');
       }
     }
-    if (attempt !== undefined) return await finish(root, context, attempt);
+    if (attempt !== undefined && recovery !== 'deferred') return report(await finish(root, context, attempt));
     const entries = await checkpoints(root, context);
-    return await currentReport(root, context, entries.at(-1)?.report);
+    return report(await currentReport(root, context, entries.at(-1)?.report));
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', (error as Error).message);

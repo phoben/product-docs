@@ -33,14 +33,15 @@ async function noLink(path: string) {
   try { if ((await lstat(path)).isSymbolicLink()) throw new Error('Remotion 受管路径不能是符号链接'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
-async function skillTreeHash(directory: string): Promise<string> {
+async function skillTreeHash(directory: string, signal?: AbortSignal): Promise<string> {
   const files: Array<[string, string]> = [];
   async function visit(current: string, relative = '') {
+    signal?.throwIfAborted();
     for (const entry of (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.isSymbolicLink()) throw new Error('Remotion 技能内容不能通过符号链接替换');
       const path = join(current, entry.name), file = relative + entry.name;
       if (entry.isDirectory()) await visit(path, file + '/');
-      else files.push([file, createHash('sha256').update(await readFile(path)).digest('hex')]);
+      else files.push([file, createHash('sha256').update(await readFile(path, { signal })).digest('hex')]);
     }
   }
   await visit(directory); return hash(JSON.stringify(files));
@@ -190,10 +191,10 @@ export async function probeRemotionEnvironment(project: string) {
   return probeRemotion(project, true);
 }
 /** 历史环境只接受已验证的 SDK 与官方技能组合，按该代自身锁核对实际安装。 */
-export async function probeInstalledRemotionEnvironment(project: string) {
-  return probeRemotion(project, false);
+export async function probeInstalledRemotionEnvironment(project: string, signal?: AbortSignal) {
+  return probeRemotion(project, false, signal);
 }
-async function probeRemotion(project: string, current: boolean) {
+async function probeRemotion(project: string, current: boolean, signal?: AbortSignal) {
   try {
     const runtime = await rawRemotionRuntimePath(project);
     const record = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8'));
@@ -206,11 +207,11 @@ async function probeRemotion(project: string, current: boolean) {
     const locked = JSON.parse(lock);
     if (Object.keys(manifest.dependencies ?? {}).length !== Object.keys(expected).length || Object.entries(expected).some(([name, version]) => manifest.dependencies[name] !== version)) throw new Error('运行包声明与该代版本组合不一致');
     for (const [dependency, version] of Object.entries(expected)) {
-      const actual = JSON.parse(await readFile(join(runtime, 'node_modules', dependency, 'package.json'), 'utf8'));
+      const actual = JSON.parse(await readFile(join(runtime, 'node_modules', dependency, 'package.json'), { encoding: 'utf8', signal }));
       if (locked.packages?.['']?.dependencies?.[dependency] !== version || locked.packages?.[`node_modules/${dependency}`]?.version !== version || actual.version !== version) throw new Error(`运行包版本不符 ${dependency}`);
     }
     const skillRoot = join(project, '.product-docs/remotion-host/.agents/skills/remotion-best-practices');
-    if (record.official_skill?.commit !== REMOTION_SKILL_COMMIT || record.official_skill.content_sha256 !== await skillTreeHash(skillRoot)) throw new Error('官方技能来源或内容已变化');
+    if (record.official_skill?.commit !== REMOTION_SKILL_COMMIT || record.official_skill.content_sha256 !== await skillTreeHash(skillRoot, signal)) throw new Error('官方技能来源或内容已变化');
     return { status: 'ready' as const, version: record.version as string, details: { lock_hash: hash(lock), official_skill_commit: record.official_skill.commit, license_use: resolveRemotionLicenseUse(undefined, record), rendering: 'not_run', browser: record.browser } };
   } catch (error) { return { status: 'blocked' as const, version: 'missing', details: { reason: (error as Error).message } }; }
 }

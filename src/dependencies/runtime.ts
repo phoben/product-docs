@@ -5,26 +5,80 @@ import { fileURLToPath } from 'node:url';
 import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 import { sitePython, prepareSiteInProject, probeInstalledSiteEnvironment } from './site.ts';
 import { REMOTION_VERSION, REMOTION_SKILL_COMMIT, prepareRemotionInProject, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
-import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, recoverEnvironment, type EnvironmentCapability, type ProbeEnvironment } from './environments.ts';
+import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, recoverEnvironment, restoreCachedEnvironment, type EnvironmentCapability, type ProbeEnvironment } from './environments.ts';
 import { assertRuntimePin, dependencyHash, dependencyFile, optionalDependencyFile, portableRuntimeLock, readProjectDependencyLock, withProjectDependencyLock, writeDependencyFile, type RuntimePin } from './project-lock.ts';
 
 export type RuntimeAction = 'prepare' | 'upgrade' | 'repair' | 'rollback' | 'uninstall' | 'recover' | 'inspect';
-interface Options { licenseUse?: RemotionLicenseUse }
-function probeFor(capability: EnvironmentCapability): ProbeEnvironment { return capability === 'site' ? probeInstalledSiteEnvironment : probeInstalledRemotionEnvironment; }
-export async function activeRuntimeProject(project: string, capability: EnvironmentCapability) {
-  if (await optionalDependencyFile(project, '.product-docs/dependencies/runtime-journal.json') !== null) throw new Error('共享依赖存在未恢复事务，请先执行 deps recover');
-  const selected = await inspectEnvironment(project, capability);
-  if ('transaction_pending' in selected && selected.transaction_pending) throw new Error('运行环境存在未恢复事务，请先执行 deps recover');
-  if (selected.status === 'blocked') throw new Error(`运行环境已变化，请先检查或修复：${'reason' in selected ? selected.reason : capability}`);
+interface RecoveryBudget { signal: AbortSignal; remaining: () => number }
+interface Options { licenseUse?: RemotionLicenseUse; recoveryBudget?: RecoveryBudget }
+function probeFor(capability: EnvironmentCapability, budget?: RecoveryBudget): ProbeEnvironment {
+  return capability === 'site' ? root => probeInstalledSiteEnvironment(root, budget?.remaining)
+    : root => probeInstalledRemotionEnvironment(root, budget?.signal);
+}
+async function readActiveRuntime(project: string, capability: EnvironmentCapability, budget?: RecoveryBudget) {
+  if (await optionalDependencyFile(project, runtimeJournal) !== null) throw new Error('共享依赖存在未恢复事务');
+  const selected = await inspectEnvironment(project, capability, { signal: budget?.signal });
+  if ('transaction_pending' in selected && selected.transaction_pending) throw new Error('运行环境存在未恢复事务');
+  if (selected.status === 'blocked') throw new Error('运行环境的完整性检查未通过');
   if (selected.current) {
-    const probe = await probeFor(capability)(selected.current.project_root);
-    if (probe.status !== 'ready' || probe.version !== selected.current.version) throw new Error(`当前运行环境探测未通过：${JSON.stringify(probe.details)}`);
+    const probe = await probeFor(capability, budget)(selected.current.project_root);
+    if (probe.status !== 'ready' || probe.version !== selected.current.version) throw new Error('当前运行环境的版本探测未通过');
     await assertSharedRuntime(project, capability, selected.current.project_root);
     return selected.current.project_root;
   }
-  if (selected.registered) throw new Error('该运行能力已卸载，请先执行 deps prepare');
+  if (selected.registered) throw new Error('该运行能力已卸载，需要授权重新准备');
   if ((await readProjectDependencyLock(project)).value.runtime_locks?.[capability]) await assertSharedRuntime(project, capability, project);
   return canonicalPath(project);
+}
+
+export async function resolveRuntimeProject(project: string, capability: EnvironmentCapability) {
+  try { return { root: await readActiveRuntime(project, capability) }; }
+  catch (original) {
+    const deadline = performance.now() + 15_000;
+    const signal = AbortSignal.timeout(15_000);
+    const budget = { signal, remaining: () => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) throw new Error('运行环境恢复超时');
+      return remaining;
+    } };
+    try {
+      const pending = await optionalDependencyFile(project, runtimeJournal) !== null ||
+        await optionalDependencyFile(project, `.product-docs/dependencies/environments/${capability}/transaction.json`) !== null;
+      if (pending) {
+        await manageRuntimeCapability(project, capability, 'recover', { recoveryBudget: budget });
+        return { root: await readActiveRuntime(project, capability, budget),
+          recovery: { status: 'recovered', attempts: 1, reason: 'interrupted_runtime_transaction' } };
+      }
+      const current = await inspectEnvironment(project, capability, { signal });
+      const reference = current.current;
+      if (!reference || reference.ownership !== 'managed') throw original;
+      const restored = await withProjectDependencyLock(project, async () => {
+        if (await optionalDependencyFile(project, runtimeJournal) !== null) throw new Error('共享依赖正在处理事务');
+        const { raw, value } = await readProjectDependencyLock(project);
+        const pin = value.runtime_locks?.[capability];
+        if (!pin || !reference.lock_hash) throw new Error('项目运行环境缺少固定组合');
+        budget.remaining();
+        return restoreCachedEnvironment(project, capability, {
+          failedGeneration: reference.generation, version: pin.version,
+          lockHash: capability === 'remotion' ? reference.lock_hash : undefined, signal,
+          matchesLock: async root => (await runtimePin(root, capability)).sha256 === pin.sha256,
+          probe: probeFor(capability, budget),
+          confirmSharedLock: async () => {
+            if ((await readProjectDependencyLock(project)).raw !== raw) throw new Error('项目共享锁在恢复前变化');
+          },
+        });
+      });
+      return { root: restored.current!.project_root,
+        recovery: { status: 'recovered', attempts: 1, reason: 'runtime_drift' } };
+    } catch (cause) {
+      const reason = (original as Error).message;
+      throw new Error(`${reason}。当前构建受阻，已有有效成品仍可使用。`, { cause });
+    }
+  }
+}
+
+export async function activeRuntimeProject(project: string, capability: EnvironmentCapability) {
+  return (await resolveRuntimeProject(project, capability)).root;
 }
 async function runtimePin(runtimeProject: string, capability: EnvironmentCapability): Promise<RuntimePin> {
   const text = portableRuntimeLock(capability, await readFile(await canonicalProjectPath(runtimeProject, capability === 'site' ? '.product-docs/tools/site-requirements.txt' : '.product-docs/tools/remotion/package-lock.json'), 'utf8'));
@@ -39,7 +93,7 @@ async function assertSharedRuntime(project: string, capability: EnvironmentCapab
   const pin = (await readProjectDependencyLock(project)).value.runtime_locks?.[capability];
   if (!pin) return;
   const actual = await runtimePin(runtimeProject, capability);
-  if (actual.version !== pin.version || actual.sha256 !== pin.sha256) throw new Error('本机运行环境与项目共享锁不一致，请执行 deps prepare 或显式 upgrade');
+  if (actual.version !== pin.version || actual.sha256 !== pin.sha256) throw new Error('本机运行环境与项目共享锁不一致');
 }
 async function recipe(project: string, capability: EnvironmentCapability, options: Options, pin?: RuntimePin) {
   if (capability === 'site') {
@@ -90,9 +144,9 @@ async function manageRuntime(project: string, capability: EnvironmentCapability,
 
 const runtimeJournal = '.product-docs/dependencies/runtime-journal.json';
 interface RuntimeJournal { schema_version: '1.0'; capability: EnvironmentCapability; before_lock: string | null; before_pointer: string | null; after_lock?: string }
-async function nextSharedLock(project: string, capability: EnvironmentCapability, before: string | null) {
+async function nextSharedLock(project: string, capability: EnvironmentCapability, before: string | null, budget?: RecoveryBudget) {
   const { parseProjectDependencyLock } = await import('./project-lock.ts');
-  const value = parseProjectDependencyLock(before), selected = await inspectEnvironment(project, capability, { probe: probeFor(capability) });
+  const value = parseProjectDependencyLock(before), selected = await inspectEnvironment(project, capability, { probe: probeFor(capability, budget), signal: budget?.signal });
   if (!selected.current) return before;
     if (selected.status !== 'ready' || 'transaction_pending' in selected && selected.transaction_pending) throw new Error('环境尚未可靠提交，不能更新共享锁');
   const pin = await runtimePin(selected.current.project_root, capability);
@@ -140,10 +194,11 @@ export async function manageRuntimeCapability(project: string, capability: Envir
         || journal.after_lock !== undefined && typeof journal.after_lock !== 'string')) throw new Error('共享依赖恢复记录无效或属于其他能力');
       const current = await readProjectDependencyLock(project);
       if (journal && current.raw !== journal.before_lock && current.raw !== journal.after_lock) throw new Error('共享锁已有人工修改，保留当前稿和恢复现场');
-      const result = await recoverEnvironment(project, capability);
+      options.recoveryBudget?.remaining();
+      const result = await recoverEnvironment(project, capability, options.recoveryBudget?.signal);
       if (journal) {
         const pointer = await optionalDependencyFile(project, `.product-docs/dependencies/environments/${capability}/current.json`);
-        const next = pointer === journal.before_pointer ? journal.before_lock : await nextSharedLock(project, capability, journal.before_lock);
+        const next = pointer === journal.before_pointer ? journal.before_lock : await nextSharedLock(project, capability, journal.before_lock, options.recoveryBudget);
         if (next !== null && next !== current.raw) await writeDependencyFile(project, 'product-docs.lock.json', next, current.raw);
         if (next === null && current.raw !== null) {
           if (await optionalDependencyFile(project, 'product-docs.lock.json') !== current.raw) throw new Error('共享锁在恢复前变化，停止删除');

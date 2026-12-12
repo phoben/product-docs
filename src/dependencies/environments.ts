@@ -112,15 +112,17 @@ function derived(path: string, id: EnvironmentCapability) {
   ].some(prefix => path === prefix || path.startsWith(prefix + '/'));
 }
 /** 逐文件读取真实字节；内部链接只登记链接文本，永不遍历链接目标。 */
-export async function fingerprintEnvironment(directory: string, id: EnvironmentCapability): Promise<EnvironmentFingerprint> {
+export async function fingerprintEnvironment(directory: string, id: EnvironmentCapability, signal?: AbortSignal): Promise<EnvironmentFingerprint> {
   capability(id);
   const root = await canonicalPath(directory);
   const digest = createHash('sha256');
   let files = 0, bytes = 0;
   async function visit(current: string, prefix: string) {
+    signal?.throwIfAborted();
     const entries = await readdir(current, { withFileTypes: true });
     entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
     for (const entry of entries) {
+      signal?.throwIfAborted();
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (path === markerName || derived(path, id)) continue;
       const file = join(current, entry.name), stat = await lstat(file);
@@ -130,7 +132,7 @@ export async function fingerprintEnvironment(directory: string, id: EnvironmentC
       else if (stat.isFile()) {
         const content = createHash('sha256');
         let size = 0;
-        for await (const chunk of createReadStream(file)) { const data = chunk as Buffer; content.update(data); size += data.length; }
+        for await (const chunk of createReadStream(file, { signal })) { const data = chunk as Buffer; content.update(data); size += data.length; }
         const after = await lstat(file);
         if (!after.isFile() || after.size !== size || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ino !== after.ino) throw new Error(`环境文件在检查期间变化 ${path}`);
         digest.update(JSON.stringify([path, 'file', size, stat.mode & 0o777, content.digest('hex')]) + '\n'); files++; bytes += size;
@@ -145,7 +147,7 @@ async function referencePath(ctx: Context, ref: EnvironmentReference) {
   // 外部引用只读使用，可以位于项目之外；不据此取得任何删除归属。
   return canonicalPath(ref.location?.kind === 'absolute' ? ref.location.path : join(ctx.root, ref.path));
 }
-async function verifyOwned(ctx: Context, ref: EnvironmentReference) {
+async function verifyOwned(ctx: Context, ref: EnvironmentReference, signal?: AbortSignal) {
   if (ref.ownership === 'external') {
     if (!(await lstat(await referencePath(ctx, ref))).isDirectory()) throw new Error('外部环境目录不可用');
     return;
@@ -155,7 +157,7 @@ async function verifyOwned(ctx: Context, ref: EnvironmentReference) {
   if (marker.schema_version !== '1.0' || marker.capability !== ctx.id || marker.generation !== ref.generation || marker.status !== 'ready'
     || Object.keys(marker).some(key => !['schema_version', 'capability', 'generation', 'status', 'reference'].includes(key))
     || JSON.stringify(marker.reference) !== JSON.stringify(ref)) throw new Error('环境归属标记已变化，保留用户环境');
-  const actual = await fingerprintEnvironment(root, ctx.id), expected = ref.fingerprint;
+  const actual = await fingerprintEnvironment(root, ctx.id, signal), expected = ref.fingerprint;
   if (!expected || actual.sha256 !== expected.sha256 || actual.files !== expected.files || actual.bytes !== expected.bytes
     || JSON.stringify(actual.exclusions) !== JSON.stringify(expected.exclusions)) throw new Error('环境内容已有用户修改，停止接管');
 }
@@ -265,12 +267,12 @@ export async function adoptExternalEnvironment(project: string, id: EnvironmentC
     return result(ctx, state, 'reused_external');
   });
 }
-export async function inspectEnvironment(project: string, id: EnvironmentCapability, options: { probe?: ProbeEnvironment } = {}) {
+export async function inspectEnvironment(project: string, id: EnvironmentCapability, options: { probe?: ProbeEnvironment; signal?: AbortSignal } = {}) {
   const ctx = await context(project, id, false), { state, raw } = await load(ctx);
   const transactionPending = await optional(await controlPath(ctx, ctx.journal)) !== null;
   if (!state.current) return { ...result(ctx, state, 'missing', raw !== null), transaction_pending: transactionPending };
   try {
-    await verifyOwned(ctx, state.current);
+    await verifyOwned(ctx, state.current, options.signal);
     const observed = options.probe ? await options.probe(await referencePath(ctx, state.current)) : undefined;
     if (options.probe && (!observed || observed.status !== 'ready' || observed.version !== state.current.version)) return {
       ...result(ctx, state, 'blocked'), transaction_pending: transactionPending, probe_result: observed,
@@ -290,6 +292,38 @@ export async function rollbackEnvironment(project: string, id: EnvironmentCapabi
       history: [...before.state.history.slice(0, -1), ...(before.state.current ? [before.state.current] : [])] };
     await pointerCommit(ctx, before.raw, state, null);
     return result(ctx, state, 'rolled_back');
+  });
+}
+
+/** 只切换已有代际的指针；漂移的代际和其他历史仍保留。调用方须持有项目依赖写锁。 */
+export async function restoreCachedEnvironment(project: string, id: EnvironmentCapability, options: {
+  failedGeneration: string; version: string; lockHash?: string; signal: AbortSignal;
+  matchesLock: (root: string) => Promise<boolean>; probe: ProbeEnvironment; confirmSharedLock: () => Promise<void>;
+}) {
+  const ctx = await context(project, id, false);
+  return locked(ctx, async () => {
+    const { state, raw } = await load(ctx);
+    if (state.current?.ownership !== 'managed' || state.current.generation !== options.failedGeneration) {
+      throw new Error('运行环境在恢复前变化');
+    }
+    const candidates = state.history.filter(ref => ref.ownership === 'managed' && ref.version === options.version &&
+      (!options.lockHash || ref.lock_hash === options.lockHash) &&
+      !state.pending_removal?.some(item => item.reference.generation === ref.generation)).slice(-3).reverse();
+    for (const previous of candidates) {
+      options.signal.throwIfAborted();
+      try {
+        if (!(await options.matchesLock(await referencePath(ctx, previous)))) continue;
+        await verifyOwned(ctx, previous, options.signal);
+        await probeReference(ctx, previous, options.probe);
+      } catch { continue; }
+      await options.confirmSharedLock();
+      options.signal.throwIfAborted();
+      const restored = { ...state, revision: state.revision + 1, current: previous,
+        history: [...state.history.filter(ref => ref.generation !== previous.generation), state.current] };
+      await pointerCommit(ctx, raw, restored, null);
+      return result(ctx, restored, 'recovered');
+    }
+    throw new Error('项目内缺少通过校验的固定版本');
   });
 }
 
@@ -444,7 +478,7 @@ export async function uninstallEnvironment(project: string, id: EnvironmentCapab
       retained: [...retained, ...cleanup.retained], retained_external: [before.state.current, ...before.state.history].filter(ref => ref?.ownership === 'external').map(ref => ref!.location?.path ?? ref!.path) };
   });
 }
-export async function recoverEnvironment(project: string, id: EnvironmentCapability) {
+export async function recoverEnvironment(project: string, id: EnvironmentCapability, signal?: AbortSignal) {
   const ctx = await context(project, id);
   const recoveryPath = await controlPath(ctx, ctx.recovery);
   const previousRecovery = await optional(recoveryPath);
@@ -479,6 +513,10 @@ export async function recoverEnvironment(project: string, id: EnvironmentCapabil
       await lock.writeFile(lockOwner);
       const raw = await optional(await controlPath(ctx, ctx.journal));
       if (!raw) {
+        if (signal) {
+          const saved = await load(ctx);
+          return result(ctx, saved.state, 'completed', saved.raw !== null);
+        }
         const cleanup = await resumeRemovals(ctx);
         return { ...result(ctx, cleanup.saved.state, cleanup.saved.state.pending_removal?.length ? 'blocked' : 'completed', cleanup.saved.raw !== null),
           removed: cleanup.removed, retained: cleanup.retained, message: cleanup.saved.state.pending_removal?.length ? '有清理条目发生变化，已保留现场' : '环境事务及待清理代际已检查' };
@@ -491,10 +529,15 @@ export async function recoverEnvironment(project: string, id: EnvironmentCapabil
       parseState(journal.before, id); if (journal.after !== null) parseState(journal.after, id);
       const current = await optional(await controlPath(ctx, ctx.pointer));
       if (current !== journal.before && current !== journal.after) throw new Error('恢复时发现环境指针已被用户修改，保留现场');
+      signal?.throwIfAborted();
       if (journal.phase === 'committed') {
         if (current !== journal.after) throw new Error('已提交的环境指针不一致');
       } else if (current === journal.after && current !== journal.before) await atomic(ctx.pointer, journal.before, current);
       await rm(await controlPath(ctx, ctx.journal));
+      if (signal) {
+        const saved = await load(ctx);
+        return result(ctx, saved.state, 'recovered', saved.raw !== null);
+      }
       const cleanup = await resumeRemovals(ctx);
       return { ...result(ctx, cleanup.saved.state, cleanup.saved.state.pending_removal?.length ? 'blocked' : 'recovered', cleanup.saved.raw !== null), removed: cleanup.removed, retained: cleanup.retained,
         retained_generation: journal.generation, probe: 'not_run', message: '已恢复环境指针并检查待清理代际，未确认候选继续保留' };

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -83,7 +84,7 @@ test('一个上下文返回任务身份、依据和下一步，并复用摘要�
   rmSync(join(root, '.product-docs', 'inputs', 'task-read-a.json'));
   assert.deepEqual(cli(root, 'context', '--task-id', 'read-a'), first);
   assert.deepEqual(readdirSync(join(root, '.product-docs'), { recursive: true })
-    .filter(path => !/^(tasks|source-watch)([/\\]|$)/.test(String(path))), before);
+    .filter(path => !/^(tasks|source-watch|cache)([/\\]|$)/.test(String(path))), before);
   assert.deepEqual(cli(root, 'knowledge', 'read', ruleId), accepted);
 });
 
@@ -207,6 +208,59 @@ test('准备检测中断的安装事务，修复后同一任务恢复；旧依�
   assert.equal(current.status, 'needs_agent');
   assert.equal(current.source_review[0].path, 'agreement.md');
   assert.ok(current.pending.some((item: { code: string }) => item.code === 'RECONCILE_REQUIRED'));
+});
+
+test('中断安装的原备份可核对时，原任务恢复后继续返回有效依据', async t => {
+  const root = project(t);
+  const task = cli(root, 'context', ruleId, '--task-id', 'interrupted-install');
+  const rules = '项目原有规则\n';
+  const journal = join(root, '.product-docs', 'install-journal.json');
+  const agents = join(root, 'AGENTS.md');
+  writeFileSync(agents, rules);
+  const preload = join(root, '.product-docs', 'stop-after-rules.mjs');
+  writeFileSync(preload, `
+    import { createRequire, syncBuiltinESMExports } from 'node:module';
+    const fs = createRequire(import.meta.url)('node:fs/promises');
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (!to.endsWith('AGENTS.md')) return;
+      process.stdout.write('rules-written\\n');
+      await new Promise(() => setInterval(() => {}, 1000));
+    };
+    syncBuiltinESMExports();
+  `);
+  input(root, 'init', { hosts: ['codex'] });
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, 'init', '--yes', '--json'],
+    { cwd: root, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+  let killed = false;
+  let output = '', errors = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    output += chunk;
+    if (output.includes('rules-written')) killed = child.kill('SIGKILL');
+  });
+  await once(child, 'close');
+  assert.equal(killed, true, output + errors);
+  const interrupted = readFileSync(journal, 'utf8');
+  assert.equal(JSON.parse(interrupted).status, 'prepared');
+  const resumed = cli(root, 'context', '--task-id', task.task_id);
+  assert.equal(resumed.status, 'completed');
+  assert.deepEqual(resumed.evidence, task.evidence);
+  assert.equal(resumed.checkpoint, task.checkpoint);
+  assert.deepEqual(resumed.installation_recovery, { attempts: 1, reason: 'interrupted_installation', status: 'recovered' });
+  assert.equal(readFileSync(agents, 'utf8'), rules);
+  assert.throws(() => readFileSync(journal), { code: 'ENOENT' });
+
+  writeFileSync(journal, interrupted);
+  writeFileSync(agents, '人工补充与两份记录不同');
+  const blocked = cli(root, 'context', '--task-id', task.task_id);
+  assert.equal(blocked.status, 'blocked');
+  assert.deepEqual(blocked.evidence, task.evidence);
+  assert.equal(blocked.checkpoint, task.checkpoint);
+  assert.deepEqual(blocked.installation_recovery, { attempts: 1, reason: 'interrupted_installation', status: 'deferred' });
+  assert.equal(readFileSync(agents, 'utf8'), '人工补充与两份记录不同');
+  assert.ok(readFileSync(journal).length);
 });
 
 test('共享文件被另一会话覆盖时保留待办，曾固定的输入与知识版本保持可核对', t => {

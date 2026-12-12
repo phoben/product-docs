@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises';
-import { resolve, join, isAbsolute, dirname } from 'node:path';
+import { resolve, join, isAbsolute, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { hosts, probeHost, convertRole, knowledgeRules, type HostName } from '../adapters/hosts/index.ts';
@@ -109,12 +109,14 @@ async function loadJournal(root: string): Promise<Journal | undefined> {
   return journal;
 }
 
-async function restoreJournal(root: string, journal: Journal) {
+async function restoreJournal(root: string, journal: Journal, checkBudget?: () => void) {
   // 先检查全部目标，发现用户修改时不执行部分回滚。
   for (const item of journal.changes) {
+    checkBudget?.();
     const current = await text(await safe(root, item.path)) ?? null;
     if (current !== item.original && current !== item.intended) throw new Error(`恢复冲突，文件已有用户修改 ${item.path}`);
   }
+  checkBudget?.();
   if (journal.status === 'committed') {
     for (const item of journal.changes) {
       if ((await text(await safe(root, item.path)) ?? null) !== item.intended) throw new Error(`已提交安装的文件不一致 ${item.path}`);
@@ -122,8 +124,11 @@ async function restoreJournal(root: string, journal: Journal) {
   } else {
     for (const item of [...journal.changes].reverse()) {
       const target = await safe(root, item.path);
-      if (item.original === null) await rm(target, { force: true });
-      else await atomicText(target, item.original);
+      const current = await text(target) ?? null;
+      if (current === item.original) continue;
+      if (current !== item.intended) throw new Error(`恢复冲突，文件已有用户修改 ${item.path}`);
+      if (item.original === null) await rm(target);
+      else await atomicText(target, item.original, current);
     }
   }
   await rm(await safe(root, '.product-docs/install-journal.json'));
@@ -146,7 +151,22 @@ async function commitAssetPlan(root: string, changes: Journal['changes']) {
   return backup;
 }
 
-async function recoverInstallationFiles(directory: string) {
+async function confirmInstallationBackup(root: string, journal: Journal) {
+  const backupName = typeof journal.backup === 'string' ? basename(journal.backup) : '';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(backupName)) {
+    throw new Error('安装事务缺少可核对的项目内备份');
+  }
+  const backup = await safe(root, `.product-docs/backups/${backupName}/originals.json`);
+  const file = await lstat(backup);
+  if (!file.isFile() || file.size > 4 * 1024 * 1024) throw new Error('安装备份无法在自动恢复预算内核对');
+  const originals = JSON.parse(await readFile(backup, 'utf8')) as Record<string, unknown>;
+  if (!originals || Object.keys(originals).length !== journal.changes.length ||
+      journal.changes.some(item => !Object.hasOwn(originals, item.path) || originals[item.path] !== item.original)) {
+    throw new Error('安装备份与事务记录不符');
+  }
+}
+
+async function recoverInstallationFiles(directory: string, checkBudget?: () => void) {
   const root = resolve(directory);
   const lock = await safe(root, '.product-docs/install.lock');
   const recoveryLock = await safe(root, '.product-docs/recovery.lock');
@@ -165,7 +185,10 @@ async function recoverInstallationFiles(directory: string) {
     }
     await writeFile(await safe(root, '.product-docs/install.lock/owner.json'), JSON.stringify({ pid: process.pid }));
     const journal = await loadJournal(root);
-    if (journal) await restoreJournal(root, journal);
+    if (journal) {
+      if (checkBudget) await confirmInstallationBackup(root, journal);
+      await restoreJournal(root, journal, checkBudget);
+    }
     return { status: 'completed', message: journal?.status === 'committed' ? '已确认安装提交并清理中断记录。' : '已恢复安装前状态。' };
   } finally {
     if (ownsLock) await rm(lock, { recursive: true });
@@ -334,6 +357,28 @@ export async function uninstall(directory: string, options: { hosts?: HostName[]
   });
 }
 export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
+
+export async function recoverInterruptedInstallation(directory: string) {
+  const deadline = performance.now() + 2_000;
+  const checkBudget = () => {
+    if (performance.now() >= deadline) throw new Error('项目接入恢复预算已耗尽');
+  };
+  try {
+    const file = await safe(directory, '.product-docs/install-journal.json');
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.size === 0 || stat.size > 4 * 1024 * 1024) return 'deferred' as const;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : 'deferred' as const;
+  }
+  try {
+    const journal = await loadJournal(directory);
+    if (!journal) return;
+    await confirmInstallationBackup(directory, journal);
+    checkBudget();
+    await installWithDependencyLock(directory, () => recoverInstallationFiles(directory, checkBudget), true);
+    return 'recovered' as const;
+  } catch { return 'deferred' as const; }
+}
 
 /** 独立 Hook 入口也先统一预检，再复用项目资产事务提交，不按平台逐个落盘。 */
 export async function manageProjectHooks(directory: string, operation: 'install' | 'remove' | 'recover', cliEntry?: string) {

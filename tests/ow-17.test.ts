@@ -97,7 +97,7 @@ test('导航覆盖项目、规则、角色、流程及术语，并可双向追�
   for (const id of [material, rule.id, feature]) assert.ok(reverse.downstream.some((item: { id: string }) => item.id === id));
 });
 
-test('重建在切换前强退并删去索引后，文件降级及重建保持同一顺序和引用', async t => {
+test('重建在切换前强退并删去索引后，自动重建保持同一顺序和引用', async t => {
   const { root, first } = project(t);
   cli(root, 'knowledge', 'rebuild-index');
   assert.ok(existsSync(join(root, cache)));
@@ -136,19 +136,36 @@ test('重建在切换前强退并删去索引后，文件降级及重建保持�
   rmSync(join(root, cache));
   rmSync(join(root, codePath));
   const degraded = cli(root, 'locate', '订单确认');
-  assert.equal(degraded.index.status, 'degraded');
+  assert.equal(degraded.index.status, 'ready');
+  assert.deepEqual(degraded.index.recovery, { attempts: 1, status: 'recovered', reason: 'unavailable' });
   assert.equal(degraded.revision, first.revision);
   assert.equal(degraded.digest, first.digest);
   assert.deepEqual(degraded.results, indexed.results);
   writeFileSync(join(root, cache), '损坏的 SQLite 索引');
   const corrupt = cli(root, 'locate', '订单确认');
-  assert.equal(corrupt.index.status, 'degraded');
+  assert.equal(corrupt.index.status, 'ready');
   assert.deepEqual(corrupt.results, indexed.results);
   cli(root, 'knowledge', 'rebuild-index');
   const rebuilt = cli(root, 'locate', '订单确认');
   assert.deepEqual(rebuilt, { ...indexed, reconciliation: degraded.reconciliation,
     source_check: { ...degraded.source_check, checked_at: rebuilt.source_check.checked_at } });
   assert.equal(rebuilt.reconciliation.changes[0].code, 'EVIDENCE_UNAVAILABLE');
+});
+
+test('缓存写入入口不可用时，一次尝试后继续返回有效版本及引用', t => {
+  const { root, first } = project(t);
+  cli(root, 'knowledge', 'rebuild-index');
+  const indexed = cli(root, 'locate', feature);
+  const unavailable = '无法读取的本地索引';
+  writeFileSync(join(root, cache), unavailable);
+  rmSync(join(root, cache + '.writer'));
+  mkdirSync(join(root, cache + '.writer'));
+  const answer = cli(root, 'locate', feature);
+  assert.deepEqual(answer.index, { status: 'degraded', source: 'published_knowledge', reason: 'unavailable',
+    recovery: { attempts: 1, status: 'deferred', reason: 'unavailable' } });
+  assert.equal(answer.digest, first.digest);
+  assert.deepEqual(answer.results, indexed.results);
+  assert.equal(readFileSync(join(root, cache), 'utf8'), unavailable);
 });
 
 test('索引可查已采纳正文及固定的直接、模型和集合依赖', t => {
@@ -198,7 +215,7 @@ test('按旧名称和原始依据回放双时间，更正后的名称不会出�
     }),
   });
   const stale = cli(root, 'search', '更正后的超收上限');
-  assert.equal(stale.index.status, 'degraded');
+  assert.equal(stale.index.status, 'ready');
   assert.equal(stale.revision, second.revision);
   cli(root, 'knowledge', 'rebuild-index');
   const lookup = (name: string, knownAt: string) => cli(root, 'locate', name,
