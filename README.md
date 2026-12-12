@@ -26,6 +26,28 @@ node dist/index.js build --format html
 
 源码开发时以 `node <工具仓库>/dist/index.js` 调用。安装本地候选 npm 包后，可使用 `ontowick` 或兼容命令 `pdocs`。两者共用当前目录的配置和安装记录，现有 `pdocs` 脚本可沿用原参数和 JSON 输出。本项目尚未发布到 npm。
 
+### 让 Agent 安装和接入
+
+可以直接说「在这个项目装 OntoWick」，也可以指定「今后进入采购项目组时自动接入」。第二种方式会在获准的 Codex 或 Claude Code 配置中登记用户级入口。具体项目或工作区范围不明确时，先确认范围。用户随后只需说「请规划采购退货」，宿主即可先检查当前项目，再按授权接入或复用已有知识。
+
+Agent 先检查当前宿主、Node.js 版本和已有程序。只从获准的发行源取得固定版本；未公开发行时使用交付方提供的候选包。核对发布记录中的包名、版本和 SHA-256，确认候选包的摘要一致，再装入有权使用的 npm 前缀。安装时禁用生命周期脚本，先用 `ontowick --version --json` 核对实际运行的版本，再登记入口。已有可用版本时先保留它，待候选通过核对后再切换。验证新会话能从运行环境找到相同版本。宿主要求重新开会话或审核信任时，按宿主提示完成后继续。
+
+```powershell
+# Agent 在已授权的当前项目执行。
+ontowick onboard "采购退货" --host codex --yes --json
+# Agent 在用户明确授权的工作区目录登记范围。授权单个项目时省略 --workspace。
+ontowick discovery install --host codex --workspace --yes --json
+ontowick discovery status --host codex --json
+ontowick discovery upgrade --host codex --yes --json
+ontowick discovery remove --host codex --yes --json
+```
+
+Claude Code 将示例中的宿主改为 `claude`。宿主环境能明确判定时可省略 `--host`。用户级规则调用 `onboard` 时省略 `--yes`，由工具检查目标是否在已登记范围。多根工作区目标明确时，只在对应项目目录调用。目标不明确时由 Agent 先确认。旧资料接入先返回迁移预检入口。新项目首查没有可引用的规则时，Agent 围绕当前需求核对原始资料。
+
+用户级入口升级沿用原授权范围，移除后仍可在已接入项目独立使用。规则保留用户正文，受管段被人工修改时会报告冲突。用户级写入中断可用 `ontowick discovery recover --host codex --yes --json` 核对遗留锁和当前规则。项目写入中断使用 `ontowick recover --json`。
+
+### 手动管理项目
+
 ```powershell
 ontowick init
 ontowick upgrade
@@ -33,7 +55,7 @@ ontowick uninstall
 ontowick doctor --json
 ```
 
-先进入目标项目目录，再运行命令；所有命令只管理当前目录，不接受项目或输入文件的路径参数，也不向父目录查找配置。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook；`upgrade` 一次更新所有已登记平台及已启用的 Hook；`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
+项目管理命令使用当前目录，不接受项目或输入文件路径。`onboard` 和任务查询可从子目录定位当前项目根。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook。`upgrade` 一次更新所有已登记平台及已启用的 Hook。`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
 
 自动化使用 `init --yes`、`uninstall --yes`，必须预先在 `.product-docs/inputs/init.json` 或 `uninstall.json` 明确平台选择。没有交互终端且没有明确输入时停止，不默认卸载全部。完整固定文件表见 [CLI 输入约定](docs/CLI输入约定.md)。
 

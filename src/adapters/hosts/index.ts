@@ -19,6 +19,10 @@ export const hosts: Record<HostName, HostDefinition> = {
       'https://code.claude.com/docs/en/skills', 'https://code.claude.com/docs/en/sub-agents', 'https://code.claude.com/docs/en/hooks',
     ] },
 };
+export function currentHost(): HostName | undefined {
+  if (process.env.CLAUDECODE === '1' && !process.env.CODEX_THREAD_ID) return 'claude';
+  if (process.env.CODEX_THREAD_ID && process.env.CLAUDECODE !== '1') return 'codex';
+}
 function definition(host: HostName): HostDefinition {
   if (!Object.hasOwn(hosts, host)) throw new Error('未知宿主');
   return hosts[host];

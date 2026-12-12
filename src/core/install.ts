@@ -26,7 +26,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
 interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
-export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; sources?: string[]; hooks?: boolean; artifactSkills?: boolean; cliEntry?: string }
+export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; defaultLanguage?: 'zh-CN' | 'en'; sources?: string[]; hooks?: boolean; artifactSkills?: boolean; cliEntry?: string }
 function platformList(value: unknown): HostName[] {
   if (!Array.isArray(value) || !value.length || value.some(host => typeof host !== 'string' || !Object.hasOwn(hosts, host)) || new Set(value).size !== value.length) throw new Error('请选择至少一个有效平台，且不能重复');
   return value;
@@ -201,7 +201,7 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     if (options.docsDir !== undefined && (!options.docsDir.trim() || isAbsolute(options.docsDir) || options.docsDir.split(/[\\/]/).includes('..'))) throw new Error('资料目录必须是当前项目内的相对位置');
     if (options.sources !== undefined && (!Array.isArray(options.sources) || !options.sources.length || options.sources.some(path => typeof path !== 'string' || !path.trim()))) throw new Error('至少配置一个有效来源');
     if (options.language !== undefined && !['zh-CN', 'en'].includes(options.language)) throw new Error('语言支持 zh-CN 或 en');
-    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: 'zh-CN', ...configured,
+    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: options.defaultLanguage ?? 'zh-CN', ...configured,
       ...(options.docsDir !== undefined ? { docs_dir: options.docsDir } : {}), ...(options.language ? { language: options.language } : {}),
       ...(options.sources ? { sources: options.sources.map(path => ({ path })) } : {}), host: installedHosts[0], hosts: installedHosts }, null, 2) + '\n';
     const lockContent = JSON.stringify({ schema_version: '1.0', capabilities: [], dependencies: [] }, null, 2) + '\n';
