@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, rename, unlink } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, toNamespacedPath } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { digest, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -26,7 +26,7 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
   try {
     const path = await canonicalProjectPath(root, cachePath);
     const { DatabaseSync } = await import('node:sqlite');
-    db = new DatabaseSync(path, { readOnly: true });
+    db = new DatabaseSync(toNamespacedPath(path), { readOnly: true });
     const index = db;
     const version = index.prepare('PRAGMA user_version').get()?.user_version;
     if (version !== indexVersion) throw new Error('索引格式版本不同');
@@ -65,7 +65,8 @@ export async function replaceQueryIndex(root: string, generations: { snapshot: P
   await reserved.close();
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(temporary);
+    // SQLite 还要在临时库旁创建日志，Windows 深目录须沿用长路径。
+    db = new DatabaseSync(toNamespacedPath(temporary));
     db.exec(`
       PRAGMA user_version = ${indexVersion};
       BEGIN;

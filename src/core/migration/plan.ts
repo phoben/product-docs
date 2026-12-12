@@ -16,7 +16,7 @@ const paths = [configPath, lockPath, 'ontowick.config.json', 'ontowick.lock.json
   '.product-docs', 'build/product-docs', 'AGENTS.md', 'CLAUDE.md', '.codex/hooks.json', '.claude/settings.json', ...managedFiles];
 const rootDocumentPaths = ['manifest.json', 'catalog.json', 'relations.json', 'maintenance.json', 'features', 'media', 'publications', 'provenance'];
 // 实际环境、检出和索引是本地生成目录。保留指针、锁与归属记录，恢复时用原锁复建环境。
-const excluded = new Set(['.product-docs/sources/checkouts', '.product-docs/cache', '.product-docs/tools/remotion/node_modules',
+const excluded = new Set(['.product-docs/migrations', '.product-docs/sources/checkouts', '.product-docs/cache', '.product-docs/tools/remotion/node_modules',
   '.product-docs/tools/remotion/jobs', '.product-docs/tools/site']);
 
 async function configuredProject(root: string, report: Report) {
@@ -170,7 +170,7 @@ async function inspectState(prefix: string, original: Inventory, report: Report)
   const journals: string[] = [];
   for (const { path } of original.entries) {
     if (/^git-common\/\d+\/source-identities\.json\.lock$/.test(path)
-      || /^\.product-docs\/(?:install|recovery|codex-hooks|claude-hooks|publish|dependencies\/project-(?:write|recovery))\.lock$/.test(path)
+      || /^\.product-docs\/(?:install|recovery|codex-hooks|claude-hooks|publish|tools\/remotion\/prepare|batch-locks\/[^/]+|dependencies\/project-(?:write|recovery))\.lock$/.test(path)
       || /^\.product-docs\/dependencies\/environments\/(?:site|remotion)\/(?:write|recovery)\.lock$/.test(path)
       || [prefix + 'provenance/source-identities.lock', maintenancePath + '.lock', eventPath + '.lock'].includes(path)) writers.push(path);
     if (/^\.product-docs\/(?:install|checkpoint|codex-hooks|claude-hooks|dependencies\/runtime)-journal\.json$/.test(path)) journals.push(path);
@@ -196,6 +196,11 @@ async function inspectState(prefix: string, original: Inventory, report: Report)
 
 /** 预检只读取原件和 Git 身份，计划返回调用方，不创建计划文件或写锁。 */
 export async function planMigration(project: string) {
+  return (await inspectMigration(project)).plan;
+}
+
+/** 复制原件时复用预检的物理位置，包括 Git 公共目录；位置不进入公开计划。 */
+export async function inspectMigration(project: string, options?: { lockingDependencies?: boolean; hadDependencies?: boolean }) {
   const root = await canonicalPath(project);
   const findings: Finding[] = [];
   const report: Report = (code, path, message, blocking = true) => {
@@ -210,7 +215,11 @@ export async function planMigration(project: string) {
   const locations = await inspectSourceLocations(root, config, report);
   const scopes = (documentPaths: string[]) => [...new Set([...paths, ...documentPaths])]
     .map(label => ({ path: join(root, label), label })).concat(locations.scopes);
-  const before = await inventory(scopes(selected), excluded);
+  const ignored = new Set(excluded);
+  if (options?.lockingDependencies) ignored.add('.product-docs/dependencies/project-write.lock');
+  const omitEmpty = options?.lockingDependencies && !options.hadDependencies
+    ? ['.product-docs/dependencies', '.product-docs'] : ['.product-docs'];
+  const before = await inventory(scopes(selected), ignored, omitEmpty);
   if (before.files.get(configPath)?.sha256 !== configHash) report('original_changed', configPath, '读取配置与盘点期间出现变化，请在写入者暂停后重试');
   for (const file of before.entries) if (file.kind === 'unreadable') report('unreadable_asset', file.path, '无法读取原件或遇到符号链接，保留原位置并等待核对');
   for (const file of ['ontowick.config.json', 'ontowick.lock.json', '.ontowick', 'docs/knowledge/revisions']) if (before.files.has(file))
@@ -226,14 +235,14 @@ export async function planMigration(project: string) {
     report('legacy_hook_writer', file, '此宿主仍登记旧入口，切换前须停用旧写入者并重新审核宿主信任', false);
   const afterLocations = await inspectSourceLocations(root, config, report);
   if (JSON.stringify(locations) !== JSON.stringify(afterLocations)) report('original_changed', '.', '预检期间来源位置或公共 Git 目录发生变化，请重新盘点');
-  const after = await inventory(scopes(await documentPaths()), excluded);
+  const after = await inventory(scopes(await documentPaths()), ignored, omitEmpty);
   if (before.sha256 !== after.sha256) report('original_changed', '.', '预检期间原件发生变化，请暂停写入后重新盘点');
   const backupBytes = before.entries.reduce((total, file) => total + (file.bytes ?? 0), 0);
   const stagingBytes = backupBytes * 2;
   const volume = await statfs(root);
   const available = volume.bavail * volume.bsize;
   if (available < backupBytes + stagingBytes) report('insufficient_space', '.', '当前项目卷可用空间低于预检估算');
-  return {
+  const plan = {
     status: findings.some(item => item.blocking) ? 'blocked' : 'completed',
     schema_version: version, converter_version: converter,
     plan_id: 'migration_' + digest(JSON.stringify([converter, before.sha256, sources.map(({ key, kind, old_id, new_id }) => [key, kind, old_id, new_id]), docs])),
@@ -246,4 +255,5 @@ export async function planMigration(project: string) {
     findings, space: { backup_bytes: backupBytes, staging_bytes: stagingBytes, required_bytes: backupBytes + stagingBytes, available_bytes: available, same_volume_required: true },
     rollback: { required: true, requirements: ['切换前停止旧版写入和监听，核对锁和未结束事务', '复查计划编号和原件摘要，在同卷备份原文件、权限与配置', '切换应保留旧入口、旧资料与恢复日志，回退前先保存两版和新改动'] },
   };
+  return { plan, original: before };
 }

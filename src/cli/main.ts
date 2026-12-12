@@ -50,7 +50,7 @@ export async function run(args: string[]) {
       '项目：init（交互多选平台与配置） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '资料：validate | status；资料目录来自当前项目配置。',
-      '迁移：migrate plan 只读预检旧版资料、来源与宿主资产。',
+      '迁移：migrate plan 只读预检；暂停旧写入者后执行 migrate apply <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
       '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
@@ -85,7 +85,7 @@ export async function run(args: string[]) {
     const answerFlags = ['--purpose', '--role', '--max-tokens', '--cursor'];
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
-      run: ['--intent'], deps: ['--license-use'],
+      run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
@@ -142,9 +142,14 @@ export async function run(args: string[]) {
     const directory = root;
     switch (command) {
       case 'migrate': {
-        if (rest.length !== 1 || rest[0] !== 'plan') throw new Error('当前仅提供 migrate plan，只读取当前项目');
-        const { planMigration } = await import('../core/migration/plan.ts');
-        result = await planMigration(root);
+        if (rest.length === 1 && rest[0] === 'plan') {
+          assertFlags([]);
+          const { planMigration } = await import('../core/migration/plan.ts');
+          result = await planMigration(root);
+        } else if (rest.length === 2 && rest[0] === 'apply') {
+          const { applyMigration } = await import('../core/migration/apply.ts');
+          result = await applyMigration(root, rest[1], option('--legacy-writers'));
+        } else throw new Error('请使用 migrate plan 或 migrate apply <计划编号>，只读取当前项目位置');
         break;
       }
       case 'inventory': {

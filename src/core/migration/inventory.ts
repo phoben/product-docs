@@ -40,7 +40,7 @@ export async function readOriginal(path: string) {
   }
 }
 
-export async function inventory(scopes: Scope[], excluded: ReadonlySet<string>) {
+export async function inventory(scopes: Scope[], excluded: ReadonlySet<string>, omitEmpty: string[] = []) {
   const files = new Map<string, File>();
   const locations = new Map<string, string>();
   async function visit(path: string, label: string) {
@@ -66,9 +66,13 @@ export async function inventory(scopes: Scope[], excluded: ReadonlySet<string>) 
     }
   }
   for (const scope of scopes) await visit(scope.path, scope.label);
+  // 迁移日志和自有写锁可以创建工作目录，其余内容仍参与逐项比较。
+  for (const directory of omitEmpty) {
+    if (files.get(directory)?.kind === 'directory' && ![...files.keys()].some(label => label.startsWith(directory + '/'))) files.delete(directory);
+  }
   const entries = [...files.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return {
-    entries, files, sha256: digest(JSON.stringify(entries)),
+    entries, files, sha256: digest(JSON.stringify(entries)), sourcePath: (label: string) => locations.get(label),
     async text(label: string) {
       const path = locations.get(label);
       if (!path) return null;
