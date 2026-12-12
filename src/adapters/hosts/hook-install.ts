@@ -112,9 +112,8 @@ function hookInstaller(host: 'codex' | 'claude') {
     }
   }
 
-  async function installHooks(project: string, options: { cli_entry: string; node_executable?: string }) {
+  async function planInstall(project: string, options: { cli_entry: string; node_executable?: string }) {
     const root = await rootDirectory(project);
-    return lock(root, async () => {
       if (await loadJournal(root)) throw new Error('存在中断的 Hook 安装，请先显式恢复');
       const original = await text(root, hookPath), ownedText = await text(root, manifestPath), previous = manifest(ownedText);
       const existing = original ? JSON.parse(original) as CodexHooksConfig : undefined;
@@ -124,16 +123,13 @@ function hookInstaller(host: 'codex' | 'claude') {
       }
       const plan = planner(root, { ...options, existing, owned: previous?.owned });
       const next: Manifest = { schema_version: '1.0', cli_entry: options.cli_entry, node_executable: options.node_executable ?? process.execPath, owned: plan.owned, created_file: previous?.created_file ?? original === null, ...(host === 'claude' ? { created_hooks: previous?.created_hooks ?? existing?.hooks === undefined } : {}) };
-      await commit(root, 'install', [{ path: hookPath, original, intended: plan.content }, { path: manifestPath, original: ownedText, intended: JSON.stringify(next, null, 2) + '\n' }]);
-      return { status: 'completed', path: hookPath, requires_trust: true, native_verification: 'not_verified', message: '已保存项目级 Hook 配置，未修改宿主信任记录。请按宿主原生规则审核并复验，配置写入不代表实际触发已通过。' };
-    });
+      return [{ path: hookPath, original, intended: plan.content }, { path: manifestPath, original: ownedText, intended: JSON.stringify(next, null, 2) + '\n' }] satisfies Change[];
   }
-  async function uninstallHooks(project: string) {
+  async function planRemove(project: string): Promise<Change[]> {
     const root = await rootDirectory(project);
-    return lock(root, async () => {
       if (await loadJournal(root)) throw new Error('存在中断的 Hook 安装，请先显式恢复');
       const ownedText = await text(root, manifestPath), previous = manifest(ownedText);
-      if (!previous) return { status: 'not_owned', requires_trust: false };
+      if (!previous) return [];
       const original = await text(root, hookPath);
       if (!original) throw new Error('受管 Hook 配置已被删除，保留归属记录待核对');
       const config = JSON.parse(original) as CodexHooksConfig;
@@ -144,7 +140,21 @@ function hookInstaller(host: 'codex' | 'claude') {
       if (host === 'claude' && previous.created_hooks && Object.keys(removed.hooks).length === 0) delete (removed as { hooks?: unknown }).hooks;
       const ownEmptyFile = previous.created_file && Object.keys(removed).every(key => (host === 'codex' ? ['description', 'hooks'] : ['hooks']).includes(key))
         && (host === 'claude' || removed.description === 'Product Docs 轻量检查点与维护提醒') && Object.keys(removed.hooks ?? {}).length === 0;
-      await commit(root, 'remove', [{ path: hookPath, original, intended: ownEmptyFile ? null : JSON.stringify(removed, null, 2) + '\n' }, { path: manifestPath, original: ownedText, intended: null }]);
+      return [{ path: hookPath, original, intended: ownEmptyFile ? null : JSON.stringify(removed, null, 2) + '\n' }, { path: manifestPath, original: ownedText, intended: null }];
+  }
+  async function installHooks(project: string, options: { cli_entry: string; node_executable?: string }) {
+    const root = await rootDirectory(project);
+    return lock(root, async () => {
+      await commit(root, 'install', await planInstall(root, options));
+      return { status: 'completed', path: hookPath, requires_trust: true, native_verification: 'not_verified', message: '已保存项目级 Hook 配置，未修改宿主信任记录。请按宿主原生规则审核并复验，配置写入不代表实际触发已通过。' };
+    });
+  }
+  async function uninstallHooks(project: string) {
+    const root = await rootDirectory(project);
+    return lock(root, async () => {
+      const changes = await planRemove(root);
+      if (!changes.length) return { status: 'not_owned', requires_trust: false };
+      await commit(root, 'remove', changes);
       return { status: 'completed', requires_trust: false, message: '已移除本工具拥有的 Hook，保留其他处理器与信任记录。' };
     });
   }
@@ -183,6 +193,8 @@ function hookInstaller(host: 'codex' | 'claude') {
   }
   // 回调注册和项目卸载必须互斥，否则卸载预检后仍可能被另一个进程新增回调。
   return {
+    // 仅供持有项目写锁的资产事务预检，不在这里提交或修改信任。
+    planInstall, planRemove,
     installHooks: (project: string, options: { cli_entry: string; node_executable?: string }) => coordinated(project, () => installHooks(project, options)),
     uninstallHooks: (project: string) => coordinated(project, () => uninstallHooks(project)),
     recoverHooks: (project: string) => coordinated(project, () => recoverHooks(project), true),
@@ -195,3 +207,4 @@ export const recoverCodexHooks = codex.recoverHooks;
 export const installClaudeHooks = claude.installHooks;
 export const uninstallClaudeHooks = claude.uninstallHooks;
 export const recoverClaudeHooks = claude.recoverHooks;
+export const hookAssetPlans = { codex: { install: codex.planInstall, remove: codex.planRemove }, claude: { install: claude.planInstall, remove: claude.planRemove } };

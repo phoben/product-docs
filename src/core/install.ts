@@ -9,18 +9,35 @@ import { sitePython } from '../dependencies/site.ts';
 import { probeDependencies } from '../dependencies/catalog.ts';
 import { detectEgo } from '../dependencies/ego.ts';
 import { parseProjectDependencyLock, readProjectDependencyLock, optionalDependencyFile, withProjectDependencyLock, dependencyHash, portableRuntimeLock } from '../dependencies/project-lock.ts';
+import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
-const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', ...Object.values(hosts).flatMap(host => [
+const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
   ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
   `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
 ])];
+const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
 interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
+export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; sources?: string[]; hooks?: boolean; cliEntry?: string }
+function platformList(value: unknown): HostName[] {
+  if (!Array.isArray(value) || !value.length || value.some(host => typeof host !== 'string' || !Object.hasOwn(hosts, host)) || new Set(value).size !== value.length) throw new Error('请选择至少一个有效平台，且不能重复');
+  return value;
+}
+function manifestHosts(manifest: Manifest): HostName[] {
+  return platformList(manifest.hosts ?? (manifest.rules_hashes ? Object.keys(manifest.rules_hashes).map(file => file === 'CLAUDE.md' ? 'claude' : 'codex') : ['codex']));
+}
+export async function registeredPlatforms(directory: string): Promise<HostName[]> {
+  const raw = await optionalDependencyFile(directory, '.product-docs/install-manifest.json');
+  if (raw === null) return [];
+  const value = JSON.parse(raw) as Manifest;
+  if (value.schema_version !== '1.0' || !Array.isArray(value.files) || typeof value.block_hash !== 'string') throw new Error('安装归属记录无效，不能推断已注册平台');
+  return manifestHosts(value);
+}
 async function text(path: string): Promise<string | undefined> {
   try { return await readFile(path, 'utf8'); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -80,7 +97,7 @@ async function loadJournal(root: string): Promise<Journal | undefined> {
   const contents = await text(await safe(root, '.product-docs/install-journal.json'));
   if (!contents) return undefined;
   const journal = JSON.parse(contents) as Journal;
-  const allowed = ['AGENTS.md', 'CLAUDE.md', ...managedFiles, '.product-docs/install-manifest.json'];
+  const allowed = ['AGENTS.md', 'CLAUDE.md', ...managedFiles, ...hookFiles, '.product-docs/install-manifest.json'];
   if (journal.schema_version !== '1.0' || !['prepared', 'committed'].includes(journal.status) || !Array.isArray(journal.changes)
     || journal.changes.length < 1 || journal.changes.length > allowed.length || new Set(journal.changes.map(item => item.path)).size !== journal.changes.length
     || journal.changes.some(item => !allowed.includes(item.path) || !(item.original === null || typeof item.original === 'string') || !(item.intended === null || typeof item.intended === 'string'))) {
@@ -142,7 +159,7 @@ function block(value: string) {
     throw new Error('受管规则标记不完整或重复，请先处理 AGENTS.md');
   return { start: first, end: last + end.length, value: value.slice(first, last + end.length) };
 }
-async function initializeFiles(directory: string, options: { host?: HostName } = {}) {
+async function initializeFiles(directory: string, options: InitializeOptions = {}) {
   const root = resolve(directory);
   await mkdir(root, { recursive: true });
   await safe(root, '.product-docs');
@@ -158,30 +175,43 @@ async function initializeFiles(directory: string, options: { host?: HostName } =
     const manifest: Manifest | undefined = saved ? JSON.parse(saved) : undefined;
     const existingConfig = await text(await safe(root, 'product-docs.config.json'));
     const configured = existingConfig ? JSON.parse(existingConfig) : {};
-    const selected = options.host ?? configured.host ?? 'codex';
-    if (!Object.hasOwn(hosts, selected)) throw new Error('未知宿主');
-    const host = hosts[selected as HostName];
-    const installedHosts = [...new Set<HostName>([...(manifest?.hosts ?? (manifest ? ['codex' as HostName] : [])), selected])];
+    const selected = platformList(options.hosts ?? [options.host ?? configured.host ?? 'codex']);
+    const installedHosts = [...new Set<HostName>([...(manifest ? manifestHosts(manifest) : []), ...selected])];
     const ruleHashes = manifest?.rules_hashes ?? (manifest ? { 'AGENTS.md': manifest.block_hash } : {});
-    const selectedEntry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(host.name).content}${end}`;
-    const agentsPath = await safe(root, host.rules);
-    const originalAgents = await text(agentsPath);
-    const agents = originalAgents ?? '';
-    const managed = block(agents);
-    if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules]))
-      throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
-    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: 'zh-CN', ...configured, host: selected, hosts: installedHosts }, null, 2) + '\n';
+    if (options.docsDir !== undefined && (!options.docsDir.trim() || isAbsolute(options.docsDir) || options.docsDir.split(/[\\/]/).includes('..'))) throw new Error('资料目录必须是当前项目内的相对位置');
+    if (options.sources !== undefined && (!Array.isArray(options.sources) || !options.sources.length || options.sources.some(path => typeof path !== 'string' || !path.trim()))) throw new Error('至少配置一个有效来源');
+    if (options.language !== undefined && !['zh-CN', 'en'].includes(options.language)) throw new Error('语言支持 zh-CN 或 en');
+    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: 'zh-CN', ...configured,
+      ...(options.docsDir !== undefined ? { docs_dir: options.docsDir } : {}), ...(options.language ? { language: options.language } : {}),
+      ...(options.sources ? { sources: options.sources.map(path => ({ path })) } : {}), host: installedHosts[0], hosts: installedHosts }, null, 2) + '\n';
     const lockContent = JSON.stringify({ schema_version: '1.0', capabilities: [], dependencies: [] }, null, 2) + '\n';
     const changes = new Map<string, string>();
-    const originals = new Map<string, string | undefined>([[host.rules, originalAgents], ['.product-docs/install-manifest.json', saved]]);
+    const originals = new Map<string, string | undefined>([['.product-docs/install-manifest.json', saved]]);
     const owned = new Map<string, Owned>((manifest?.files ?? []).map(item => [item.path, item]));
     // 项目共享锁是可移交数据，版本更新不视为用户接管，也不随宿主入口卸载。
     owned.delete('product-docs.lock.json');
     const inputs = [['product-docs.config.json', config], ['product-docs.lock.json', lockContent]];
     inputs.push(['.product-docs/checkpoint-guide.md', await readFile(fileURLToPath(new URL('../../docs/会话检查点.md', import.meta.url)), 'utf8')]);
-    for (const name of skillNames) inputs.push([`${host.skills_directory}/${name}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${name}/SKILL.md`, import.meta.url)), 'utf8')]);
-    const role = convertRole(host.name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
-    inputs.push([role.path, role.content]);
+    inputs.push(['.product-docs/inputs/README.md', await readFile(fileURLToPath(new URL('../../docs/CLI输入约定.md', import.meta.url)), 'utf8')]);
+    const hookChanges: Journal['changes'] = [];
+    const review: HostName[] = [];
+    for (const name of selected) {
+      const host = hosts[name];
+      const originalAgents = await text(await safe(root, host.rules));
+      const agents = originalAgents ?? '', managed = block(agents);
+      if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
+      const entry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(name).content}${end}`;
+      changes.set(host.rules, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
+      originals.set(host.rules, originalAgents); ruleHashes[host.rules] = hash(entry);
+      for (const skill of skillNames) inputs.push([`${host.skills_directory}/${skill}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url)), 'utf8')]);
+      const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
+      inputs.push([role.path, role.content]);
+      if (options.hooks || await optionalDependencyFile(root, `.product-docs/${name}-hooks.json`) !== null) {
+        const planned = await hookAssetPlans[name].install(root, { cli_entry: options.cliEntry ?? fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
+        hookChanges.push(...planned);
+        if (planned[0]?.original !== planned[0]?.intended) review.push(name);
+      }
+    }
     for (const [relative, contents] of inputs) {
       const target = await safe(root, relative!);
       const original = await text(target);
@@ -195,9 +225,8 @@ async function initializeFiles(directory: string, options: { host?: HostName } =
       originals.set(relative!, original);
       if (relative !== 'product-docs.lock.json') owned.set(relative!, { path: relative!, hash: hash(next) });
     }
-    changes.set(host.rules, managed ? agents.slice(0, managed.start) + selectedEntry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + selectedEntry + '\n');
-    ruleHashes[host.rules] = hash(selectedEntry);
-    changes.set('.product-docs/install-manifest.json', JSON.stringify({ schema_version: '1.0', files: [...owned.values()], block_hash: ruleHashes['AGENTS.md'] ?? hash(selectedEntry), rules_hashes: ruleHashes, hosts: installedHosts }, null, 2) + '\n');
+    changes.set('.product-docs/install-manifest.json', JSON.stringify({ schema_version: '1.0', files: [...owned.values()], block_hash: ruleHashes['AGENTS.md'] ?? Object.values(ruleHashes)[0], rules_hashes: ruleHashes, hosts: installedHosts }, null, 2) + '\n');
+    for (const change of hookChanges) { changes.set(change.path, change.intended!); originals.set(change.path, change.original ?? undefined); }
     // 完整保留恢复信息，失败时按相反顺序还原已写入文件。
     const backup = join(local, 'backups', randomUUID());
     await mkdir(backup, { recursive: true });
@@ -216,11 +245,11 @@ async function initializeFiles(directory: string, options: { host?: HostName } =
       await restoreJournal(root, journal);
       throw error;
     }
-    return { status: 'completed', artifacts: [...changes.keys()], backup, message: '已初始化配置、规则和生成与网页技能。实际加载仍需在宿主会话中核验。' };
+    return { status: 'completed', registered_platforms: installedHosts, updated_platforms: selected, hooks_review_required: review, artifacts: [...changes.keys()], backup, message: '已更新所选平台的项目资产。Hook 定义变化需按宿主原生规则审核，未修改信任记录。' };
   } finally { await rm(lock, { recursive: true }); }
 }
 
-async function uninstallFiles(directory: string) {
+async function uninstallFiles(directory: string, selected?: HostName[]) {
   const root = resolve(directory);
   const manifestPath = await safe(root, '.product-docs/install-manifest.json');
   const retainedExternal = ['本机 Node.js 和 Python 环境', '共享浏览器、官方技能及其他外部依赖', '.product-docs 中的工具缓存、锁定依赖和历史备份'];
@@ -232,13 +261,21 @@ async function uninstallFiles(directory: string) {
     await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid }));
     if (await loadJournal(root)) throw new Error('存在未完成事务，请先运行 recover');
     const saved = await text(manifestPath);
-    if (!saved) return { status: 'completed', retained: [], retained_external: retainedExternal, message: '没有本工具的安装归属记录，未删除任何文件。' };
+    if (!saved) return { status: 'completed', registered_platforms: [], retained: [], retained_external: retainedExternal, message: '没有本工具的安装归属记录，未删除任何文件。' };
     const manifest = JSON.parse(saved) as Manifest;
     if (manifest.schema_version !== '1.0' || !Array.isArray(manifest.files)) throw new Error('安装清单格式不受支持');
+    const installed = manifestHosts(manifest), removing = platformList(selected ?? installed);
+    if (removing.some(name => !installed.includes(name))) throw new Error('只能卸载已登记的平台');
+    const remaining = installed.filter(name => !removing.includes(name));
+    const belongsTo = (file: string, name: HostName) => file.startsWith(hosts[name].skills_directory + '/') || file.startsWith(hosts[name].roles_directory + '/');
     const changes: Journal['changes'] = [], retained: string[] = [];
+    const owned: Owned[] = [];
+    for (const name of removing) changes.push(...await hookAssetPlans[name].remove(root));
     for (const file of manifest.files) {
       if (!managedFiles.includes(file.path)) throw new Error('归属清单含未知文件，停止卸载');
       if (file.path === 'product-docs.lock.json') { retained.push(file.path); continue; }
+      const platformAsset = installed.find(name => belongsTo(file.path, name));
+      if (remaining.length && (!platformAsset || remaining.includes(platformAsset))) { owned.push(file); continue; }
       const current = await text(await safe(root, file.path));
       if (current === undefined) continue;
       if (hash(current) !== file.hash) { retained.push(file.path); continue; }
@@ -246,13 +283,23 @@ async function uninstallFiles(directory: string) {
     }
     for (const [path, expected] of Object.entries(manifest.rules_hashes ?? { 'AGENTS.md': manifest.block_hash })) {
       if (path !== 'AGENTS.md' && path !== 'CLAUDE.md') throw new Error('规则归属未知');
+      if (!removing.some(name => hosts[name].rules === path)) continue;
       const current = await text(await safe(root, path));
       if (!current) continue;
       const managed = block(current);
       if (!managed || hash(managed.value) !== expected) { retained.push(path); continue; }
       changes.push({ path, original: current, intended: current.slice(0, managed.start) + current.slice(managed.end) });
     }
-    changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: null });
+    if (remaining.length) {
+      const configFile = 'product-docs.config.json', original = await text(await safe(root, configFile));
+      const previous = manifest.files.find(file => file.path === configFile);
+      if (!original || !previous || hash(original) !== previous.hash) throw new Error('项目配置已被用户修改，停止部分卸载，保留平台登记');
+      const config = JSON.stringify({ ...JSON.parse(original), host: remaining[0], hosts: remaining }, null, 2) + '\n';
+      changes.push({ path: configFile, original, intended: config });
+      const ruleHashes = Object.fromEntries(Object.entries(manifest.rules_hashes ?? { 'AGENTS.md': manifest.block_hash }).filter(([file]) => remaining.some(name => hosts[name].rules === file)));
+      const next = { ...manifest, hosts: remaining, files: owned.map(file => file.path === configFile ? { ...file, hash: hash(config) } : file), rules_hashes: ruleHashes, block_hash: ruleHashes['AGENTS.md'] ?? Object.values(ruleHashes)[0] };
+      changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: JSON.stringify(next, null, 2) + '\n' });
+    } else changes.push({ path: '.product-docs/install-manifest.json', original: saved, intended: null });
     const journal: Journal = { schema_version: '1.0', status: 'prepared', backup: '事务内保存卸载原稿', changes };
     const journalPath = await safe(root, '.product-docs/install-journal.json');
     await assertOriginals(root, changes);
@@ -263,7 +310,7 @@ async function uninstallFiles(directory: string) {
       await atomicText(journalPath, JSON.stringify(journal, null, 2));
       await rm(journalPath);
     } catch (error) { await restoreJournal(root, journal); throw error; }
-    return { status: 'completed', retained, retained_external: retainedExternal, message: '已移除未被接管的受管入口，保留产品资料、成品和外部依赖。' };
+    return { status: 'completed', removed_platforms: removing, registered_platforms: remaining, retained, retained_external: retainedExternal, message: '已移除所选平台未被接管的资产及其受管 Hook，保留其他平台、产品资料、成品和外部依赖。' };
   } finally { await rm(lock, { recursive: true }); }
 }
 
@@ -276,22 +323,23 @@ async function installWithDependencyLock<T>(directory: string, operation: () => 
     return operation();
   }, recover);
 }
-export async function initialize(directory: string, options: { host?: HostName } = {}) {
+export async function initialize(directory: string, options: InitializeOptions = {}) {
   return installWithDependencyLock(directory, () => initializeFiles(directory, options));
 }
-export async function uninstall(directory: string) {
+export async function uninstall(directory: string, options: { hosts?: HostName[] } = {}) {
   return installWithDependencyLock(directory, async () => {
-    // 先解除显式注册的回调，再删除项目配置，避免退出时遗留回调指向已卸载的资料位置。
-    for (const host of ['codex', 'claude']) if (await optionalDependencyFile(directory, `.product-docs/${host}-hooks.json`) !== null)
-      throw new Error(`仍有本工具的 ${host} Hook 归属，请先执行 hooks remove --host ${host} --root <项目目录>，当前配置保持不变`);
-    return uninstallFiles(directory);
+    return uninstallFiles(directory, options.hosts);
   });
 }
 export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
 
 /** 项目入口升级沿用同一受管归属、备份和恢复事务，不接管外部运行环境。 */
-export async function upgrade(directory: string, options: { host?: HostName } = {}) {
-  const result = await initialize(directory, options);
+export async function upgrade(directory: string, options: { host?: HostName; cliEntry?: string } = {}) {
+  const result = await installWithDependencyLock(directory, async () => {
+    const selected = await registeredPlatforms(directory);
+    if (!selected.length) throw new Error('当前目录尚未初始化，请先运行 pdocs init');
+    return initializeFiles(directory, { hosts: selected, cliEntry: options.cliEntry });
+  });
   return { ...result, message: '已按当前工具版本更新受管入口，外部依赖保持原归属，实际宿主加载仍需核验。' };
 }
 

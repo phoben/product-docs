@@ -56,7 +56,7 @@ test('Windows原生命令安全处理空格和引号路径，并将stdin传给No
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { input: JSON.stringify(event), encoding: 'utf8', timeout: 10000, windowsHide: true });
     assert.equal(result.status, 0, result.stderr);
     const received = JSON.parse(result.stdout.trim());
-    assert.deepEqual(received.args, ['hook', '--root', root, '--owner', 'product-docs']);
+    assert.deepEqual(received.args, ['hook', '--owner', 'product-docs']);
     assert.deepEqual(received.input, event);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

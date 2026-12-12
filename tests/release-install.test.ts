@@ -8,7 +8,7 @@ import { initialize, upgrade, recoverInstallation, uninstall } from '../src/core
 import { installCodexHooks, installClaudeHooks, uninstallCodexHooks, uninstallClaudeHooks } from '../src/adapters/hosts/hook-install.ts';
 import { withProjectDependencyLock } from '../src/dependencies/project-lock.ts';
 
-test('完整卸载先解除自己注册的回调，未解除时保留项目配置避免孤立Hook', async () => {
+test('完整卸载在同一项目事务中自动解除两平台自己的回调，不遗留失效Hook', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs uninstall hooks '));
   try {
     await initialize(root, { host: 'codex' });
@@ -24,12 +24,9 @@ test('完整卸载先解除自己注册的回调，未解除时保留项目配�
     });
     await installCodexHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') });
     await installClaudeHooks(root, { cli_entry: join(process.cwd(), 'dist/index.js') });
-    await assert.rejects(uninstall(root), /先执行 hooks remove/);
-    assert.equal(await readFile(join(root, 'product-docs.config.json'), 'utf8'), config);
-    await uninstallCodexHooks(root);
-    await assert.rejects(uninstall(root), /claude Hook/);
-    await uninstallClaudeHooks(root);
     await uninstall(root);
+    await assert.rejects(readFile(join(root, '.codex/hooks.json')), /ENOENT/);
+    await assert.rejects(readFile(join(root, '.claude/settings.json')), /ENOENT/);
     await assert.rejects(readFile(join(root, 'product-docs.config.json')), /ENOENT/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

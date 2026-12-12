@@ -1,5 +1,6 @@
-import { resolve } from 'node:path';
-import { initialize, doctor, recoverInstallation, uninstall, upgrade } from '../core/install.ts';
+import { resolve, relative } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { initialize, doctor, recoverInstallation, uninstall, upgrade, registeredPlatforms } from '../core/install.ts';
 import { validatePackage } from '../schema/index.ts';
 import { createRun, resumeRun, submitRun, sourceIdentity } from '../core/runs.ts';
 import { prepareSite, buildSite } from '../adapters/renderers/site.ts';
@@ -32,6 +33,11 @@ import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
 import { manageRuntimeCapability } from '../dependencies/runtime.ts';
 import { readCheckpoint, recoverCheckpoint, saveCheckpoint, resolveCheckpointReminder } from '../core/checkpoint.ts';
+import { canonicalProjectPath } from '../core/paths.ts';
+import { optionalDependencyFile, writeDependencyFile } from '../dependencies/project-lock.ts';
+import { safePublicationPath } from '../adapters/renderers/common.ts';
+import { readInput } from './inputs.ts';
+import { terminalPrompts, initializePrompt, uninstallPrompt, initRequest, uninstallRequest } from './interactive.ts';
 
 export async function run(args: string[]) {
   const [command, ...rawRest] = args;
@@ -45,17 +51,31 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log("Product Docs\n项目：init [目录] --host codex | upgrade [目录] | doctor [目录] | recover [目录] | uninstall [目录]\n资料：validate <资料目录> | status --package <资料目录>\n任务：run create --source <本地目录> | run create --remote <Git地址> --ref <版本>\n任务：run resume|publish|recover-publish <编号> | run submit <编号> --package <暂存资料目录>\n维护：impact --from-run <编号> | impact --commit <提交> | impact --from <起点> --to <终点> | impact --pr <地址> --repo <对应仓库>\n维护：progress <依据与事件JSON> | update <更新JSON> | recover-update <事务编号>，以上可加 --package <资料目录>\n审计：audit --package <资料目录> --expectations <独立业务清单JSON>\n执行：verify <流程JSON> --runner web|cli|http\n依赖：deps probe | deps plan <能力> | deps prepare site|ego | deps prepare video --license-use individual-research\n独立环境：deps inspect|upgrade|repair|rollback|uninstall|recover site|video\n成品：build --package <资料目录> --format html|pdf|pptx|video，课件需 --course，视频需 --storyboard\n成品：视频可选 --renderer remotion，网页和PDF可选 --audience <角色编号列表>\n交付：serve <成品目录> | pack --results <构建结果数组JSON> --output <新目录>\n批次：batch create <计划JSON> | batch claim <批次> <项> | batch finish <批次> <项> <token> <结果JSON> | batch resume|report <批次>\n检查点：checkpoint show | checkpoint <建议JSON> | checkpoint recover | checkpoint resolve <建议编号> <解决依据>\n事件：event <事件JSON> | hooks install|remove|recover --root <目录> --host codex|claude，原生Hook信任由用户审核\n关键命令支持 --json。");
+    console.log(['Product Docs：所有命令仅作用于当前目录，不接受路径参数。',
+      '项目：init（交互多选平台与配置） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
+      '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
+      '资料：validate | status；资料目录来自当前项目配置。',
+      '任务：run create | run resume|submit|publish|recover-publish <编号>',
+      '维护：impact | progress | update | recover-update <事务编号> | audit',
+      '执行：verify --runner web|cli|http',
+      '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
+      '依赖：deps probe | deps plan <能力> | deps prepare site|ego|video | deps inspect|upgrade|repair|rollback|uninstall|recover site|video',
+      '视频许可使用声明：--license-use individual-research 或 commercial-licensed',
+      '批次：batch create | batch claim <批次> <项> | batch finish <批次> <项> <token> | batch resume|report <批次> | batch merge <批次> <修订>',
+      '检查点：checkpoint show|save|recover | checkpoint resolve <建议编号> <解决依据>',
+      '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
+      '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
   try {
     let result: unknown;
-    const docsDirectory = async () => option('--package') ? resolve(option('--package')!) : documentationDirectory(process.cwd());
+    const root = process.cwd();
+    const docsDirectory = () => documentationDirectory(root);
     const allowed: Record<string, string[]> = {
-      init: ['--host'], upgrade: ['--host'], doctor: ['--host'], recover: [], uninstall: [], validate: [], checkpoint: [],
-      run: ['--source', '--remote', '--ref', '--package', '--intent'], deps: ['--python', '--license-use'],
-      build: ['--format', '--package', '--course', '--storyboard', '--renderer', '--audience'], pack: ['--results', '--output'], serve: [], verify: ['--runner', '--output'],
-      impact: ['--from-run', '--to-run', '--source', '--source-id', '--package', '--repo', '--commit', '--from', '--to', '--pr', '--release-from', '--release-to'], update: ['--package'], progress: ['--package'], 'recover-update': ['--package'], status: ['--package'], audit: ['--package', '--expectations'], batch: [], event: [], 'video-impact': ['--changed'], hooks: ['--root', '--host'],
+      init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
+      run: ['--intent'], deps: ['--license-use'],
+      build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
+      impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -65,22 +85,23 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
+      if (argument === '--yes') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
     rest = positionals;
     const subcommandShape: Record<string, { count: number; flags: string[] }> = {
-      'run/create': { count: 1, flags: ['--source', '--remote', '--ref', '--intent'] },
-      'run/resume': { count: 2, flags: [] }, 'run/submit': { count: 2, flags: ['--package'] },
+      'run/create': { count: 1, flags: ['--intent'] },
+      'run/resume': { count: 2, flags: [] }, 'run/submit': { count: 2, flags: [] },
       'run/publish': { count: 2, flags: [] }, 'run/recover-publish': { count: 2, flags: [] },
-      'deps/probe': { count: 1, flags: ['--python'] }, 'deps/probe-ego': { count: 1, flags: [] }, 'deps/plan': { count: 2, flags: [] },
+      'deps/probe': { count: 1, flags: [] }, 'deps/probe-ego': { count: 1, flags: [] }, 'deps/plan': { count: 2, flags: [] },
       'deps/prepare/site': { count: 2, flags: [] }, 'deps/prepare/video': { count: 2, flags: ['--license-use'] }, 'deps/prepare/ego': { count: 2, flags: [] },
       'deps/inspect': { count: 2, flags: [] }, 'deps/upgrade': { count: 2, flags: ['--license-use'] },
       'deps/repair': { count: 2, flags: ['--license-use'] }, 'deps/rollback': { count: 2, flags: [] },
       'deps/uninstall': { count: 2, flags: [] }, 'deps/recover': { count: 2, flags: [] },
-      'hooks/install': { count: 1, flags: ['--root', '--host'] }, 'hooks/remove': { count: 1, flags: ['--root', '--host'] }, 'hooks/recover': { count: 1, flags: ['--root', '--host'] },
-      'batch/create': { count: 2, flags: [] }, 'batch/resume': { count: 2, flags: [] }, 'batch/report': { count: 2, flags: [] },
-      'batch/claim': { count: 3, flags: [] }, 'batch/finish': { count: 5, flags: [] }, 'batch/merge': { count: 3, flags: [] },
+      'hooks/install': { count: 1, flags: [] }, 'hooks/remove': { count: 1, flags: [] }, 'hooks/recover': { count: 1, flags: [] },
+      'batch/create': { count: 1, flags: [] }, 'batch/resume': { count: 2, flags: [] }, 'batch/report': { count: 2, flags: [] },
+      'batch/claim': { count: 3, flags: [] }, 'batch/finish': { count: 4, flags: [] }, 'batch/merge': { count: 3, flags: [] },
     };
     const assertFlags = (flags: string[]) => {
       for (const flag of used) if (flag !== '--json' && !flags.includes(flag)) throw new Error(`当前子命令不支持参数 ${flag}`);
@@ -89,62 +110,57 @@ export async function run(args: string[]) {
       const key = command === 'deps' && rest[0] === 'prepare' ? `deps/prepare/${rest[1]}` : `${command}/${rest[0]}`;
       const shape = subcommandShape[key];
       if (!shape) throw new Error('子命令无效或不完整，请使用 --help');
-      if (rest.length !== shape.count) throw new Error('子命令位置参数不完整或包含多余目标，Hook 项目请使用 --root 明确指定');
+      if (rest.length !== shape.count) throw new Error('子命令参数不完整或包含多余目标；仅支持当前目录，输入文件使用约定位置');
       assertFlags(shape.flags);
     }
-    if (command === 'run' && rest[0] === 'create' && used.has('--ref') && !used.has('--remote')) throw new Error('--ref 需要明确的 --remote 来源，本地任务请使用固定版本比较入口');
     if (command === 'build') {
       const format = option('--format', 'html');
-      const formatFlags: Record<string, string[]> = { html: ['--audience'], pdf: ['--audience'], pptx: ['--course', '--audience'], video: ['--storyboard', '--renderer', '--audience'] };
-      if (format && formatFlags[format]) assertFlags(['--format', '--package', ...formatFlags[format]]);
+      const formatFlags: Record<string, string[]> = { html: ['--audience'], pdf: ['--audience'], pptx: ['--audience'], video: ['--renderer', '--audience'] };
+      if (format && formatFlags[format]) assertFlags(['--format', ...formatFlags[format]]);
     }
     if (command === 'verify' && option('--runner', 'web') !== 'web') assertFlags(['--runner']);
-    if (command === 'impact') {
-      if (used.has('--from-run')) assertFlags(['--from-run', '--to-run', '--source', '--package']);
-      else {
-        assertFlags(['--commit', '--from', '--to', '--release-from', '--release-to', '--pr', '--repo', '--source-id', '--package']);
-        const modes = [used.has('--commit'), used.has('--from') || used.has('--to'), used.has('--release-from') || used.has('--release-to'), used.has('--pr')].filter(Boolean).length;
-        if (modes !== 1) throw new Error('版本比较需要且只能选择一种来源范围');
-        if (used.has('--from') !== used.has('--to') || used.has('--release-from') !== used.has('--release-to')) throw new Error('版本比较范围需要同时指定起点和终点');
-      }
-    }
-    if (command === 'checkpoint' && (rest[0] === 'resolve' ? rest.length !== 3 : rest.length > 1)) throw new Error('检查点参数无效，resolve 需要建议编号和解决依据');
-    const oneTarget = ['init', 'upgrade', 'doctor', 'recover', 'uninstall', 'validate', 'update', 'progress', 'recover-update', 'verify', 'serve', 'event', 'video-impact'];
-    if (oneTarget.includes(command) && rest.length > 1 || ['build', 'status', 'audit', 'impact', 'pack'].includes(command) && rest.length > 0)
-      throw new Error('目标或位置参数过多，包含空格的路径请加引号');
-    const directory = resolve(rest[0] ?? '.');
+    if (command === 'checkpoint' && (rest[0] === 'resolve' ? rest.length !== 3 : rest.length > 1 || rest.length === 1 && !['show', 'save', 'recover'].includes(rest[0]))) throw new Error('检查点只支持 show、save、recover 或 resolve 编号 依据，不接受路径');
+    const noTargets = ['init', 'upgrade', 'doctor', 'recover', 'uninstall', 'validate', 'update', 'progress', 'verify', 'serve', 'event', 'video-impact', 'build', 'status', 'audit', 'impact', 'pack'];
+    if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
+    const directory = root;
     switch (command) {
       case 'checkpoint':
         result = rest[0] === 'resolve' ? await resolveCheckpointReminder(process.cwd(), rest[1], rest[2])
           : rest[0] === 'recover' ? await recoverCheckpoint(process.cwd())
-          : !rest[0] || rest[0] === 'show' ? await readCheckpoint(process.cwd())
-          : await saveCheckpoint(process.cwd(), JSON.parse(await readFile(resolve(rest[0]), 'utf8')));
+          : !rest[0] || rest[0] === 'show' ? await readCheckpoint(root)
+          : await saveCheckpoint(root, await readInput('checkpoint'));
         break;
-      case 'init': case 'upgrade': {
-        const host = option('--host', 'codex');
-        if (host !== 'codex' && host !== 'claude') throw new Error('宿主支持 codex 或 claude');
-        result = await (command === 'upgrade' ? upgrade : initialize)(directory, { host }); break;
+      case 'init': case 'uninstall': {
+        let selection;
+        if (used.has('--yes')) selection = command === 'init' ? initRequest(await readInput('init')) : uninstallRequest(await readInput('uninstall'));
+        else {
+          const prompts = terminalPrompts();
+          try { selection = command === 'init' ? await initializePrompt(root, prompts) : await uninstallPrompt(root, prompts); }
+          catch (error) { if ((error as Error).name !== 'AbortError') throw error; }
+          finally { prompts.close(); }
+        }
+        result = !selection ? { status: 'cancelled', message: '已取消，项目资产未改动' }
+          : command === 'init' ? await initialize(root, selection as import('../core/install.ts').InitializeOptions)
+          : await uninstall(root, { hosts: selection as import('../adapters/hosts/index.ts').HostName[] });
+        break;
       }
-      case 'doctor': {
-        const host = option('--host');
-        if (host && host !== 'codex' && host !== 'claude') throw new Error('宿主支持 codex 或 claude');
-        result = await doctor(directory, { host: host as 'codex' | 'claude' | undefined }); break;
-      }
+      case 'upgrade': result = await upgrade(root); break;
+      case 'doctor': result = { ...await doctor(root), registered_platforms: await registeredPlatforms(root) }; break;
       case 'recover': result = await recoverInstallation(directory); break;
-      case 'uninstall': result = await uninstall(directory); break;
       case 'validate': {
-        const validation = await validatePackage(directory);
+        const validation = await validatePackage(await docsDirectory());
         result = { status: validation.valid ? 'completed' : 'blocked', diagnostics: validation.diagnostics, entities: validation.entities.size, blocks: validation.blocks.size };
         break;
       }
       case 'run':
         if (rest[0] === 'create') {
-          if (option('--source') && option('--remote')) throw new Error('本地来源和远程来源不能同时指定');
-          result = option('--remote') ? await createRemoteRun(process.cwd(), option('--remote')!, option('--ref', 'HEAD')!, { intent: option('--intent', 'full') })
-            : await createRun(process.cwd(), option('--source') ? resolve(option('--source')!) : await configuredSources(process.cwd()), { intent: option('--intent', 'full') });
+          const remote = await readInput('remote', true);
+          if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote) || Object.keys(remote).some(key => !['remote', 'ref'].includes(key)) || typeof remote.remote !== 'string' || !remote.remote || typeof remote.ref !== 'string' || !remote.ref)) throw new Error('remote.json 需要明确 remote 地址和 ref 版本');
+          result = remote !== undefined ? await createRemoteRun(root, remote.remote, remote.ref, { intent: option('--intent', 'full') })
+            : await createRun(root, await configuredSources(root), { intent: option('--intent', 'full') });
         }
         else if (rest[0] === 'resume' && rest[1]) result = await resumeRun(process.cwd(), rest[1]);
-        else if (rest[0] === 'submit' && rest[1] && option('--package')) result = await submitRun(process.cwd(), rest[1], resolve(option('--package')!));
+        else if (rest[0] === 'submit' && rest[1]) { const task = await (await import('../core/runs.ts')).readRun(root, rest[1]); result = await submitRun(root, rest[1], task.task.allowed_output); }
         else if (rest[0] === 'publish' && rest[1]) result = await publishRun(process.cwd(), rest[1]);
         else if (rest[0] === 'recover-publish' && rest[1]) result = await recoverPublish(process.cwd(), rest[1]);
         else throw new Error('请指定 run create、resume 或 submit 及其参数');
@@ -157,7 +173,7 @@ export async function run(args: string[]) {
           if (licenseUse && (capability !== 'remotion' || !['individual-research', 'commercial-licensed'].includes(licenseUse))) throw new Error('使用情境仅适用于 video，并需明确个人研究或商业许可声明');
           result = await manageRuntimeCapability(process.cwd(), capability, rest[0] as 'inspect' | 'upgrade' | 'repair' | 'rollback' | 'uninstall' | 'recover', { licenseUse: licenseUse as 'individual-research' | 'commercial-licensed' | undefined });
         }
-        else if (rest[0] === 'probe') result = await probeDependencies({ python: option('--python') });
+        else if (rest[0] === 'probe') result = await probeDependencies();
         else if (rest[0] === 'prepare' && rest[1] === 'site') result = await prepareSite(process.cwd());
         else if (rest[0] === 'prepare' && rest[1] === 'video') {
           const licenseUse = option('--license-use');
@@ -173,11 +189,9 @@ export async function run(args: string[]) {
         if (option('--format', 'html') === 'html') result = await buildSite(process.cwd(), await docsDirectory(), 'html', { audience: option('--audience')?.split(',') });
         else if (option('--format') === 'pdf') result = await buildPdf(process.cwd(), await docsDirectory(), undefined, { audience: option('--audience')?.split(',') });
         else if (option('--format') === 'pptx') {
-          if (!option('--course')) throw new Error('课件需要 --course <课程JSON>');
-          result = await buildSlides(process.cwd(), await docsDirectory(), JSON.parse(await readFile(resolve(option('--course')!), 'utf8')));
+          result = await buildSlides(root, await docsDirectory(), await readInput('course'));
         } else if (option('--format') === 'video') {
-          if (!option('--storyboard')) throw new Error('视频需要 --storyboard <分镜JSON>');
-          const story = JSON.parse(await readFile(resolve(option('--storyboard')!), 'utf8'));
+          const story = await readInput('storyboard');
           if (option('--renderer', 'playwright') === 'remotion') result = await buildRemotionVideo(process.cwd(), await docsDirectory(), story);
           else if (option('--renderer', 'playwright') === 'playwright') result = await buildVideo(process.cwd(), await docsDirectory(), story);
           else throw new Error('视频渲染器支持 remotion 或 playwright');
@@ -185,43 +199,68 @@ export async function run(args: string[]) {
         {
           const rendered = result as RendererResult;
           const course = rendered.publication.course as { audience?: string[] } | undefined;
-          const storyboard = option('--storyboard') ? JSON.parse(await readFile(resolve(option('--storyboard')!), 'utf8')) : undefined;
+          const storyboard = option('--format') === 'video' ? await readInput('storyboard') : undefined;
           const audience = option('--audience')?.split(',') ?? course?.audience ?? storyboard?.audience ?? JSON.parse(await readFile(resolve(await docsDirectory(), 'catalog.json'), 'utf8')).roles.map((role: { id: string }) => role.id);
           result = { ...rendered, audience, registration: await recordPublication(await docsDirectory(), process.cwd(), rendered, audience) };
+          if (option('--format', 'html') === 'html') {
+            const file = '.product-docs/last-html.json';
+            const before = await optionalDependencyFile(root, file);
+            const output = await safePublicationPath(root, rendered.output);
+            await writeDependencyFile(root, file, JSON.stringify({ output: relative(root, output) }) + '\n', before);
+          }
         }
         break;
-      case 'pack':
-        if (!option('--results') || !option('--output')) throw new Error('离线打包需要 --results <构建结果数组JSON> 和 --output <新目录>');
-        result = await packOffline(JSON.parse(await readFile(resolve(option('--results')!), 'utf8')), resolve(option('--output')!));
+      case 'pack': {
+        const results = await readInput('pack');
+        if (!Array.isArray(results) || !results.length) throw new Error('pack.json 必须是已完成构建结果的非空数组');
+        for (const value of results) {
+          if (!value || typeof value.output !== 'string' || !value.output) throw new Error('离线成品缺少有效输出位置');
+          value.output = await safePublicationPath(root, resolve(root, value.output));
+        }
+        result = await packOffline(results, await canonicalProjectPath(root, `build/product-docs/offline/${randomUUID()}`));
         break;
+      }
       case 'serve': {
-        if (!rest[0] || rest[0].startsWith('-')) throw new Error('请指定 build 返回的输出目录');
-        const preview = await serveSite(directory);
+        const metadata = await optionalDependencyFile(root, '.product-docs/last-html.json');
+        if (metadata === null) throw new Error('当前项目尚无网页预览，请先运行 pdocs build --format html');
+        const value = JSON.parse(metadata);
+        if (typeof value?.output !== 'string' || !value.output) throw new Error('网页预览记录无效，请重新构建');
+        const preview = await serveSite(await safePublicationPath(root, resolve(root, value.output)));
         result = { status: 'completed', url: preview.url, message: '按 Ctrl+C 结束预览' };
         break;
       }
       case 'verify':
-        if (!rest[0]) throw new Error('请提供经过确认的流程 JSON');
-        if (option('--runner', 'web') === 'cli') result = await runCliJourney(JSON.parse(await readFile(directory, 'utf8')));
-        else if (option('--runner', 'web') === 'http') result = await runHttpJourney(JSON.parse(await readFile(directory, 'utf8')));
-        else if (option('--runner', 'web') === 'web') result = await runWebJourney(JSON.parse(await readFile(directory, 'utf8')), resolve(option('--output', '.product-docs/evidence')!));
+        if (option('--runner', 'web') === 'cli') result = await runCliJourney(await readInput('verify'));
+        else if (option('--runner', 'web') === 'http') result = await runHttpJourney(await readInput('verify'));
+        else if (option('--runner', 'web') === 'web') result = await runWebJourney(await readInput('verify'), await canonicalProjectPath(root, '.product-docs/evidence'));
         else throw new Error('执行器支持 web、cli、http');
         break;
       case 'audit':
-        if (!option('--expectations')) throw new Error('请提供独立业务范围 JSON');
-        result = await auditPackage(await docsDirectory(), JSON.parse(await readFile(resolve(option('--expectations')!), 'utf8')));
+        result = await auditPackage(await docsDirectory(), await readInput('audit'));
         break;
       case 'impact': {
-        const packageDirectory = option('--package') ? resolve(option('--package')!) : undefined;
-        if (option('--from-run')) result = await createImpact(process.cwd(), { fromRun: option('--from-run')!, toRun: option('--to-run'), source: option('--source'), packageDirectory });
+        const request = await readInput('impact');
+        if (!request || typeof request !== 'object' || Array.isArray(request) || Object.entries(request).some(([key, value]) => !['from_run', 'to_run', 'source_id', 'commit', 'from', 'to', 'release_from', 'release_to', 'pr', 'repo'].includes(key) || typeof value !== 'string' || !value.trim())) throw new Error('impact.json 请求字段无效');
+        const modes = [!!request.from_run, !!request.commit, request.from !== undefined || request.to !== undefined, request.release_from !== undefined || request.release_to !== undefined, !!request.pr].filter(Boolean).length;
+        if (modes !== 1 || (request.from !== undefined) !== (request.to !== undefined) || (request.release_from !== undefined) !== (request.release_to !== undefined)) throw new Error('影响分析需要且只能选择一种完整版本范围');
+        if (request.from_run ? Object.keys(request).some(key => !['from_run', 'to_run'].includes(key)) : request.to_run !== undefined) throw new Error('任务比较与Git范围参数不能混用');
+        const packageDirectory = await docsDirectory();
+        if (request.from_run) result = await createImpact(root, { fromRun: request.from_run, toRun: request.to_run, packageDirectory });
         else {
-          const repository = resolve(option('--repo', '.')!);
-          const range = option('--pr') ? await resolvePullRequest(option('--pr')!, repository)
-            : option('--commit') ? await resolveGitRange(repository, { commit: option('--commit')! })
-            : option('--release-from') && option('--release-to') ? await resolveGitRange(repository, { releaseFrom: option('--release-from')!, releaseTo: option('--release-to')! })
-            : option('--from') && option('--to') ? await resolveGitRange(repository, { from: option('--from')!, to: option('--to')! }) : undefined;
+          const sources = await configuredSources(root);
+          let repository = sources[0];
+          if (request.repo !== undefined) {
+            const identities = await Promise.all(sources.map(async path => ({ path, id: await sourceIdentity(root, path) })));
+            const selected = identities.find(item => item.id === request.repo);
+            if (!selected) throw new Error('影响分析 repo 必须是当前项目已配置的来源编号');
+            repository = selected.path;
+          }
+          const range = request.pr ? await resolvePullRequest(request.pr, repository)
+            : request.commit ? await resolveGitRange(repository, { commit: request.commit })
+            : request.release_from && request.release_to ? await resolveGitRange(repository, { releaseFrom: request.release_from, releaseTo: request.release_to })
+            : request.from && request.to ? await resolveGitRange(repository, { from: request.from, to: request.to }) : undefined;
           if (!range) throw new Error('请提供 --from-run、--commit、--from/--to、发布范围或 --pr');
-          const identity = option('--source-id') ?? await sourceIdentity(process.cwd(), repository);
+          const identity = request.source_id ?? await sourceIdentity(root, repository);
           if (!/^source_[a-f0-9-]{36}$/.test(identity)) throw new Error('来源编号无效');
           const snapshots = await compareGitRange(repository, range, identity);
           result = { ...await createSnapshotImpact(process.cwd(), snapshots.before, snapshots.after, packageDirectory, range), range };
@@ -229,12 +268,10 @@ export async function run(args: string[]) {
         break;
       }
       case 'update':
-        if (!rest[0]) throw new Error('请指定更新请求 JSON 文件');
-        result = await applyUpdate(await docsDirectory(), JSON.parse(await readFile(directory, 'utf8')));
+        result = await applyUpdate(await docsDirectory(), await readInput('update'));
         break;
       case 'progress':
-        if (!rest[0]) throw new Error('请指定带依据的进度请求 JSON');
-        result = await recordProgress(await docsDirectory(), JSON.parse(await readFile(directory, 'utf8')));
+        result = await recordProgress(await docsDirectory(), await readInput('progress'));
         break;
       case 'recover-update':
         if (!rest[0]) throw new Error('请指定更新事务编号');
@@ -244,37 +281,47 @@ export async function run(args: string[]) {
         result = await readMaintenance(resolve(await docsDirectory(), 'maintenance.json'));
         break;
       case 'event':
-        if (!rest[0]) throw new Error('请提供事件 JSON');
-        result = await handleLifecycleEvent(process.cwd(), JSON.parse(await readFile(directory, 'utf8')));
+        result = await handleLifecycleEvent(root, await readInput('event'));
         break;
       case 'hooks': {
-        const project = resolve(option('--root', '.')!);
-        const selected = option('--host', 'codex');
-        if (selected !== 'codex' && selected !== 'claude') throw new Error('Hook 宿主仅支持 codex 或 claude');
+        const selectedHosts = await registeredPlatforms(root);
+        if (!selectedHosts.length) throw new Error('当前项目尚未初始化，请先运行 pdocs init');
+        const results = [];
+        for (const selected of selectedHosts) {
         const adapter = selected === 'codex' ? { install: installCodexHooks, remove: uninstallCodexHooks, recover: recoverCodexHooks }
           : { install: installClaudeHooks, remove: uninstallClaudeHooks, recover: recoverClaudeHooks };
-        if (rest[0] === 'install') result = await adapter.install(project, { cli_entry: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
-        else if (rest[0] === 'remove') result = await adapter.remove(project);
-        else if (rest[0] === 'recover') result = await adapter.recover(project);
+        if (rest[0] === 'install') results.push(await adapter.install(root, { cli_entry: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) }));
+        else if (rest[0] === 'remove') results.push(await adapter.remove(root));
+        else if (rest[0] === 'recover') results.push(await adapter.recover(root));
         else throw new Error('显式 Hook 入口支持 install、remove、recover，审核与生效按目标宿主的原生规则处理');
-        break;
+        }
+        result = { status: 'completed', platforms: selectedHosts, results }; break;
       }
       case 'video-impact':
-        if (!rest[0] || !option('--changed')) throw new Error('请提供分镜JSON和 --changed <变化编号列表>');
-        result = { status: 'completed', scenes: videoAffectedScenes(JSON.parse(await readFile(directory, 'utf8')), option('--changed')!.split(',')) };
+        if (!option('--changed')) throw new Error('请提供 --changed <变化编号列表>');
+        result = { status: 'completed', scenes: videoAffectedScenes(await readInput('storyboard'), option('--changed')!.split(',')) };
         break;
       case 'batch':
-        if (rest[0] === 'create' && rest[1]) result = await createBatch(process.cwd(), JSON.parse(await readFile(resolve(rest[1]), 'utf8')));
+        if (rest[0] === 'create') result = await createBatch(root, await readInput('batch'));
         else if (rest[0] === 'resume' && rest[1]) result = await resumeBatch(process.cwd(), rest[1]);
         else if (rest[0] === 'report' && rest[1]) result = await batchReport(process.cwd(), rest[1]);
         else if (rest[0] === 'claim' && rest[1] && rest[2]) result = await claimBatchItem(process.cwd(), rest[1], rest[2]);
-        else if (rest[0] === 'finish' && rest[1] && rest[2] && rest[3] && rest[4]) result = await finishBatchItem(process.cwd(), rest[1], rest[2], rest[3], JSON.parse(await readFile(resolve(rest[4]), 'utf8')));
+        else if (rest[0] === 'finish' && rest[1] && rest[2] && rest[3]) result = await finishBatchItem(root, rest[1], rest[2], rest[3], await readInput('batch-result'));
         else if (rest[0] === 'merge' && rest[1] && /^\d+$/.test(rest[2] ?? '')) result = await mergeBatchProgress(process.cwd(), rest[1], Number(rest[2]));
         else throw new Error('批次参数不完整，请使用 --help');
         break;
       default: throw new Error(`不支持的命令 ${command}，使用 --help 查看已实现入口`);
     }
-    console.log(json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
+    if (!json && ['init', 'upgrade', 'uninstall'].includes(command)) {
+      const value = result as { message?: string; registered_platforms?: string[]; updated_platforms?: string[]; removed_platforms?: string[]; hooks_review_required?: string[]; retained?: string[] };
+      const names = (values: string[]) => values.map(name => name === 'claude' ? 'Claude Code' : 'Codex').join('、');
+      console.log(value.message);
+      if (value.updated_platforms?.length) console.log(`已更新平台：${names(value.updated_platforms)}`);
+      if (value.removed_platforms?.length) console.log(`已卸载平台：${names(value.removed_platforms)}`);
+      if (value.registered_platforms) console.log(`当前已登记平台：${names(value.registered_platforms) || '无'}`);
+      if (value.hooks_review_required?.length) console.log(`请在 ${names(value.hooks_review_required)} 中按原生规则审核新的 Hook 定义。`);
+      if (value.retained?.length) console.log(`已保留用户修改：\n${value.retained.join('\n')}`);
+    } else console.log(json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
     if (['blocked', 'failed', 'conflict'].includes((result as { status?: string }).status ?? '')) process.exitCode = 1;
   } catch (error) {
     console.error(JSON.stringify({ status: 'blocked', code: 'PDOCS_COMMAND_FAILED', message: (error as Error).message }));

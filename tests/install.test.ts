@@ -118,14 +118,14 @@ test('两种宿主安装共存，转换角色并保持各自原有规则与重�
     await initialize(root, { host: 'claude' });
     assert.equal(await readFile(join(root, 'CLAUDE.md'), 'utf8'), claudeRules);
     const config = JSON.parse(await readFile(join(root, 'product-docs.config.json'), 'utf8'));
-    assert.equal(config.host, 'claude');
+    assert.equal(config.host, 'codex');
     assert.deepEqual(config.hosts, ['codex', 'claude']);
     assert.match(await readFile(join(root, '.agents/skills/manual-generate/SKILL.md'), 'utf8'), /name: manual-generate/);
     assert.match(await readFile(join(root, '.claude/skills/manual-generate/SKILL.md'), 'utf8'), /name: manual-generate/);
     assert.match(await readFile(join(root, '.codex/agents/feature-discovery.toml'), 'utf8'), /developer_instructions/);
     assert.match(await readFile(join(root, '.claude/agents/feature-discovery.md'), 'utf8'), /name: "feature-discovery"/);
     const diagnostic = await doctor(root);
-    assert.equal(diagnostic.host.name, 'claude');
+    assert.equal(diagnostic.host.name, 'codex');
     assert.equal(diagnostic.host.loading, 'not_verified');
     assert.equal(diagnostic.host.roles, 'not_verified');
     assert.equal(diagnostic.status, 'completed');

@@ -19,7 +19,7 @@ export function planClaudeHooks(project: string, options: { cli_entry: string; n
   if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw new Error('已有 Claude hooks 格式无效，停止覆盖');
   const owned: HookOwnership = {};
   for (const event of events) {
-    const handler: HookHandler = { type: 'command', command: node, args: [options.cli_entry, 'hook', '--root', root, '--owner', 'product-docs'], timeout: event === 'SessionEnd' ? 3 : 5, onFailure: 'continue' };
+    const handler: HookHandler = { type: 'command', command: node, args: [options.cli_entry, 'hook', '--owner', 'product-docs'], timeout: event === 'SessionEnd' ? 3 : 5, onFailure: 'continue' };
     if (config.hooks[event] && !Array.isArray(config.hooks[event])) throw new Error('已有 Hook 事件不是分组列表');
     const groups: HookGroup[] = [];
     for (const group of config.hooks[event] ?? []) {
@@ -48,8 +48,8 @@ export function planClaudeHooks(project: string, options: { cli_entry: string; n
 export function planCodexHooks(project: string, options: { cli_entry: string; node_executable?: string; existing?: CodexHooksConfig; owned?: HookOwnership }) {
   const root = resolve(project), node = options.node_executable ?? process.execPath;
   if (![root, options.cli_entry, node].every(value => value && !/[\0\r\n]/.test(value)) || !isAbsolute(options.cli_entry) || !isAbsolute(node)) throw new Error('Hook 入口和 Node 路径必须是明确的绝对路径');
-  const command = `${shellQuote(node)} ${shellQuote(options.cli_entry)} hook --root ${shellQuote(root)} --owner product-docs`;
-  const windows = `& ${powerShellQuote(node)} ${powerShellQuote(options.cli_entry)} hook --root ${powerShellQuote(root)} --owner product-docs\nexit $LASTEXITCODE`;
+  const command = `${shellQuote(node)} ${shellQuote(options.cli_entry)} hook --owner product-docs`;
+  const windows = `& ${powerShellQuote(node)} ${powerShellQuote(options.cli_entry)} hook --owner product-docs\nexit $LASTEXITCODE`;
   const commandWindows = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(windows, 'utf16le').toString('base64')}`;
   const config: CodexHooksConfig = structuredClone(options.existing ?? { description: 'Product Docs 轻量检查点与维护提醒', hooks: {} });
   if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw new Error('已有 hooks.json 格式无效，停止覆盖');

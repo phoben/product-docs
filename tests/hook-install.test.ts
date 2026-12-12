@@ -25,7 +25,7 @@ test('Claude exec参数保留原有设置及同为Node的用户Hook，重复安�
     assert.equal(config.hooks.Stop.length, 2);
     const handler = config.hooks.Stop[1].hooks[0];
     assert.equal(handler.command, process.execPath);
-    assert.deepEqual(handler.args, [settings.cli_entry, 'hook', '--root', root, '--owner', 'product-docs']);
+    assert.deepEqual(handler.args, [settings.cli_entry, 'hook', '--owner', 'product-docs']);
     assert.equal(handler.commandWindows, undefined);
     assert.equal(handler.onFailure, 'continue');
     await uninstallClaudeHooks(root);

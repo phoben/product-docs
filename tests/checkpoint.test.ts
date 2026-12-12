@@ -91,12 +91,13 @@ test('显式 CLI 保存完整版本建议，Stop 去重，无退出事件也恢�
   try {
     const task = await createRun(root, 'source');
     const data = { source_versions: task.task.source_versions, scope: ['申请提交'], suggestion: { business_impact: '新增必填原因', reason: '固定规则发生变化', actions: ['复核提交前提'], environment: '尚待测试部署' }, origin: 'business' };
-    const path = join(root, 'advice.json');
+    await mkdir(join(root, '.product-docs/inputs'), { recursive: true });
+    const path = join(root, '.product-docs/inputs/checkpoint.json');
     const cli = resolve('src/index.ts');
     await writeFile(path, JSON.stringify(data));
-    await execute(process.execPath, [cli, 'checkpoint', path, '--json'], { cwd: root });
+    await execute(process.execPath, [cli, 'checkpoint', 'save', '--json'], { cwd: root });
     await writeFile(path, JSON.stringify({ ...data, scope: ['生成资料自身变化'], origin: 'product-docs' }));
-    await execute(process.execPath, [cli, 'checkpoint', path, '--json'], { cwd: root });
+    await execute(process.execPath, [cli, 'checkpoint', 'save', '--json'], { cwd: root });
     assert.deepEqual((await readCheckpoint(root)).scope, data.scope);
     assert.equal((await hook(root, 'SessionStart', 'before-any-stop')).result.reminders.length, 1);
     assert.equal((await hook(root, 'SessionStart', 'before-any-stop')).result.reminders.length, 0);
@@ -108,11 +109,11 @@ test('显式 CLI 保存完整版本建议，Stop 去重，无退出事件也恢�
     assert.equal((await hook(root, 'SessionStart', 'resolved')).result.reminders.length, 0);
     assert.deepEqual((await readCheckpoint(root)).pending_runs, [task.run_id]);
     await writeFile(path, JSON.stringify({ ...data, origin: 'product-docs' }));
-    await execute(process.execPath, [cli, 'checkpoint', path], { cwd: root });
+    await execute(process.execPath, [cli, 'checkpoint', 'save'], { cwd: root });
     assert.equal((await hook(root, 'Stop')).result.reminders.length, 0);
     assert.deepEqual((await hook(root, 'SessionStart', 'docs-only')).result.pending_runs, [task.run_id]);
     await writeFile(path, JSON.stringify({ ...data, source_versions: {} }));
-    await assert.rejects(execute(process.execPath, [cli, 'checkpoint', path], { cwd: root }), /完整的来源版本向量/);
+    await assert.rejects(execute(process.execPath, [cli, 'checkpoint', 'save'], { cwd: root }), /完整的来源版本向量/);
     assert.deepEqual((await readCheckpoint(root)).source_versions, task.task.source_versions);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -14,23 +14,30 @@ npx playwright install chromium
 npm run check
 npm run build
 node scripts/demo.mjs
-node dist/index.js validate examples/generated-web --json
+node scripts/prepare-demo-project.mjs
+node dist/index.js validate --json
 node dist/index.js deps prepare site
-node dist/index.js build --package examples/generated-web --format html
+node dist/index.js build --format html
 ```
 
-最后一条命令返回网页位置。用 `node dist/index.js serve <输出位置>` 打开本地预览。演示会真实提交样例申请并保存截图，结束后关闭临时服务。已有示例正文发生人工修改时，演示保留原稿并报告冲突。
+最后一条命令返回网页位置。用 `node dist/index.js serve` 预览当前项目最近构建的网页。演示会真实提交样例申请并保存截图，结束后关闭临时服务。prepare-demo-project 会在当前工具仓库初始化演示配置，不启用 Hook；已有示例正文发生人工修改时，演示保留原稿并报告冲突。
 
 ## 在目标项目使用
 
 源码开发时以 `node <工具仓库>/dist/index.js` 调用。通过本地候选 npm 包安装后可使用 `pdocs`。本项目尚未发布到 npm。
 
 ```powershell
-node dist/index.js init <目标项目> --host codex
-node dist/index.js doctor <目标项目> --json
+pdocs init
+pdocs upgrade
+pdocs uninstall
+pdocs doctor --json
 ```
 
-进入目标项目后创建来源任务，按返回的任务包接续分析和写作。`needs_agent` 表示等待宿主。安装器追加自己的规则段和已实现技能，保留已有规则。用户接管的入口在升级时报告冲突，卸载时保留。
+先进入目标项目目录，再运行命令；所有命令只管理当前目录，不接受项目或输入文件的路径参数，也不向父目录查找配置。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook；`upgrade` 一次更新所有已登记平台及已启用的 Hook；`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
+
+自动化使用 `init --yes`、`uninstall --yes`，必须预先在 `.product-docs/inputs/init.json` 或 `uninstall.json` 明确平台选择。没有交互终端且没有明确输入时停止，不默认卸载全部。完整固定文件表见 [CLI 输入约定](docs/CLI输入约定.md)。
+
+初始化后创建来源任务，按返回的任务包接续分析和写作。`needs_agent` 表示等待宿主。安装器追加自己的规则段和技能，保留已有规则。用户接管的入口在升级时报告冲突，卸载时保留。
 
 资料位置通过配置的 `docs_dir` 调整。正文、证据和生成基线跟随资料包保存。临时任务和独立工具环境放在 `.product-docs/`。实际运行版本不明或与目标不一致时，核验保留为受阻。
 
@@ -44,20 +51,20 @@ node dist/index.js doctor <目标项目> --json
 - `update` 对稳定正文块执行三方合并，冲突保留原稿和建议。
 - `batch` 保存范围、预算、认领和恢复点，`audit` 对照独立业务清单统计覆盖。
 - `deps inspect|upgrade|repair|rollback|uninstall|recover site` 管理建站环境，视频环境将末尾 `site` 换为 `video`。新代先验证再切换，旧环境和接管内容按归属保留。
-- `build --format pdf` 生成中文打印版。`build --format pptx --course examples/course.json` 生成可编辑课件和备注。
-- `build --format video --storyboard examples/storyboard.json` 使用真实截图制作字幕 WebM。Remotion 在独立环境中准备，版本、用途和验证见[第三方接入记录](docs/第三方接入记录.md)。
+- `build --format pdf` 生成中文打印版。将课程保存为 `.product-docs/inputs/course.json` 后，`build --format pptx` 生成可编辑课件和备注。
+- 将分镜保存为 `.product-docs/inputs/storyboard.json` 后，`build --format video` 使用真实截图制作字幕 WebM。Remotion 在独立环境中准备，版本、用途和验证见[第三方接入记录](docs/第三方接入记录.md)。
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
-构建命令需指定 `--package examples/generated-web`，或在目标项目中使用配置好的资料包。完整命令见 `node dist/index.js --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
+构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `pdocs --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
 
 ## 候选包检查
 
 运行 `npm run candidate:check`，会在 `build/product-docs/candidate/` 生成携带传递依赖锁的本地 npm 包，并从中文、空格目录干净安装，检查两种宿主入口、共享锁保留及网页、PDF、PPTX、字幕视频生成。它不发布到 npm，也不代替宿主实际调用及成品播放、编辑检查。跨平台记录和已知限制见[候选发行与兼容矩阵](docs/候选发行与兼容矩阵.md)。
 
-自动 Hook 为显式选项：`hooks install|remove|recover --host codex|claude --root <目录>`。初始化不自动注册，也不修改原生信任记录；配置写入后的加载与执行按各宿主规则处理。两宿主已在独立验收项目完成用户原生审核及真实触发，未向工程根或用户级自动注册，见[审核与验收指南](docs/原生Hook审核与验收.md)。
+自动 Hook 可在交互初始化中选择配置，也可用 `hooks install|remove|recover` 管理当前项目已登记平台。工具不修改原生信任记录；写入配置后仍需宿主审核。既有两宿主原生验收记录见[审核与验收指南](docs/原生Hook审核与验收.md)，本次命令改版不等于新的回调定义已获用户信任。
 
-若曾注册本工具的 Hook，卸载项目入口前先执行对应宿主的 `hooks remove`，再执行 `uninstall`。存在受管回调或未恢复事务时，工具保留项目配置并说明下一步，不留下指向已卸载项目的回调。
+`uninstall` 将选中平台的 Hook 与技能、角色、规则放在同一事务中卸载。用户修改过的 Hook 或未恢复事务会阻止操作；产品资料、共享依赖锁、缓存、备份及外部工具保留。需要移除独立运行环境时，另用 `deps uninstall site|video`。
 
 ## 项目资料
 

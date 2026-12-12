@@ -70,22 +70,28 @@ await run(process.execPath, [npm, 'install', '--omit=dev', '--ignore-scripts', '
 const installed = join(consumer, 'node_modules', metadata.name);
 const cli = join(installed, 'dist/index.js');
 const records = [];
-async function pdocs(args) {
-  const result = await run(process.execPath, [cli, ...args, '--json'], consumer);
+async function pdocs(args, cwd = consumer) {
+  const result = await run(process.execPath, [cli, ...args, '--json'], cwd);
   const value = JSON.parse(result.stdout);
   assert.ok(!['blocked', 'failed'].includes(value.status), result.stdout);
   records.push({ args, status: value.status ?? 'completed' });
   return value;
 }
+async function input(name, value, cwd = consumer) {
+  await mkdir(join(cwd, '.product-docs/inputs'), { recursive: true });
+  await writeFile(join(cwd, `.product-docs/inputs/${name}.json`), JSON.stringify(value, null, 2));
+}
 await writeFile(join(consumer, 'AGENTS.md'), '# 原有规则\n保留已有开发规则。\n');
 await writeFile(join(consumer, 'CLAUDE.md'), '# 原有规则\n保留已有业务约定。\n');
-await pdocs(['init', '.', '--host', 'codex']);
 // 从已安装候选包核对新任务桥接及指南交付，不伪装原生宿主事件。
-await access(join(consumer, '.product-docs/checkpoint-guide.md'));
 const checkpointSource = join(consumer, 'checkpoint-source');
 await mkdir(checkpointSource);
 await writeFile(join(checkpointSource, 'app.js'), 'export const purpose = "候选任务检查点样例";\n');
-const checkpointTask = await pdocs(['run', 'create', '--source', checkpointSource]);
+await input('init', { hosts: ['codex', 'claude'], sources: ['checkpoint-source'], hooks: false });
+const initialized = await pdocs(['init', '--yes']);
+assert.deepEqual(initialized.registered_platforms, ['codex', 'claude']);
+await access(join(consumer, '.product-docs/checkpoint-guide.md'));
+const checkpointTask = await pdocs(['run', 'create']);
 assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, [checkpointTask.run_id]);
 await cp(join(installed, 'examples/minimal'), checkpointTask.task.allowed_output, { recursive: true });
 async function stampCheckpointDraft(directory) {
@@ -98,21 +104,22 @@ async function stampCheckpointDraft(directory) {
   }
 }
 await stampCheckpointDraft(checkpointTask.task.allowed_output);
-await pdocs(['run', 'submit', checkpointTask.run_id, '--package', checkpointTask.task.allowed_output]);
+await pdocs(['run', 'submit', checkpointTask.run_id]);
 assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, []);
-await pdocs(['init', '.', '--host', 'claude']);
-await pdocs(['init', '.', '--host', 'codex']);
+await pdocs(['init', '--yes']);
 // 仅验证安装包的配置事务，不启动原生宿主，不生成或修改任何真实信任记录。
 for (const host of ['codex', 'claude']) {
   const sample = join(consumer, 'hook-fixture', host);
-  const hooks = await pdocs(['hooks', 'install', '--host', host, '--root', sample]);
-  assert.equal(hooks.native_verification, 'not_verified');
-  await pdocs(['hooks', 'install', '--host', host, '--root', sample]);
-  await pdocs(['hooks', 'remove', '--host', host, '--root', sample]);
+  await input('init', { hosts: [host], hooks: true }, sample);
+  await pdocs(['init', '--yes'], sample);
+  const hooks = await pdocs(['hooks', 'install'], sample);
+  assert.equal(hooks.results[0].native_verification, 'not_verified');
+  await pdocs(['hooks', 'install'], sample);
+  await pdocs(['hooks', 'remove'], sample);
   await assert.rejects(access(join(sample, host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json')));
 }
 await cp(join(installed, 'examples/generated-web'), join(consumer, 'docs/product'), { recursive: true });
-await pdocs(['validate', 'docs/product']);
+await pdocs(['validate']);
 const docs = join(consumer, 'docs/product');
 const catalogBefore = await readFile(join(docs, 'catalog.json'));
 const assetsBefore = await readFile(join(docs, 'media/assets.json'));
@@ -133,10 +140,9 @@ for (const [index, from, to] of [
   const base = await readFile(baseline, 'utf8');
   assert.ok(base.includes(from), '候选维护样例缺少预期的原有说明');
   const proposed = base.replace(from, to);
-  const request = join(consumer, `maintenance-${index}.json`);
-  await writeFile(request, JSON.stringify({ baseRevision: state.revision, scopeId, changeId: `candidate-copyedit-${index}`, target, files: [{ path: 'README.md', base, proposed }] }, null, 2));
-  const updated = await pdocs(['update', request, '--package', 'docs/product']);
-  await pdocs(['validate', 'docs/product']);
+  await input('update', { baseRevision: state.revision, scopeId, changeId: `candidate-copyedit-${index}`, target, files: [{ path: 'README.md', base, proposed }] });
+  const updated = await pdocs(['update']);
+  await pdocs(['validate']);
   const current = await readFile(join(docs, 'README.md'), 'utf8');
   assert.ok(current.includes(humanNote) && current.includes(to));
   assert.equal(await readFile(baseline, 'utf8'), proposed);
@@ -147,20 +153,27 @@ for (const [index, from, to] of [
 }
 await pdocs(['deps', 'prepare', 'site']);
 const shared = await readFile(join(consumer, 'product-docs.lock.json'), 'utf8');
-await pdocs(['upgrade', '.']);
+await pdocs(['upgrade']);
 assert.equal(await readFile(join(consumer, 'product-docs.lock.json'), 'utf8'), shared);
 const products = [];
+await cp(join(installed, 'examples/course.json'), join(consumer, '.product-docs/inputs/course.json'));
+await cp(join(installed, 'examples/storyboard.json'), join(consumer, '.product-docs/inputs/storyboard.json'));
 for (const [format, args, name] of [
   ['html', [], 'index.html'], ['pdf', [], 'manual.pdf'],
-  ['pptx', ['--course', join(installed, 'examples/course.json')], 'training.pptx'],
-  ['video', ['--storyboard', join(installed, 'examples/storyboard.json')], 'training.webm'],
+  ['pptx', [], 'training.pptx'],
+  ['video', [], 'training.webm'],
 ]) {
-  const result = await pdocs(['build', '--package', 'docs/product', '--format', format, ...args]);
+  const result = await pdocs(['build', '--format', format, ...args]);
   const bytes = await readFile(join(result.output, name));
   assert.ok(bytes.length > 1000, `${format} 为空或异常`);
   products.push({ format, file: join(result.output, name), bytes: bytes.length, sha256: hash(bytes), renderer: result.publication.renderer });
 }
-await pdocs(['uninstall', '.']);
+await input('uninstall', { hosts: ['claude'] });
+const partiallyRemoved = await pdocs(['uninstall', '--yes']);
+assert.deepEqual(partiallyRemoved.registered_platforms, ['codex']);
+await pdocs(['upgrade']);
+await input('uninstall', { hosts: ['codex'] });
+await pdocs(['uninstall', '--yes']);
 assert.equal(await readFile(join(consumer, 'product-docs.lock.json'), 'utf8'), shared);
 assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有开发规则/);
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
