@@ -55,6 +55,7 @@ export async function run(args: string[]) {
       '项目：init（交互多选平台与配置） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '资料：validate | status；资料目录来自当前项目配置。',
+      '迁移：migrate plan 只读预检旧版资料、来源与宿主资产。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
       '执行：verify --runner web|cli|http',
@@ -128,6 +129,12 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'migrate': {
+        if (rest.length !== 1 || rest[0] !== 'plan') throw new Error('当前仅提供 migrate plan，只读取当前项目');
+        const { planMigration } = await import('../core/migration/plan.ts');
+        result = await planMigration(root);
+        break;
+      }
       case 'knowledge': {
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags([]);
