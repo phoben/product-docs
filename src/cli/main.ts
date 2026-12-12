@@ -63,7 +63,8 @@ export async function run(args: string[]) {
       '批次：batch create | batch claim <批次> <项> | batch finish <批次> <项> <token> | batch resume|report <批次> | batch merge <批次> <修订>',
       '检查点：checkpoint show|save|recover | checkpoint resolve <建议编号> <解决依据>',
       '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
-      '知识：knowledge save | knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
+      '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
+      '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
@@ -125,14 +126,19 @@ export async function run(args: string[]) {
     const directory = root;
     switch (command) {
       case 'knowledge': {
-        const { readKnowledge, saveKnowledge } = await import('../core/knowledge/store.ts');
+        const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
+        else if (rest[0] === 'submit' && rest.length === 1) result = await submitKnowledge(root, await readInput('knowledge'));
+        else if (rest[0] === 'publish' && rest.length === 2) result = await recoverKnowledge(root, rest[1], 'publish');
+        else if (rest[0] === 'recover' && rest.length === 3 && ['resume', 'discard'].includes(rest[2])) {
+          result = await recoverKnowledge(root, rest[1], rest[2] === 'discard' ? 'discard' : 'publish');
+        }
         else if (rest[0] === 'read' && rest.length <= 2) result = await readKnowledge(root, rest[1]);
         else if (rest[0] === 'trace' && rest.length === 2) result = await readKnowledge(root, rest[1], { trace: await readInput('knowledge-trace') });
         else if (rest[0] === 'derive' && rest.length === 3) {
           const { deriveKnowledge } = await import('../core/knowledge/inference.ts');
           result = await deriveKnowledge(root, rest[1], rest[2]);
-        } else throw new Error('知识命令支持 save、read [对象编号] 、trace <流程编号> 或 derive <结论编号> <规则@版本>，不接受路径');
+        } else throw new Error('请按 --help 指定知识命令及编号');
         break;
       }
       case 'checkpoint':
