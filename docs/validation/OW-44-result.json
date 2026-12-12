@@ -1,0 +1,331 @@
+{
+  "source_commit": "c2408f6aba7cfc3dc315a9e80de3eda55730c8d2",
+  "windows": {
+    "commit": "c2408f6aba7cfc3dc315a9e80de3eda55730c8d2",
+    "platform": "win32",
+    "node": "v24.19.0",
+    "npm": "11.17.0",
+    "packages": {
+      "ontowick-markdown": {
+        "previous": "bbf9018",
+        "status": "passed",
+        "sha256": "d996ee0ab8a8ab2ef8505e08d98cfc7db403dfb9013fd448af51f44e101352a5",
+        "previous_sha256": "a11cd5735733e817b0300921c5124cbba909bcee9e8f9f725270239472378cda",
+        "previous_has_entry": true,
+        "before_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5",
+        "output_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5"
+      },
+      "manual-site": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "a50d1fe83c4bb72b2c87ea6af6eba908c5fb8618993f6c8a46a4d52724b81eac",
+        "previous_sha256": "8d08b5b3a236939bd3dbf884177eb73fc98a1718f9c41080b86500bb61dcea37",
+        "previous_has_entry": false,
+        "output_sha256": "b69a32facef6cd987684204778014e20f79f49ab646bb6b7d523ab0b9a81d9b8"
+      },
+      "ontowick-print": {
+        "previous": null,
+        "status": "passed",
+        "sha256": "b890bc8a20c0697102d73c49b89060cf7a8429a5a070e83ebe9191274983849e",
+        "prepare": {
+          "status": "completed",
+          "prepared": false,
+          "chromium": "160.0.8195.19",
+          "versions": {
+            "playwright": "1.66.0",
+            "pdfjs-dist": "6.5.438",
+            "markdown-it": "15.0.3",
+            "@napi-rs/canvas": "1.2.1"
+          }
+        },
+        "output_sha256": "4f916a487f39e2343f66626a32ba70637072d9e2f369aac288247bf42a5a01fb"
+      },
+      "manual-slides": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "8823b142d8b2666e5c3fd491f73f978687f71b3698ba90e10c8b27dc5fed008e",
+        "previous_sha256": "77ced940283757e52b482f5e11376d6f1c20967786a89e70927ef7b9def8dad9",
+        "previous_has_entry": false,
+        "output_sha256": "e8f2002f82cfc8680da7c01de174b632c8d7d86d3ad7230c58a72ed7d5c37705"
+      },
+      "manual-video": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "81e57711eef3c4daacd512fe045aac815bc43b1f5779410154a4434d89b44c8d",
+        "previous_sha256": "448cd9c39108989ada434f48c5422c48f35a47d07560e2ed8a0ec2fff9caa0cc",
+        "previous_has_entry": false,
+        "output_sha256": "28409f8429fdd77cf348ec5cffdd9596bb21a86d1dac4aa29b4c8a304c8b30c6"
+      }
+    },
+    "connector": {
+      "core_sha256": "0964f12eec105b69441ba440f4191fdf9cc9ecfdda2a62523f5613b4df62fd0c",
+      "markdown": {
+        "status": "passed",
+        "blocked": {
+          "body": "RESTRICTED_TERM",
+          "authorization": "INPUT_CHANGED"
+        },
+        "archive_sha256": "2cfad2dd4bc990c4f50118c6701ab0de5a414771d1484c8ee1eed3c32dfde74d",
+        "files": [
+          "images/1c61a7cbdf8bd530564e0226519862508ca270619b7e23f1f6983fd69ab29060.png",
+          "README.md"
+        ],
+        "references": [
+          {
+            "chapter": "1. 操作要点",
+            "knowledge_revision": 1
+          }
+        ],
+        "decision": "approve"
+      },
+      "site": {
+        "status": "passed",
+        "blocked": {
+          "index": "RESTRICTED_TERM",
+          "image": "RESTRICTED_TERM",
+          "authorization": "INPUT_CHANGED",
+          "archive": "DELIVERY_CHANGED"
+        },
+        "archive_sha256": "3ba275b3c87913f8eb859ba6471e018c330961622cacab3e98f084dc1aa0af9b",
+        "files": [
+          "favicon.png",
+          "images/1c61a7cbdf8bd530564e0226519862508ca270619b7e23f1f6983fd69ab29060.png",
+          "index.html",
+          "search-index.json",
+          "search.js",
+          "site.css"
+        ],
+        "decision": "skip"
+      },
+      "pdf": {
+        "status": "passed",
+        "blocked": {
+          "authorization": "INPUT_CHANGED"
+        },
+        "archive_sha256": "60f918a7441e84d38ab15fff74efafd6fe39095dc72d144d29e337dc7c4763e1",
+        "files": [
+          "manual.pdf"
+        ],
+        "references": [
+          {
+            "page": 1,
+            "knowledge_revision": 1
+          }
+        ],
+        "decision": "approve"
+      },
+      "pptx": {
+        "status": "passed",
+        "blocked": {
+          "hidden": "HIDDEN_SLIDE",
+          "notes": "RESTRICTED_TERM",
+          "authorization": "INPUT_CHANGED"
+        },
+        "archive_sha256": "0006e226afdf89936c081429977aab2f2cb2272e45d20fef5071e853dd9db97b",
+        "files": [
+          "training.pptx"
+        ],
+        "references": [
+          {
+            "page": 2,
+            "knowledge_revision": 1
+          }
+        ],
+        "decision": "approve"
+      },
+      "video": {
+        "status": "passed",
+        "blocked": {
+          "captions": "RESTRICTED_TERM",
+          "review": "VIDEO_REVIEW_REQUIRED",
+          "authorization": "INPUT_CHANGED"
+        },
+        "files": [
+          "captions.vtt",
+          "training.webm"
+        ],
+        "archive_sha256": "b60941320fb889edc8c276deeb86b560c060f0be78e8ce232d752654bbaf6cd9",
+        "references": [
+          {
+            "scene": 1,
+            "knowledge_revision": 1
+          },
+          {
+            "scene": 2,
+            "knowledge_revision": 1
+          },
+          {
+            "scene": 3,
+            "knowledge_revision": 1
+          }
+        ],
+        "decision": "approve"
+      },
+      "selection": {
+        "revision": 1,
+        "digest": "56d48066e671a1f60dc16b5a24839d7d029551186d290c93744e8032bda727c5"
+      },
+      "after_uninstall": {
+        "select": true,
+        "export": true,
+        "read": true
+      }
+    }
+  },
+  "ubuntu_wsl": {
+    "commit": "c2408f6aba7cfc3dc315a9e80de3eda55730c8d2",
+    "platform": "linux",
+    "node": "v24.18.0",
+    "npm": "11.16.0",
+    "packages": {
+      "ontowick-markdown": {
+        "previous": "bbf9018",
+        "status": "passed",
+        "sha256": "d996ee0ab8a8ab2ef8505e08d98cfc7db403dfb9013fd448af51f44e101352a5",
+        "previous_sha256": "a11cd5735733e817b0300921c5124cbba909bcee9e8f9f725270239472378cda",
+        "previous_has_entry": true,
+        "before_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5",
+        "output_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5"
+      },
+      "manual-site": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "a50d1fe83c4bb72b2c87ea6af6eba908c5fb8618993f6c8a46a4d52724b81eac",
+        "previous_sha256": "8d08b5b3a236939bd3dbf884177eb73fc98a1718f9c41080b86500bb61dcea37",
+        "previous_has_entry": false,
+        "output_sha256": "b69a32facef6cd987684204778014e20f79f49ab646bb6b7d523ab0b9a81d9b8"
+      },
+      "ontowick-print": {
+        "previous": null,
+        "status": "passed",
+        "sha256": "b890bc8a20c0697102d73c49b89060cf7a8429a5a070e83ebe9191274983849e",
+        "prepare": {
+          "status": "completed",
+          "prepared": false,
+          "chromium": "160.0.8195.19",
+          "versions": {
+            "playwright": "1.66.0",
+            "pdfjs-dist": "6.5.438",
+            "markdown-it": "15.0.3",
+            "@napi-rs/canvas": "1.2.1"
+          }
+        },
+        "output_sha256": "92be4ead87a3ff19b7df522a56f036fb39c02eadf2912ead650fd8911721e81e"
+      },
+      "manual-slides": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "8823b142d8b2666e5c3fd491f73f978687f71b3698ba90e10c8b27dc5fed008e",
+        "previous_sha256": "77ced940283757e52b482f5e11376d6f1c20967786a89e70927ef7b9def8dad9",
+        "previous_has_entry": false,
+        "output_sha256": "ff898a40a660364ce51655c35de69826904aff8382d4b75b2697bd24bcff124b"
+      },
+      "manual-video": {
+        "previous": "51203e6",
+        "status": "passed",
+        "sha256": "81e57711eef3c4daacd512fe045aac815bc43b1f5779410154a4434d89b44c8d",
+        "previous_sha256": "448cd9c39108989ada434f48c5422c48f35a47d07560e2ed8a0ec2fff9caa0cc",
+        "previous_has_entry": false,
+        "output_sha256": "49b827fe94076771d752fde75b84f1df7b89ba63aa4b3ff36fa73e7dfd1d9625"
+      }
+    },
+    "connector": {}
+  },
+  "windows_browser": {
+    "操作手册": [
+      [
+        780,
+        380
+      ]
+    ],
+    "系统说明": [
+      [
+        780,
+        380
+      ]
+    ],
+    "培训讲稿": [
+      [
+        780,
+        380
+      ]
+    ],
+    "site": [
+      {
+        "width": 1280,
+        "viewport": 1265,
+        "scroll": 1265,
+        "images": [
+          [
+            780,
+            380
+          ]
+        ],
+        "offline": true
+      },
+      {
+        "width": 390,
+        "viewport": 375,
+        "scroll": 375,
+        "images": [
+          [
+            780,
+            380
+          ]
+        ],
+        "offline": true
+      }
+    ],
+    "independent": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 358,
+      "dropped": 0
+    },
+    "connected": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 358,
+      "dropped": 0
+    }
+  },
+  "external_practice": {
+    "archive": "0964f12eec105b69441ba440f4191fdf9cc9ecfdda2a62523f5613b4df62fd0c",
+    "production_optional": "completed",
+    "export": "completed",
+    "no_registration": true,
+    "output_sha256": "8f612da37a3ae1fa2a977f91705be3494c2039d9bae072c3d139f1fe1c9ee2c3"
+  },
+  "local_log_sha256": {
+    "ow44-codex.jsonl": "fa25cf546c1dbb7be22aeb6cbc5477e6035c55e743c338510a0047d4f6ad80fa",
+    "ow44-codex-retry.jsonl": "7ed1cd645f828afe8942000d06a7e4ce730933bc7668ad54759b6a9ecfdf49fa",
+    "ow44-claude.jsonl": "667d2a97092057e18720aab88e3a909152abc1170ee69dab1223bb6501215440",
+    "ow44-claude-retry.jsonl": "13eb8af3e1db4eb97ac8ae554a4e2bfa71c5e0c5084dccd850d1b4be9e27fa86",
+    "ow44-full.tap": "b372a53b9a8f5a6f23f98acc081cee5c091b9bdc3a8ee5495ea208f7e54e29eb",
+    "ow44-final.tap": "458f0b2e40c32ad6bb2fd8a0508e4e9f903efd76c89c021f4dcf09257e2bcb51",
+    "ow44-controlled.tap": "a728cab4249aa206a4b4087897f6114022524b0657554f2499bd0b357dcfdbe2"
+  },
+  "desktop_open": {
+    "wps_version": "12.0",
+    "wps_pages": 4,
+    "page_sha256": [
+      "50061a0ca03cfdf44309093d115f29d60413edd546dd1cd65b81a2a667c54186",
+      "40a881ec7b6008df7e3a23dec9b722defb768218fa1a876f06ed2a871ff8d356",
+      "115f6f28fbf79026a5b2b8396c331fc8ffaa53aa7e3aa613efac5b6906eac7c5",
+      "0efb527bf29d52a6e953240e268f10455247769c6c495ebbd7bd998c1518e74b"
+    ],
+    "pdf_grayscale_sha256": "6645c6a768946d3c160aaa749e3631e232dc8075cc0bbb62ecae45eae5ff5d4e",
+    "pdf_page_pt": [
+      594.95996,
+      841.91998
+    ]
+  }
+}
