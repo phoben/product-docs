@@ -33,6 +33,7 @@ for (const platforms of [['codex'], ['claude'], ['codex', 'claude']]) {
       for (const body of installed) {
         assert.equal(body.match(/product-docs:begin/g)?.length, 1);
         assert.match(body, /ontowick context .*--json/);
+        assert.match(body, /第一项工具调用[^\n]*ontowick context[^\n]*先读查询结果，再列目录、打开源码/);
         assert.match(body, /ontowick finish/);
         assert.equal(body, installed[0]);
       }
