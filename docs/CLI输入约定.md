@@ -73,7 +73,7 @@
 
 - `path` 用项目相对文件路径。配图、字幕和临时文件无需作为独立条目。作品位置、摘要和业务关联保存在项目内部，原件仍由用户管理。
 - `references` 仅填写核对过的结论编号。省略 `page` 时提示复核整份作品。无法确认业务关联时，省略 `references`，登记后只可查找作品。默认固定当前已采纳的结论。确认作品引用历史版本时，用 `knowledge_revision` 指定当时的项目知识修订号。
-- 项目配置 `product-docs.config.json` 中的 `artifact_registration` 默认为 `ask`。`auto` 表示用户已允许自动登记正式作品，仍尊重单件拒绝。`manual` 只执行明确指令。用户本次明确要求登记或补登时，给相应条目加 `"register": true`，项目偏好不随单次决定改变。
+- 项目配置 `product-docs.config.json` 中的 `artifact_registration` 默认为 `ask`。`auto` 表示用户已允许自动登记正式作品，仍尊重单件拒绝。`manual` 只执行明确指令。用户说「接手维护」「直接处理交接」或确认业务关联时，省略 `register`，按项目偏好处理。只有用户明确要求登记或补登指定作品，才加 `"register": true`。单次决定不改变项目偏好。
 - 执行 `ontowick artifact plan inbound-training --json`。若返回 `question`，一次列出其中的作品、保存范围和复核精度。优先使用结构化提问，允许部分同意、拒绝或本次跳过。例如「要登记《采购入库培训》吗？以后超收规则变了，可以提醒你复核第 6 页。项目会保存文件位置、版本摘要和业务引用，原文件仍由你管理。」
 - 收到明确同意后执行 `ontowick artifact decide inbound-training approve training --json`。一次可指定多个条目。明确拒绝用 `reject`，换会话后同一作品也不再询问，用户仍可主动补登。本次跳过用 `skip`。没有答复时不执行决定。重复计划不会再发问。中断后用 `artifact read inbound-training` 查看已有决定，若用户明确继续且条目仍为 `ask`，可接续该批。
 - 返回 `stale` 时，先核对新的文件内容、登记修订和实际引用，再准备新批次。移动时用新位置，同内容可按摘要找回；同时移动和改版时，用 `artifact_id` 指明原登记编号。字节相同的独立副本使用新位置并加 `"independent": true`。同一版本在另一个会话已完成登记时，返回已有收据。
