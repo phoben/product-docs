@@ -32,7 +32,8 @@ async function project(action: (root: string) => Promise<void>) {
     await mkdir(join(root, '.product-docs/inputs'), { recursive: true });
     await writeFile(join(root, 'agreement.md'), agreement);
     await writeFile(join(root, '.product-docs/inputs/knowledge.json'), JSON.stringify(warehouse));
-    assert.equal((await cli(root, 'knowledge', 'save')).status, 'completed');
+    const saved = await cli(root, 'knowledge', 'save');
+    assert.equal(saved.status, 'completed');
     await action(root);
   } finally { await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }); }
 }
@@ -123,6 +124,7 @@ test('A03：真实保存后在批处理前返回待复核；新增、重复保�
 
 test('UX11：持续编辑有最长等待，工具输出不自触发，两个进程只有一个写入者', { timeout: 25000 }, async t => {
   await project(async root => {
+    await rm(join(root, 'docs'), { recursive: true, force: true });
     await writeFile(join(root, 'product-docs.config.json'), JSON.stringify({ schema_version: '1.0', docs_dir: '制品 输出' }));
     await mkdir(join(root, '制品 输出'));
     const guard = join(root, '.product-docs/no-model.mjs');
@@ -149,6 +151,10 @@ test('UX11：持续编辑有最长等待，工具输出不自触发，两个进�
       } finally { await peer.stop(); }
       await writeFile(join(root, '制品 输出/generated.md'), '生成文档');
       await writeFile(join(root, '.product-docs/result.json'), '{}');
+      const firstRevision = await cli(root, 'knowledge', 'save');
+      assert.equal(firstRevision.revision, 1);
+      await writeFile(join(root, '.product-docs/inputs/knowledge.json'), JSON.stringify({ ...warehouse, base_digest: firstRevision.digest }));
+      assert.equal((await cli(root, 'knowledge', 'save')).revision, 2);
       await delay(writer.ready.quiet_ms + 25);
       assert.equal((await cli(root, 'watch', 'status')).sequence, 0);
 

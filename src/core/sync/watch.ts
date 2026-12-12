@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { constants, watch, type FSWatcher } from 'node:fs';
+import { constants, lstatSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { digest, exclusionReason, explicitlyIncluded, sourceScanRules } from '../../adapters/sources/selection.ts';
@@ -18,10 +18,17 @@ async function watchSources(root: string) {
   const output = await documentationDirectory(root);
   const settings = await sourceSettings(root);
   const sources = [...new Map(settings.map(source => [source.path, source])).values()];
-  return Promise.all(sources.map(async ({ path, includeDirectories }) => ({
-    path, id: digest(path), git: Boolean(await gitWorkingScope(path)),
-    rules: sourceScanRules(path, { includeDirectories, excludeDirectories: [output, resolve(root, '.product-docs')] }),
-  })));
+  const generated = [output, ...['.product-docs', 'docs/knowledge/revisions', 'docs/knowledge/content'].map(path => resolve(root, path))];
+  return Promise.all(sources.map(async ({ path, includeDirectories }) => {
+    const rules = sourceScanRules(path, { includeDirectories, excludeDirectories: generated });
+    const generatedParents = new Set<string>();
+    for (const directory of rules.excluded_directories) {
+      for (let slash = directory.indexOf('/'); slash !== -1; slash = directory.indexOf('/', slash + 1)) {
+        generatedParents.add(directory.slice(0, slash));
+      }
+    }
+    return { path, id: digest(path), git: Boolean(await gitWorkingScope(path)), rules, generatedParents };
+  }));
 }
 
 type Source = Awaited<ReturnType<typeof watchSources>>[number];
@@ -30,6 +37,20 @@ const configFiles = new Set(['.gitignore', 'product-docs.config.json']);
 
 function excluded(source: Source, path: string, directory = false) {
   return exclusionReason(path, source.rules.excluded_directories, source.rules.included_directories, directory);
+}
+
+// 首次生成资料会创建父目录。仅由受管子目录组成的父目录不属于来源变化。
+function containsSource(source: Source, path: string, metadataOnly = false): boolean {
+  if (!source.generatedParents.has(path)) return true;
+  const absolute = resolve(source.path, path);
+  try {
+    if (!lstatSync(absolute).isDirectory()) return true;
+    if (metadataOnly) return false;
+    return readdirSync(absolute, { withFileTypes: true }).some(entry => {
+      const child = path + '/' + entry.name;
+      return !excluded(source, child, entry.isDirectory()) && containsSource(source, child);
+    });
+  } catch { return true; }
 }
 
 async function mergeObservation(source: Source | undefined, change: ReturnType<Journal['unmerged']>[number],
@@ -128,8 +149,9 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
         if (stopping) return;
         try {
           const path = filename ? slash(relative(source.path, resolve(source.path, filename))) : '.';
-          if (!path || isOutside(path) || excluded(source, path)) return;
+          if (!path || isOutside(path) || excluded(source, path) || !containsSource(source, path, kind === 'change')) return;
           const projectPath = slash(relative(root, resolve(source.path, path)));
+          if (projectPath === 'product-docs.lock.json') return;
           log.record({ source: source.id, path, project_path: isOutside(projectPath) ? null : projectPath }, kind);
           last = performance.now();
           first ||= last;
