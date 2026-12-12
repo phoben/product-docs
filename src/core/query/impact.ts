@@ -8,6 +8,7 @@ import { sourceLocation } from './answer.ts';
 import { qualityCheckPin } from '../knowledge/quality.ts';
 import { activeAt, compareKnowledgeImpact, impactPath, timeImpact } from './semantic-impact.ts';
 import { readOptional, writeJsonOnce } from '../knowledge/transaction.ts';
+import { artifactImpact } from '../artifacts/references.ts';
 
 type Collection = {
   kind: 'collection'; owner: { id: string }; scope_id: string; sources: Record<string, string>;
@@ -109,9 +110,12 @@ export async function queryImpact(root: string, id: string, selected: PublishedR
     }
   }));
   if (!baseline && clock.next_check_at !== null) semantic.push({ kind: 'time_baseline_unavailable', reason: '旧任务未登记复查时点' });
-  const needsReview = files.length || semantic.length;
+  const artifacts = await artifactImpact(root, selected).catch(() => ({ status: 'blocked', code: 'ARTIFACT_REVIEW_UNAVAILABLE' }));
+  const reminders = artifacts && 'reminders' in artifacts ? artifacts.reminders : undefined;
+  const needsReview = files.length || semantic.length || artifacts?.status === 'blocked' || reminders?.length;
   return { status: needsReview ? 'review_required' : 'current',
     ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}), baseline: id,
     ...(knowledgeBaseline ? { knowledge_baseline: knowledgeBaseline } : {}), files, semantic, investigation_todos,
+    ...(reminders ? { artifact_reminders: reminders } : { artifact_review: artifacts }),
     checked_at: new Date(at).toISOString(), next_check_at: clock.next_check_at };
 }

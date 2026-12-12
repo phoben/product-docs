@@ -47,6 +47,7 @@ export type Journal = {
   request: Record<string, unknown>;
   revision: number;
   revision_digest: string;
+  source_sequence?: number | null;
   review: Record<string, unknown>;
 };
 
@@ -65,6 +66,8 @@ export async function readJournal(root: string, id: string) {
       !object(raw.body.request) || raw.body.request.submission_id !== id || !object(raw.body.review) ||
       typeof raw.body.revision !== 'number' || !Number.isSafeInteger(raw.body.revision) || raw.body.revision < 1 ||
       typeof raw.body.revision_digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.body.revision_digest) ||
+      (raw.body.source_sequence !== undefined && raw.body.source_sequence !== null &&
+        (typeof raw.body.source_sequence !== 'number' || !Number.isSafeInteger(raw.body.source_sequence) || raw.body.source_sequence < 0)) ||
       raw.body.worktree !== await worktreePin(root)) {
     throw new Error('候选日志已损坏、版本不受支持或属于其他工作树');
   }

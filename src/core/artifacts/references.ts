@@ -1,5 +1,8 @@
 import { digest, object, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import { queryRevisions, type PublishedRevision } from '../knowledge/store.ts';
+import { projectKnowledge, traceProjection } from '../query/projection.ts';
+import { reconcileSources } from '../query/reconcile.ts';
+import { activeAt, compareKnowledgeImpact, impactPath } from '../query/semantic-impact.ts';
 import { readRegistry, type Reference } from './store.ts';
 
 export type ReferenceInput = { id: string; page?: number; knowledge_revision?: number };
@@ -45,23 +48,73 @@ export async function referencesStillCurrent(root: string, pins: Reference[], cu
   if (!current.length) return true;
   const { snapshots } = await queryRevisions(root, false);
   if (!snapshots?.length) return false;
-  const selected = claims(snapshots[0]);
-  return pins.every(pin => !current.includes(pin.digest) || digest(selected.get(pin.id) ?? null) === pin.digest);
+  const recheck = pins.filter(pin => current.includes(pin.digest));
+  const { inspect } = await referenceImpact(root, snapshots[0], recheck);
+  return !!inspect && recheck.every(pin => !inspect(pin));
 }
 
-export async function artifactImpact(root: string) {
+async function referenceImpact(root: string, current: PublishedRevision, references: Reference[]) {
+  const selected = claims(current);
+  const priorVersions = new Set(references.map(reference => reference.knowledge_revision));
+  priorVersions.delete(Number(current.raw.revision));
+  type Path = { path: string[]; reason: string };
+  const semantic = new Map<number, Map<string, Path[]>>();
+  const addPath = (paths: Map<string, Path[]>, id: string, detail: Path) => {
+    const items = paths.get(id) ?? [];
+    if (!items.some(item => digest(item) === digest(detail))) items.push(detail);
+    paths.set(id, items);
+  };
+  if (priorVersions.size) {
+    const { snapshots, failure } = await queryRevisions(root, true);
+    if (!snapshots) return { failure };
+    for (const baseline of snapshots) {
+      const version = Number(baseline.raw.revision);
+      if (!priorVersions.has(version) || version >= Number(current.raw.revision)) continue;
+      const paths = new Map<string, Path[]>();
+      for (const cause of compareKnowledgeImpact(baseline, current).causes) {
+        for (const { id, path } of cause.affected) addPath(paths, id, { path, reason: cause.reason });
+      }
+      semantic.set(version, paths);
+    }
+  }
+  const projection = projectKnowledge(current, []);
+  const { changes } = await reconcileSources(root, projection.records);
+  const at = Date.now();
+  const graph = traceProjection({ ...projection, edges: projection.edges.filter(edge => !edge.valid_time || activeAt(edge.valid_time, at)) });
+  const sources = new Map<string, Path[]>();
+  for (const change of changes) {
+    for (const { id, path } of impactPath(graph, change.id, change.id)) {
+      addPath(sources, id, { path, reason: '业务依据已变化或不可读，须复核' });
+    }
+  }
+  return { inspect(reference: Reference) {
+    const claim = selected.get(reference.id);
+    const unchanged = claim && digest(claim) === reference.digest;
+    const impact = [...(semantic.get(reference.knowledge_revision)?.get(reference.id) ?? []), ...(sources.get(reference.id) ?? [])];
+    if (unchanged && !impact.length) {
+      return reference.knowledge_revision === Number(current.raw.revision) || semantic.has(reference.knowledge_revision) ? undefined
+        : { ...reference, current_revision: claim.revision, reason: '旧引用的知识基线不可确认，须复核' };
+    }
+    return { ...reference, current_revision: claim?.revision ?? null, ...(impact.length ? { impact } : {}),
+      reason: !claim ? '所引用的业务规则已退出当前知识' : unchanged ? '所引用的结论依赖已变化' : '所引用的业务规则已更新' };
+  } };
+}
+
+export async function artifactImpact(root: string, snapshot?: PublishedRevision) {
   const { artifacts } = await readRegistry(root);
   const linked = [...artifacts.values()].map(history => history.at(-1)!).filter(item => item.references.length);
   if (!linked.length) return { status: 'completed', reminders: [] };
-  const { snapshots, failure } = await queryRevisions(root, false);
-  if (!snapshots?.length) return failure;
-  const selected = claims(snapshots[0]);
+  if (!snapshot) {
+    const { snapshots, failure } = await queryRevisions(root, false);
+    if (!snapshots?.length) return failure;
+    snapshot = snapshots[0];
+  }
+  const { inspect, failure } = await referenceImpact(root, snapshot, linked.flatMap(item => item.references));
+  if (!inspect) return failure;
   const reminders = linked.flatMap(({ id, path, title, revision, references }) => {
     const causes = references.flatMap(reference => {
-      const current = selected.get(reference.id);
-      if (current && digest(current) === reference.digest) return [];
-      return [{ ...reference, current_revision: current?.revision ?? null,
-        reason: current ? '所引用的业务规则已更新' : '所引用的业务规则已退出当前知识' }];
+      const cause = inspect(reference);
+      return cause ? [cause] : [];
     });
     return causes.length ? [{ id, path, title, revision, causes }] : [];
   });

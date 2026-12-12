@@ -5,6 +5,8 @@ import { documentationDirectory } from '../config.ts';
 import { compareKnowledgeImpact } from '../query/semantic-impact.ts';
 import { validatePackage } from '../../schema/index.ts';
 import { withProjectDependencyLock } from '../../dependencies/project-lock.ts';
+import { readSourceWatch } from '../sync/journal.ts';
+import { reconcileStoppedWatch } from '../sync/reconcile.ts';
 import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import type { EvidenceTrace } from '../../schema/knowledge-evidence.ts';
@@ -340,7 +342,26 @@ function receipt(body: Record<string, unknown>, sha256: string) {
     ...(object(submission) ? { submission_id: submission.id } : {}) };
 }
 
-async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }, blobs?: Map<string, string>) {
+async function checkedSourceSequence(root: string, refresh: boolean) {
+  const read = () => readSourceWatch(root, new Set());
+  let state = await read();
+  if (refresh && state.status !== 'not_started' && !state.writer_active) {
+    await reconcileStoppedWatch(root);
+    state = await read();
+  }
+  if (state.status === 'not_started') return { sequence: null };
+  if (state.compensation !== 'complete' || state.status === 'degraded') {
+    return { failure: blocked('SOURCE_SEQUENCE_UNAVAILABLE', 'project', '/source_sequence', '来源变化日志待恢复，请核对当前待办后再提交') };
+  }
+  return { sequence: state.sequence };
+}
+
+function sequenceChanged() {
+  return blocked('SOURCE_SEQUENCE_CHANGED', 'project', '/source_sequence', '来源已再次保存，请重新定位影响和待办，再使用新候选提交');
+}
+
+async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }, blobs?: Map<string, string>,
+  review?: { id: string; sequence: number | null }) {
   const migrationDirectory = await canonicalProjectPath(root, '.product-docs/migrations');
   const migrationEntries = () => readdir(migrationDirectory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -350,6 +371,14 @@ async function publishRevision(root: string, body: Record<string, unknown> & { r
   const file = versionFile(body.revision);
   async function publish() {
     if (blobs) await publishMarkdown(root, blobs);
+    if (review) {
+      const current = await checkedSourceSequence(root, false);
+      if (current.failure) return current.failure;
+      if (current.sequence !== review.sequence) return sequenceChanged();
+      if (await decide(root, review.id, 'publish') !== 'publish') {
+        return blocked('SUBMISSION_DISCARDED', review.id, '/submission_id', '候选已撤销，请创建新候选');
+      }
+    }
     if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 })) return receipt(body, sha256);
     const current = await readRevision(root, file);
     if (current.failure) return current.failure;
@@ -413,6 +442,14 @@ export async function submitKnowledge(root: string, candidate: unknown) {
   if (existing) return existingSubmission(root, id, candidate, existing);
   const published = await findPublishedSubmission(root, id, digest(candidate));
   if (published) return published;
+  const source = await checkedSourceSequence(root, true);
+  if (source.failure) return source.failure;
+  if (candidate.source_sequence !== undefined) {
+    if (typeof candidate.source_sequence !== 'number' || !Number.isSafeInteger(candidate.source_sequence) || candidate.source_sequence < 0) {
+      return blocked('INVALID_SOURCE_SEQUENCE', 'project', '/source_sequence', '请使用查询或监听返回的非负来源序号');
+    }
+    if (candidate.source_sequence !== source.sequence) return sequenceChanged();
+  }
   const prepared = await prepareKnowledge(root, candidate, id);
   if ('failure' in prepared) {
     const concurrent = await readJournal(root, id);
@@ -420,9 +457,11 @@ export async function submitKnowledge(root: string, candidate: unknown) {
   }
   const sha256 = digest(prepared.body);
   const review = { status: prepared.conflicts ? 'conflict' : 'prepared', submission_id: id, base_digest: candidate.base_digest,
+    ...(source.sequence === null ? {} : { source_sequence: source.sequence }),
     digest: sha256, diff: prepared.diff };
   const recorded = await writeJournal(root, id, {
     version: 1, worktree: await worktreePin(root), request: candidate, revision: prepared.body.revision, revision_digest: sha256, review,
+    source_sequence: source.sequence,
   });
   if (recorded) return review;
   const concurrent = await readJournal(root, id);
@@ -444,11 +483,15 @@ export async function recoverKnowledge(root: string, id: string, action: 'publis
   }
   if (await readDecision(root, id) === 'discard') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
   if (journal.review.status === 'conflict') return blocked('MERGE_CONFLICT', id, '/documents', '冲突已保留，请处理人工稿与建议后提交新候选');
+  const source = await checkedSourceSequence(root, true);
+  if (source.failure) return source.failure;
+  // 老日志未固定监听序号，只能在项目从未使用监听时继续恢复。
+  const expectedSequence = journal.source_sequence ?? null;
+  if (source.sequence !== expectedSequence) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? sequenceChanged();
   const prepared = await prepareKnowledge(root, journal.request, id);
   if ('failure' in prepared) return await committedReceipt(root, journal.revision, journal.revision_digest) ?? prepared.failure;
   if (prepared.conflicts || digest(prepared.body) !== journal.revision_digest) {
     return blocked('REVIEW_CHANGED', id, '/', '重新核对后的修订与已评审内容不同');
   }
-  if (await decide(root, id, 'publish') !== 'publish') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
-  return publishRevision(root, prepared.body, prepared.blobs);
+  return publishRevision(root, prepared.body, prepared.blobs, { id, sequence: expectedSequence });
 }
