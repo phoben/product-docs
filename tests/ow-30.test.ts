@@ -169,7 +169,12 @@ test('处理期间再次保存，旧序号提交受阻，复查后重试仍保�
   const watcher = spawn(process.execPath, [entry, 'watch', '--json'], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
   const stopped = once(watcher, 'close');
   const lines = createInterface({ input: watcher.stdout });
-  cleanups.push(async () => { watcher.stdin.end(); await stopped; lines.close(); });
+  const stopWatcher = async () => {
+    if (!watcher.stdin.writableEnded) watcher.stdin.end();
+    await stopped;
+    lines.close();
+  };
+  cleanups.push(stopWatcher);
   const events = lines[Symbol.asyncIterator]();
   const ready = await events.next();
   assert.equal(JSON.parse(ready.value).status, 'listening');
@@ -182,12 +187,15 @@ test('处理期间再次保存，旧序号提交受阻，复查后重试仍保�
       await delay(25);
     }
   };
-  const firstSequence = (await cli('watch', 'status')).sequence;
   const complete = { ...initial, base_digest: first.digest, scopes: [{ ...scope, completeness: 'complete', pending: [] }] };
-  assert.equal((await submit({ ...complete, submission_id: 'old-review' })).status, 'prepared');
+  const original = await submit({ ...complete, submission_id: 'old-review' });
+  assert.equal(original.status, 'prepared');
   await file('new-exception.md', '新增的独立例外，须由业务方确认');
-  const secondSequence = (await changed(firstSequence)).sequence;
-  const fresh = (await cli('locate', ruleId, '--impact-from', baseline.run_id)).impact;
+  await changed(original.source_sequence);
+  // 让监听正常落盘全部通知，随后用同一份定位收据固定待办和序号。
+  await stopWatcher();
+  const located = await cli('locate', ruleId, '--impact-from', baseline.run_id);
+  const { impact: fresh, source_check: sourceCheck } = located;
   assert.deepEqual(fresh.investigation_todos.map((item: any) => item.path), ['new-exception.md']);
   const todo = fresh.investigation_todos[0];
   assert.equal(todo.status, 'pending');
@@ -195,10 +203,10 @@ test('处理期间再次保存，旧序号提交受阻，复查后重试仍保�
   assert.equal(stale.status, 'blocked');
   assert.equal(stale.diagnostics[0].code, 'SOURCE_SEQUENCE_CHANGED');
   assert.equal((await cli('knowledge', 'read')).digest, first.digest);
-  assert.equal((await submit({ ...complete, submission_id: 'old-at-submit', source_sequence: firstSequence })).diagnostics[0].code,
+  assert.equal((await submit({ ...complete, submission_id: 'old-at-submit', source_sequence: original.source_sequence })).diagnostics[0].code,
     'SOURCE_SEQUENCE_CHANGED');
   assert.equal((await cli('knowledge', 'recover', 'old-review', 'discard')).status, 'discarded');
-  const revised = { ...complete, submission_id: 'fresh-review', source_sequence: secondSequence,
+  const revised = { ...complete, submission_id: 'fresh-review', source_sequence: sourceCheck.sequence,
     scopes: [{ ...scope, completeness: 'partial', pending: [todo.id] }] };
   const prepared = await submit(revised);
   assert.equal(prepared.status, 'prepared', JSON.stringify(prepared));
