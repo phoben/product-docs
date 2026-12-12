@@ -45,7 +45,9 @@ test('正式作品一次询问，部分同意、拒绝和沉默各有结果，�
   assert.equal(await readFile(join(cwd, 'slides.txt'), 'utf8'), '原稿 slides');
 });
 
-test('工作区禁止硬链接时，并发登记仍只生成一份收据且原作品可读', async t => {
+test('Windows 工作区禁止硬链接时，并发登记仍只生成一份收据且原作品可读', {
+  skip: process.platform !== 'win32',
+}, async t => {
   const { cwd, file, request } = await project(t);
   await file('slides.txt', '讲师原稿');
   await request('restricted', [formal('slides', 'slides.txt')]);
@@ -75,13 +77,13 @@ test('登记提交前进程中断，重试可恢复写入且保留原作品', { 
   await writeFile(preload, `
     import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
-    const rename = fs.promises.rename;
-    fs.promises.rename = async (source, target) => {
+    const link = fs.promises.link;
+    fs.promises.link = async (source, target) => {
       if (target.endsWith('000000000001.json')) {
         process.stdout.write('即将提交');
         await new Promise(resolve => setTimeout(resolve, 60000));
       }
-      return rename(source, target);
+      return link(source, target);
     };
     syncBuiltinESMExports();
   `);

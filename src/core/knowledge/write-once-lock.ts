@@ -42,7 +42,8 @@ async function readOwners(root: string, lock: string) {
 }
 
 export async function withWriteOnceLock<T>(
-  root: string, path: string, staging: string, owner: string, operation: () => Promise<T>,
+  root: string, path: string, staging: string, owner: string,
+  operation: (ownerPath: string, delegate: (pid: number) => void) => Promise<T>,
 ): Promise<T> {
   const lock = path + '.write-lock';
   const marker = await open(await canonicalProjectPath(root, staging + '/' + owner), 'wx');
@@ -59,8 +60,15 @@ export async function withWriteOnceLock<T>(
       await setTimeout(25);
       continue;
     }
-    try { return await operation(); }
-    finally { await removeOwner(root, lock, owner); }
+    let delegatedOwner: string | undefined;
+    try {
+      return await operation(await canonicalProjectPath(root, lock + '/' + owner), pid => {
+        delegatedOwner = owner.replace(/^owner-\d+-/, `owner-${pid}-`);
+      });
+    } finally {
+      if (delegatedOwner) await removeOwner(root, lock, delegatedOwner);
+      await removeOwner(root, lock, owner);
+    }
   }
   throw new Error('只写一次的文件正在提交，请按原请求重试');
 }

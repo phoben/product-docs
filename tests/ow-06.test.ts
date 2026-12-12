@@ -158,8 +158,8 @@ function interrupt(root: string, id: string, stage: 'decision' | 'before-revisio
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
     import { basename } from 'node:path';
-    const original = fs.rename;
-    fs.rename = async (source, target) => {
+    const original = fs.link;
+    fs.link = async (source, target) => {
       const filename = basename(target);
       const decision = filename.endsWith('.decision');
       const revision = /^\\d{16}\\.json$/.test(filename);
