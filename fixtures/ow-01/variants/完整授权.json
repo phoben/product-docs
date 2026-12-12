@@ -1,0 +1,15 @@
+{
+  "version": "完整授权-v1",
+  "scope": { "role": "临时审核员", "action": "审核", "warehouses": ["A 仓", "B 仓"] },
+  "complete": true,
+  "default_permission": "拒绝无有效授权的审核",
+  "records": [
+    {
+      "role": "临时审核员",
+      "action": "审核",
+      "warehouse": "A 仓",
+      "valid_from": "2026-12-01T00:00:00+08:00",
+      "valid_until_exclusive": "2026-12-13T00:00:00+08:00"
+    }
+  ]
+}

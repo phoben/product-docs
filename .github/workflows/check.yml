@@ -13,6 +13,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # OW-01 从固定的旧提交取回原始资料与历史成品。
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
