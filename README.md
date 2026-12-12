@@ -60,6 +60,14 @@ ontowick doctor --json
 
 构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `ontowick --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
 
+### 旧资料迁移与回退
+
+在旧项目目录运行 `ontowick migrate plan --json`，保存计划编号和原件摘要。暂停会改写资料的客户端、脚本和回调，确认共享来源也已隔离旧写入后，运行 `ontowick migrate apply <计划编号> --legacy-writers paused --json`。旧写入者无法暂停时，继续使用旧入口读取。
+
+切换中断后，用同一计划编号运行 `ontowick migrate recover <计划编号> --legacy-writers paused --json`。返回 `undone` 表示发布前的事务已撤销，可以重新运行同一计划。返回 `finalized` 表示新版已经发布，索引已补建。若返回 `MIGRATION_EXTERNAL_EDIT`，记录会给出预检与当前摘要，保留现有文件和已有备份供核对。
+
+需要退回旧版时，暂停两版写入并运行 `ontowick migrate rollback <计划编号> --legacy-writers paused --json`。回退会先把新知识和旧资料存入返回的 `handoff` 目录，再撤下新版修订。把该目录复制到独立位置后，可以用新版 `ontowick search <关键词> --json` 查询，不依赖原项目的索引缓存。
+
 ## 候选包检查
 
 运行 `npm run candidate:check`，会在 `build/product-docs/candidate/` 生成携带传递依赖锁的本地 npm 包，并从中文、空格目录干净安装，检查两种宿主入口、共享锁保留及网页、PDF、PPTX、字幕视频生成。它不发布到 npm，也不代替宿主实际调用及成品播放、编辑检查。跨平台记录和已知限制见[候选发行与兼容矩阵](docs/候选发行与兼容矩阵.md)。

@@ -17,7 +17,7 @@ const paths = [configPath, lockPath, 'ontowick.config.json', 'ontowick.lock.json
 const rootDocumentPaths = ['manifest.json', 'catalog.json', 'relations.json', 'maintenance.json', 'features', 'media', 'publications', 'provenance'];
 // 实际环境、检出和索引是本地生成目录。保留指针、锁与归属记录，恢复时用原锁复建环境。
 const excluded = new Set(['.product-docs/migrations', '.product-docs/sources/checkouts', '.product-docs/cache', '.product-docs/tools/remotion/node_modules',
-  '.product-docs/tools/remotion/jobs', '.product-docs/tools/site']);
+  '.product-docs/tools/remotion/jobs', '.product-docs/tools/site', '.product-docs/inputs/knowledge.json', '.product-docs/knowledge-transactions']);
 
 async function configuredProject(root: string, report: Report) {
   let raw: Buffer | null = null;
@@ -200,7 +200,7 @@ export async function planMigration(project: string) {
 }
 
 /** 复制原件时复用预检的物理位置，包括 Git 公共目录；位置不进入公开计划。 */
-export async function inspectMigration(project: string, options?: { lockingDependencies?: boolean; hadDependencies?: boolean }) {
+export async function inspectMigration(project: string, options?: { lockingDependencies?: boolean; recovery?: boolean }) {
   const root = await canonicalPath(project);
   const findings: Finding[] = [];
   const report: Report = (code, path, message, blocking = true) => {
@@ -216,9 +216,12 @@ export async function inspectMigration(project: string, options?: { lockingDepen
   const scopes = (documentPaths: string[]) => [...new Set([...paths, ...documentPaths])]
     .map(label => ({ path: join(root, label), label })).concat(locations.scopes);
   const ignored = new Set(excluded);
+  if (options?.recovery) {
+    ignored.add('docs/knowledge/revisions');
+    ignored.add('.product-docs/dependencies/project-recovery.lock');
+  }
   if (options?.lockingDependencies) ignored.add('.product-docs/dependencies/project-write.lock');
-  const omitEmpty = options?.lockingDependencies && !options.hadDependencies
-    ? ['.product-docs/dependencies', '.product-docs'] : ['.product-docs'];
+  const omitEmpty = ['.product-docs/inputs', '.product-docs/dependencies', '.product-docs'];
   const before = await inventory(scopes(selected), ignored, omitEmpty);
   if (before.files.get(configPath)?.sha256 !== configHash) report('original_changed', configPath, '读取配置与盘点期间出现变化，请在写入者暂停后重试');
   for (const file of before.entries) if (file.kind === 'unreadable') report('unreadable_asset', file.path, '无法读取原件或遇到符号链接，保留原位置并等待核对');

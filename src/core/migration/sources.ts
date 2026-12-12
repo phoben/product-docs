@@ -1,7 +1,7 @@
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { sourceIdentityContext } from '../source-identity.ts';
-import { digest, jsonObject, object, type Inventory, type Report, type Scope } from './inventory.ts';
+import { digest, jsonObject, missing, object, type Inventory, type Report, type Scope } from './inventory.ts';
 
 const sourceId = (value: unknown): value is string => typeof value === 'string' && /^source_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const slash = (value: string) => value.split(sep).join('/');
@@ -44,6 +44,11 @@ export async function inspectSourceLocations(root: string, config: Record<string
         const path = join(context.commonDirectory, '.product-docs', 'source-identities.json');
         slot.git = { scope: context.scope, registry };
         scopes.push({ path, label: registry }, { path: path + '.lock', label: registry + '.lock' });
+        let linked: string[];
+        try { linked = await readdir(join(context.commonDirectory, 'worktrees')); }
+        catch (error) { if (!missing(error)) throw error; linked = []; }
+        if (linked.length) report('shared_source_worktrees', slot.key,
+          'Git 来源仍登记其他工作树，当前入口无法约束其中的旧写入，请先解除共享或隔离旧客户端', false);
       }
       sources.push(slot);
     } catch {

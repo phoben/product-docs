@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const entry = process.env.OW24_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const legacyEntry = process.env.OW25_LEGACY_ENTRY ?? entry;
 const example = fileURLToPath(new URL('../examples/generated-cli', import.meta.url));
 const sourceId = 'source_740fb0f2-06e1-42b8-b9e7-86400286fd1d';
 const featureId = 'feature_8a4c1098-957a-4757-872b-73134e90a742';
@@ -163,4 +164,154 @@ test('实际强退发生在提交前时旧入口仍可读，重跑报告中断�
   for (const [file, hash] of before) assert.equal(new Map(after).get(file), hash, file);
   assert.equal(cli(root, args, 1).code, 'MIGRATION_INCOMPLETE');
   assert.deepEqual(await fingerprint(root), after);
+  const recovery = cli(root, ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused']);
+  assert.equal(recovery.action, 'undone');
+  assert.equal(recovery.input_sha256, plan.original.before_sha256);
+  assert.deepEqual(cli(root, ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused']), recovery);
+  const receipt = cli(root, args);
+  assert.deepEqual(cli(root, args), receipt);
+});
+
+test('修订已发布后进程强退，恢复补建索引并返回同一收据；外部改稿时保留现场', async t => {
+  const root = await fixture(t);
+  const plan = cli(root, ['migrate', 'plan']);
+  const relative = 'docs/knowledge/revisions/0000000000000001.json';
+  // 在真正的发布链接写入之后杀掉进程，截断最终清理而保留已写入的文件。
+  const probe = [
+    "import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';",
+    "const original = fs.link; const target = process.argv.at(-1);",
+    "fs.link = async (from, to) => { await original(from, to);",
+    "if (to.replaceAll('\\\\', '/').endsWith('/' + target) && !to.includes('migrations')) process.kill(process.pid, 'SIGKILL'); };",
+    "syncBuiltinESMExports();",
+    "process.argv.pop();",
+  ].join('\n');
+  const apply = ['migrate', 'apply', plan.plan_id, '--legacy-writers', 'paused'];
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(probe),
+    entry, ...apply, '--json', relative], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  assert.equal(result.error, undefined);
+  assert.notEqual(result.status, 0, result.stderr || result.stdout);
+  await readFile(join(root, '.product-docs/migrations/write.lock'));
+  const published = await readFile(join(root, relative), 'utf8');
+  const recover = ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused'];
+  const catalog = join(root, docs, 'catalog.json');
+  const original = await readFile(catalog, 'utf8');
+  await writeFile(catalog, original + '\n');
+  const conflict = cli(root, recover, 1);
+  assert.equal(conflict.code, 'MIGRATION_EXTERNAL_EDIT');
+  assert.equal(conflict.expected_sha256, plan.original.before_sha256);
+  assert.notEqual(conflict.actual_sha256, conflict.expected_sha256);
+  assert.equal(await readFile(catalog, 'utf8'), original + '\n');
+  assert.equal(await readFile(join(root, relative), 'utf8'), published);
+  await writeFile(catalog, original);
+  const completed = cli(root, recover);
+  assert.equal(completed.action, 'finalized');
+  assert.equal(completed.revision_digest, JSON.parse(published).digest);
+  assert.deepEqual(cli(root, recover), completed);
+  assert.deepEqual(cli(root, apply), completed.receipt);
+  assert.equal(cli(root, ['search', featureId]).results[0].record.id, featureId);
+});
+
+test('同一 Git 来源仍挂载其他工作树时阻止发布，移除工作树后可切换', async t => {
+  const root = await fixture(t);
+  const sibling = join(dirname(root), '共享来源的旧工作树');
+  function git(...args: string[]) {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  git('init');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', '固定来源');
+  git('worktree', 'add', '--detach', sibling, 'HEAD');
+  const plan = cli(root, ['migrate', 'plan']);
+  const args = ['migrate', 'apply', plan.plan_id, '--legacy-writers', 'paused'];
+  const rejected = cli(root, args, 1);
+  assert.ok(rejected.findings.some((item: { code: string }) => item.code === 'shared_source_worktrees'));
+  await assert.rejects(readFile(join(root, 'docs/knowledge/revisions/0000000000000001.json')), { code: 'ENOENT' });
+  git('worktree', 'remove', sibling);
+  assert.equal(cli(root, args).status, 'completed');
+});
+
+test('回退先保全切换后新增修订，确认双宿主及锁可随知识移交并从零重建查询', async t => {
+  const root = await fixture(t);
+  await put(root, 'AGENTS.md', 'Codex 用户规则\n');
+  await put(root, 'CLAUDE.md', 'Claude 用户规则\n');
+  await put(root, '.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ command: 'echo unrelated-codex' }] }] } });
+  await put(root, '.claude/settings.json', { hooks: { Stop: [{ hooks: [{ command: 'echo unrelated-claude' }] }] } });
+  await put(root, 'product-docs.lock.json', { schema_version: '1.0', capabilities: [], dependencies: [] });
+  const originals = ['AGENTS.md', 'CLAUDE.md', '.codex/hooks.json', '.claude/settings.json', 'product-docs.lock.json'];
+  const bytes = await Promise.all(originals.map(file => readFile(join(root, file), 'utf8')));
+  const plan = cli(root, ['migrate', 'plan']);
+  const receipt = cli(root, ['migrate', 'apply', plan.plan_id, '--legacy-writers', 'paused']);
+  const data = JSON.parse(await readFile(join(root, 'docs/knowledge/revisions/0000000000000001.json'), 'utf8'));
+  const newId = 'feature_f5dc8097-6596-4a8c-b36f-426491508af2';
+  const candidate = { schema_version: '2.0', project_id: data.project_id, base_digest: receipt.revision_digest,
+    domains: data.domains, inventory: data.inventory, records: [...data.records,
+      { schema_version: '2.0', kind: 'feature', id: newId, name: '切换后新增功能', revision: 1, lifecycle: 'active', domain: 'legacy' }] };
+  await put(root, '.product-docs/inputs/knowledge.json', candidate);
+  const written = cli(root, ['knowledge', 'save']);
+  assert.equal(written.revision, 2);
+  const rollback = ['migrate', 'rollback', plan.plan_id, '--legacy-writers', 'paused'];
+  const probe = [
+    "import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';",
+    "const original = fs.rename;",
+    "fs.rename = async (from, to) => { await original(from, to);",
+    "if (to.endsWith('retired-revisions')) process.kill(process.pid, 'SIGKILL'); };",
+    "syncBuiltinESMExports();",
+  ].join('\n');
+  const interrupted = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(probe),
+    entry, ...rollback, '--json'], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  assert.equal(interrupted.error, undefined);
+  assert.notEqual(interrupted.status, 0, interrupted.stderr || interrupted.stdout);
+  await readFile(join(root, '.product-docs/dependencies/project-write.lock'));
+  assert.equal(cli(root, ['knowledge', 'read', featureId]).schema_version, '1.0');
+  const result = cli(root, rollback);
+  assert.equal(result.action, 'rolled_back');
+  assert.equal(result.revision_digest, written.digest);
+  assert.deepEqual(cli(root, rollback), result);
+  assert.deepEqual(cli(root, ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused']), result);
+  assert.deepEqual(await Promise.all(originals.map(file => readFile(join(root, file), 'utf8'))), bytes);
+  assert.equal(cli(root, ['knowledge', 'read', featureId]).schema_version, '1.0');
+  await put(root, '.product-docs/inputs/knowledge.json', { ...candidate, base_digest: null });
+  assert.ok(cli(root, ['knowledge', 'save'], 1).diagnostics.some((item: { code: string }) => item.code === 'MIGRATION_WRITE_PAUSED'));
+  const fresh = join(dirname(root), '干净的接手目录');
+  await cp(join(root, result.handoff), fresh, { recursive: true });
+  assert.deepEqual(await Promise.all(originals.map(file => readFile(join(fresh, file), 'utf8'))), bytes);
+  assert.equal(cli(fresh, ['validate']).status, 'completed');
+  assert.equal(cli(fresh, ['search', newId]).results[0].record.id, newId);
+});
+
+test('旧客户端重新初始化两个宿主时，新知识保持不变且迁移恢复报告旧资产变化', async t => {
+  const root = await fixture(t);
+  await put(root, 'AGENTS.md', 'Codex 本地规则\n');
+  await put(root, 'CLAUDE.md', 'Claude 本地规则\n');
+  await put(root, '.product-docs/inputs/init.json', { hosts: ['codex', 'claude'], hooks: true });
+  const plan = cli(root, ['migrate', 'plan']);
+  const receipt = cli(root, ['migrate', 'apply', plan.plan_id, '--legacy-writers', 'paused']);
+  const location = join(root, 'docs/knowledge/revisions/0000000000000001.json');
+  const prior = await readFile(location, 'utf8');
+  const reinitialize = () => spawnSync(process.execPath, [legacyEntry, 'init', '--yes', '--json'], { cwd: root, encoding: 'utf8' });
+  const refused = reinitialize();
+  assert.equal(refused.status, 1, refused.stderr || refused.stdout);
+  assert.match(refused.stdout + refused.stderr, /配置已有用户内容/);
+  const config = join(root, 'product-docs.config.json');
+  await writeFile(join(root, '操作方保留的旧配置.json'), await readFile(config));
+  await rm(config);
+  const old = reinitialize();
+  assert.equal(old.status, 0, old.stderr || old.stdout);
+  const result = JSON.parse(old.stdout);
+  assert.deepEqual(result.registered_platforms, ['codex', 'claude']);
+  for (const [host, config] of [['codex', '.codex/hooks.json'], ['claude', '.claude/settings.json']]) {
+    const owned = JSON.parse(await readFile(join(root, '.product-docs', host + '-hooks.json'), 'utf8')).owned;
+    const registered = JSON.parse(await readFile(join(root, config), 'utf8')).hooks;
+    assert.ok(Object.keys(owned).length > 0);
+    for (const [event, callback] of Object.entries(owned)) {
+      assert.deepEqual(registered[event].flatMap((group: { hooks: unknown[] }) => group.hooks), [callback]);
+    }
+  }
+  assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /^Codex 本地规则/m);
+  assert.match(await readFile(join(root, 'CLAUDE.md'), 'utf8'), /^Claude 本地规则/m);
+  assert.equal(await readFile(location, 'utf8'), prior);
+  assert.equal(cli(root, ['search', featureId]).results[0].record.id, featureId);
+  const recovery = cli(root, ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused'], 1);
+  assert.equal(recovery.code, 'MIGRATION_EXTERNAL_EDIT');
+  assert.equal(recovery.expected_sha256, receipt.original_sha256);
 });

@@ -4,6 +4,7 @@ import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
 import { compareKnowledgeImpact } from '../query/semantic-impact.ts';
 import { validatePackage } from '../../schema/index.ts';
+import { withProjectDependencyLock } from '../../dependencies/project-lock.ts';
 import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import type { EvidenceTrace } from '../../schema/knowledge-evidence.ts';
@@ -339,14 +340,35 @@ function receipt(body: Record<string, unknown>, sha256: string) {
     ...(object(submission) ? { submission_id: submission.id } : {}) };
 }
 
-async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }) {
+async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }, blobs?: Map<string, string>) {
+  const migrationDirectory = await canonicalProjectPath(root, '.product-docs/migrations');
+  const migrationEntries = () => readdir(migrationDirectory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
   const sha256 = digest(body);
   const file = versionFile(body.revision);
-  if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 })) return receipt(body, sha256);
-  const current = await readRevision(root, file);
-  if (current.failure) return current.failure;
-  if (body.submission && current.digest === sha256) return receipt(current.raw, current.digest);
-  return blocked('BASE_CHANGED', 'project', '/base_digest', '其他写者已提交此修订，请读回核对');
+  async function publish() {
+    if (blobs) await publishMarkdown(root, blobs);
+    if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 })) return receipt(body, sha256);
+    const current = await readRevision(root, file);
+    if (current.failure) return current.failure;
+    if (body.submission && current.digest === sha256) return receipt(current.raw, current.digest);
+    return blocked('BASE_CHANGED', 'project', '/base_digest', '其他写者已提交此修订，请读回核对');
+  }
+  const related = (names: string[]) => names.some(name => name === 'write.lock' || /^migration_[0-9a-f]{64}$/.test(name));
+  if (!related(await migrationEntries())) return publish();
+  return withProjectDependencyLock(root, async () => {
+    const latest = (await listRevisions(root)).at(-1);
+    if (!latest) return blocked('MIGRATION_WRITE_PAUSED', 'project', revisions, '迁移尚未发布或已回退，请先核对有效版本');
+    const current = await readRevision(root, latest);
+    if (current.failure) return current.failure;
+    if (body.submission && current.digest === sha256) return receipt(current.raw, current.digest);
+    if (current.digest !== body.previous_digest || Number(latest.slice(0, -5)) + 1 !== body.revision) {
+      return blocked('BASE_CHANGED', 'project', '/base_digest', '有效修订已变化，请重新读取并核对后再发布');
+    }
+    return publish();
+  });
 }
 
 export async function saveKnowledge(root: string, candidate: unknown) {
@@ -428,6 +450,5 @@ export async function recoverKnowledge(root: string, id: string, action: 'publis
     return blocked('REVIEW_CHANGED', id, '/', '重新核对后的修订与已评审内容不同');
   }
   if (await decide(root, id, 'publish') !== 'publish') return blocked('SUBMISSION_DISCARDED', id, '/submission_id', '候选已撤销，请创建新候选');
-  if (prepared.blobs) await publishMarkdown(root, prepared.blobs);
-  return publishRevision(root, prepared.body);
+  return publishRevision(root, prepared.body, prepared.blobs);
 }

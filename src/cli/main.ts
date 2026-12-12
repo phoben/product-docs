@@ -50,7 +50,7 @@ export async function run(args: string[]) {
       '项目：init（默认仅安装知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '资料：validate | status；资料目录来自当前项目配置。',
-      '迁移：migrate plan 只读预检；暂停旧写入者后执行 migrate apply <计划编号> --legacy-writers paused。',
+      '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
@@ -178,7 +178,10 @@ export async function run(args: string[]) {
         } else if (rest.length === 2 && rest[0] === 'apply') {
           const { applyMigration } = await import('../core/migration/apply.ts');
           result = await applyMigration(root, rest[1], option('--legacy-writers'));
-        } else throw new Error('请使用 migrate plan 或 migrate apply <计划编号>，只读取当前项目位置');
+        } else if (rest.length === 2 && (rest[0] === 'recover' || rest[0] === 'rollback')) {
+          const { recoverMigration } = await import('../core/migration/recover.ts');
+          result = await recoverMigration(root, rest[1], rest[0], option('--legacy-writers'));
+        } else throw new Error('请使用 migrate plan 或 migrate apply|recover|rollback <计划编号>，只读取当前项目位置');
         break;
       }
       case 'inventory': {

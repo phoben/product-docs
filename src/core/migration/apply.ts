@@ -1,4 +1,4 @@
-import { mkdir, readdir, rmdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { digest } from '../../schema/knowledge.ts';
 import { withProjectDependencyLock } from '../../dependencies/project-lock.ts';
@@ -9,12 +9,15 @@ import { inspectMigration, planMigration } from './plan.ts';
 import { convertMigration, copyOriginals, firstRevision } from './convert.ts';
 
 const reviewFindings = new Set(['block_conflict', 'missing_baseline', 'user_takeover']);
-const workspace = '.product-docs/migrations';
+export const workspace = '.product-docs/migrations';
+export const migrationLock = workspace + '/write.lock';
+export const validMigrationId = (id: string) => /^migration_[0-9a-f]{64}$/.test(id);
 
-const blocked = (code: string, message: string, findings: Finding[] = []) => ({ status: 'blocked', code, message, findings });
+export const blocked = (code: string, message: string, findings: Finding[] = []) => ({ status: 'blocked', code, message, findings });
 
 function checkPlan(plan: Awaited<ReturnType<typeof planMigration>>, planId: string) {
-  const findings = plan.findings.filter(item => (item.blocking && !reviewFindings.has(item.code)) || item.code === 'legacy_hook_writer');
+  const findings = plan.findings.filter(item => (item.blocking && !reviewFindings.has(item.code)) ||
+    ['legacy_hook_writer', 'shared_source_worktrees'].includes(item.code));
   if (plan.plan_id !== planId) findings.push({ code: 'original_changed', path: '.', blocking: true,
     message: '当前盘点与固定计划的输入摘要不符，请重新预检' });
   const docs = plan.docs_dir.toLowerCase();
@@ -26,7 +29,7 @@ function checkPlan(plan: Awaited<ReturnType<typeof planMigration>>, planId: stri
   return findings;
 }
 
-async function previousReceipt(root: string, local: string, planId: string) {
+export async function previousReceipt(root: string, local: string, planId: string) {
   const text = await readOptional(root, local + '/receipt.json');
   if (!text) return;
   const raw = await readOptional(root, firstRevision);
@@ -48,7 +51,7 @@ async function volumeOf(path: string): Promise<number> {
 }
 
 export async function applyMigration(project: string, planId: string, writers?: string) {
-  if (!/^migration_[0-9a-f]{64}$/.test(planId)) return blocked('INVALID_MIGRATION_PLAN', '请指定本项目 migrate plan 返回的完整计划编号');
+  if (!validMigrationId(planId)) return blocked('INVALID_MIGRATION_PLAN', '请指定本项目 migrate plan 返回的完整计划编号');
   const root = await canonicalPath(project);
   const local = workspace + '/' + planId;
   const incomplete = () => blocked('MIGRATION_INCOMPLETE', '发现切换工作区或写锁，请核对事务记录后恢复；两版原件均须保留');
@@ -68,10 +71,12 @@ export async function applyMigration(project: string, planId: string, writers?: 
   if (new Set(devices).size !== 1) return blocked('MIGRATION_VOLUME_MISMATCH', '项目、备份和修订的提交位置必须在同一卷');
 
   // 旧二进制不认识本锁。操作者必须先停掉旧客户端；此锁串行化同一工作树内的迁移进程。
-  const lock = await canonicalProjectPath(root, workspace + '/write.lock');
+  const owner = { schema_version: '1.0', stage: 'staging', plan_id: planId,
+    input_sha256: inspected.plan.original.before_sha256, converter_version: inspected.plan.converter_version,
+    old_writers: 'operator_confirmed_paused', pid: process.pid, revision_path: firstRevision };
   try {
     await mkdir(stageRoot, { recursive: true });
-    await mkdir(lock);
+    if (!await writeOnce(root, migrationLock, JSON.stringify(owner) + '\n')) return incomplete();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return incomplete();
     throw error;
@@ -83,9 +88,7 @@ export async function applyMigration(project: string, planId: string, writers?: 
     const fresh = checkPlan(await planMigration(root), planId);
     if (fresh.length) return preconditions(fresh);
     await mkdir(staging, { mode: 0o700 });
-    if (!await writeOnce(root, local + '/started.json', JSON.stringify({ schema_version: '1.0', stage: 'staging', plan_id: planId,
-      input_sha256: inspected.plan.original.before_sha256, converter_version: inspected.plan.converter_version,
-      old_writers: 'operator_confirmed_paused', pid: process.pid, revision_path: firstRevision }) + '\n')) return incomplete();
+    if (!await writeOnce(root, local + '/started.json', JSON.stringify(owner) + '\n')) return incomplete();
     const backup = join(staging, 'original');
     phase = 'backup';
     const copied = await copyOriginals(inspected.original, backup);
@@ -94,9 +97,8 @@ export async function applyMigration(project: string, planId: string, writers?: 
     if (!await writeOnce(root, local + '/receipt.json', JSON.stringify(prepared.receipt, null, 2) + '\n')) return incomplete();
 
     phase = 'commit';
-    const hadDependencies = inspected.original.files.has('.product-docs/dependencies');
     return await withProjectDependencyLock(root, async () => {
-      const current = await inspectMigration(root, { lockingDependencies: true, hadDependencies });
+      const current = await inspectMigration(root, { lockingDependencies: true });
       const final = checkPlan(current.plan, planId);
       if (final.length) return preconditions(final);
       // 整份 2.0 修订是提交点，旧配置与旧正文仍可由原入口读取。原子提交拒绝覆盖并发发布。
@@ -112,6 +114,6 @@ export async function applyMigration(project: string, planId: string, writers?: 
     return { ...blocked('MIGRATION_STAGE_FAILED', '迁移未完成，切换工作区和日志保留供核对'), phase,
       ...(typeof errno === 'string' && /^[A-Z_]+$/.test(errno) ? { errno } : {}) };
   } finally {
-    await rmdir(lock).catch(() => undefined);
+    await unlink(await canonicalProjectPath(root, migrationLock)).catch(() => undefined);
   }
 }
