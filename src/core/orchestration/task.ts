@@ -75,6 +75,14 @@ async function head(root: string) {
   }
 }
 
+async function branch(root: string) {
+  try { return (await git('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: root })).stdout.trim(); }
+  catch (error) {
+    if ((error as { code: string | number }).code === 1) return null;
+    throw error;
+  }
+}
+
 async function knowledgePin(root: string): Promise<KnowledgePin> {
   const history = await queryRevisions(root, false);
   if (history.failure) {
@@ -95,7 +103,7 @@ async function prepare(root: string) {
     documentationDirectory(root), sourceSettings(root),
   ]);
   return {
-    worktree_id, git_head, configuration, platforms, knowledge,
+    worktree_id, git_head, git_ref: git_head ? await branch(root) : null, configuration, platforms, knowledge,
     capabilities: {
       project_assets: journal ? 'recovery_required' : platforms.length ? 'registered' : 'unregistered',
       knowledge: knowledge ? 'available' : 'unavailable', reconciliation: 'on_demand',
@@ -240,7 +248,8 @@ async function observedInputs(root: string, context: Context) {
     prepare(root), pinFiles(root, [...new Set([...context.scope.paths, ...Object.keys(context.inputs.evidence_files)])]),
   ]);
   const { project } = context;
-  const moved = current.git_head !== project.git_head || current.configuration !== project.configuration ||
+  const moved = current.git_head !== project.git_head || current.git_ref !== (project.git_ref ?? null) ||
+    current.configuration !== project.configuration ||
     digest(current.knowledge) !== digest(project.knowledge);
   return { moved, files, recover: current.capabilities.project_assets === 'recovery_required' };
 }

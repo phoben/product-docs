@@ -15,6 +15,7 @@ import { reconcileSources } from './reconcile.ts';
 import { decideReceipt, invalidReceipt, receiptMaterialState, validReceipt, type ReceiptQuery } from './receipt.ts';
 import { queryImpact } from './impact.ts';
 import { readSourceWatch } from '../sync/journal.ts';
+import { reconcileStoppedWatch } from '../sync/reconcile.ts';
 
 export type QueryRequest = {
   text?: string; domain?: string; kind?: string; locate?: boolean; overview?: boolean;
@@ -98,16 +99,26 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const paths = new Set(selectedRecords.filter(record => record.kind === 'evidence')
     .map(record => (record as Evidence).path));
   const readWatch = () => readSourceWatch(root, paths);
-  const watched = live && !view ? await readWatch() : undefined;
+  let watched = live && !view ? await readWatch() : undefined;
+  const refresh = watched && !watched.writer_active && await reconcileStoppedWatch(root);
+  const compensationStatus = async () => {
+    const value = await readWatch();
+    if (refresh && (value.status === 'not_started' || refresh === 'busy' && !value.writer_active)) return { ...value, status: 'stopped' as const,
+      compensation: 'pending' as const, code: refresh === 'failed' ? 'WATCH_JOURNAL_UNAVAILABLE' : undefined };
+    return value;
+  };
+  if (refresh) watched = await compensationStatus();
   const current = request.time || request.revision ? undefined : await reconcileSources(root, selectedRecords, host?.sourceVersions);
   const reviewChanges = view ? current?.changes.map(({ current_sha256: _current, ...item }) => item) : current?.changes;
-  const scopeReview = Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.status === 'stopped');
+  const scopeReview = Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.compensation === 'pending');
   const watchKey = (value: Awaited<ReturnType<typeof readWatch>>) =>
-    [value.sequence, value.merged_sequence, value.status, value.code, value.uncovered].join(':');
+    [value.sequence, value.merged_sequence, value.status, value.compensation, value.code, value.uncovered].join(':');
   const sourceCheck = (value: Awaited<ReturnType<typeof readWatch>>, raced = false) => ({
-    status: value.status === 'degraded' ? 'degraded' : value.status === 'stopped' ? 'unknown'
+    status: value.compensation === 'pending' ? 'unknown' : value.status === 'degraded' ? 'degraded'
       : raced || value.uncovered || reviewChanges?.length ? 'review_required' : 'checked',
     checked_at: new Date().toISOString(), sequence: value.sequence, merged_sequence: value.merged_sequence,
+    compensation: value.compensation, reconciled_sequence: value.reconciled_sequence,
+    ...(value.compensation === 'pending' || value.status === 'degraded' ? { freshness: 'unknown' } : {}),
     ...(value.code ? { code: value.code } : {}),
   });
   const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus,
@@ -116,7 +127,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       ...(!budgeted ? { changes: reviewChanges ?? [] } : {}) } } : {}) };
   const finalize = async <T>(answer: T) => {
     if (!watched) return answer;
-    const currentWatch = await readWatch();
+    const currentWatch = await compensationStatus();
     if (watchKey(watched) === watchKey(currentWatch)) return answer;
     // 本次检查途中发生变化，旧结果与游标均不得作为现行依据返回。
     if (request.cursor) return { status: 'blocked', code: 'CURSOR_INVALID', message: '续查期间来源已变化，请从第一页重新查询' };

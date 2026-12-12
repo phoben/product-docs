@@ -103,7 +103,7 @@ test('重建在切换前强退并删去索引后，文件降级及重建保持�
   assert.ok(existsSync(join(root, cache)));
   const indexed = cli(root, 'locate', '订单确认');
   assert.equal(indexed.index.status, 'ready');
-  const preload = join(root, 'stop-before-index-rename.mjs');
+  const preload = join(root, '.product-docs', 'stop-before-index-rename.mjs');
   // 在测试进程中拦住发布动作，确保强退发生在 SQLite 已落盘且正式索引尚未切换时。
   writeFileSync(preload, `
     import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -128,7 +128,9 @@ test('重建在切换前强退并删去索引后，文件降级及重建保持�
   assert.equal(stoppedAtCutover, true);
   assert.equal(exit, null);
   assert.ok(readdirSync(join(root, dirname(cache))).some(name => /^knowledge\.sqlite\..+\.tmp$/.test(name)));
-  assert.deepEqual(cli(root, 'locate', '订单确认'), indexed);
+  const after = cli(root, 'locate', '订单确认');
+  assert.ok(Date.parse(after.source_check.checked_at) >= Date.parse(indexed.source_check.checked_at));
+  assert.deepEqual({ ...after, source_check: { ...after.source_check, checked_at: indexed.source_check.checked_at } }, indexed);
   const initialSignature = readFileSync(join(root, cache)).subarray(0, 15).toString();
   assert.equal(initialSignature, 'SQLite format 3');
   rmSync(join(root, cache));
@@ -144,7 +146,8 @@ test('重建在切换前强退并删去索引后，文件降级及重建保持�
   assert.deepEqual(corrupt.results, indexed.results);
   cli(root, 'knowledge', 'rebuild-index');
   const rebuilt = cli(root, 'locate', '订单确认');
-  assert.deepEqual(rebuilt, { ...indexed, reconciliation: degraded.reconciliation });
+  assert.deepEqual(rebuilt, { ...indexed, reconciliation: degraded.reconciliation,
+    source_check: { ...degraded.source_check, checked_at: rebuilt.source_check.checked_at } });
   assert.equal(rebuilt.reconciliation.changes[0].code, 'EVIDENCE_UNAVAILABLE');
 });
 

@@ -1,12 +1,17 @@
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
+import { digest } from '../../adapters/sources/selection.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { readOptional, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 
 const area = '.product-docs/source-watch';
 const failure = area + '/gap.json';
 type RawChange = { source: string; path: string; project_path: string | null };
-export type MergedChange = RawChange & { state: 'present' | 'removed' | 'scope' | 'excluded'; sha256: string | null };
+type MergedChange = RawChange & { state: 'present' | 'removed' | 'scope'; sha256: string | null };
+export type WatchManifest = { id: string; kind: 'git' | 'directory'; commit: string | null; branch: string | null;
+  project_path: string | null; rules: string; staged: string; files: { path: string; hash: string; project_path: string | null }[] };
+type Recovery = { state: 'pending' | 'complete' | 'failed'; code: string | null; attempts: number;
+  reconciled_at: string | null; reconciled_sequence: number | null; manifests: string | null };
 type Window = {
   sequence: number; merged_sequence: number; batch_count: number; pid: number; worktree: string;
   started: number; last_event_at: string | null;
@@ -19,6 +24,35 @@ const readWindow = (db: DatabaseSync) => (db.prepare(`
     (SELECT detected_at FROM event ORDER BY sequence DESC LIMIT 1) AS last_event_at,
     (SELECT COALESCE(MAX(sequence), 0) FROM event) AS sequence FROM progress WHERE id = 1
 `).get() as Window | undefined) ?? empty;
+
+function readRecovery(db: DatabaseSync, includeManifests = true) {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'recovery' AND type = 'table'").get()) {
+    return db.prepare(`SELECT state, code, attempts, reconciled_at, reconciled_sequence,
+      ${includeManifests ? 'manifests' : 'NULL AS manifests'} FROM recovery WHERE id = 1`).get() as Recovery | undefined;
+  }
+}
+
+function manifestChanges(previous: WatchManifest[], current: WatchManifest[]) {
+  const oldById = new Map(previous.map(source => [source.id, source]));
+  const newById = new Map(current.map(source => [source.id, source]));
+  const changes: MergedChange[] = [];
+  for (const source of new Set([...oldById.keys(), ...newById.keys()])) {
+    const before = oldById.get(source), after = newById.get(source);
+    const oldFiles = new Map(before?.files.map(file => [file.path, file]));
+    const newFiles = new Map(after?.files.map(file => [file.path, file]));
+    for (const path of [...new Set([...oldFiles.keys(), ...newFiles.keys()])].sort()) {
+      const old = oldFiles.get(path), file = newFiles.get(path);
+      if (old?.hash === file?.hash) continue;
+      changes.push({ source, path, project_path: (file ?? old)!.project_path,
+        state: file ? 'present' : 'removed', sha256: file?.hash ?? null });
+    }
+    if (!before || !after || before.commit !== after.commit || before.branch !== after.branch || before.rules !== after.rules ||
+        before.staged !== after.staged) {
+      changes.push({ source, path: '.', project_path: (after ?? before)!.project_path, state: 'scope', sha256: null });
+    }
+  }
+  return changes;
+}
 
 export async function watchDirectory(root: string) {
   const directory = await canonicalProjectPath(root, area);
@@ -41,7 +75,11 @@ export async function acquireWatchWriter(root: string) {
 }
 
 export async function recordWatchGap(root: string, code: string) {
-  await writeJsonOnce(root, failure, { code, detected_at: new Date().toISOString() });
+  await writeJsonOnce(root, failure, { code, worktree: await worktreePin(root), detected_at: new Date().toISOString() });
+}
+
+export async function clearWatchGap(root: string) {
+  await rm(await canonicalProjectPath(root, failure), { force: true });
 }
 
 export async function openWatchJournal(root: string) {
@@ -50,6 +88,9 @@ export async function openWatchJournal(root: string) {
   const worktree = await worktreePin(root);
   const db = new DatabaseSync(path, { timeout: 0 });
   try {
+    const initialized = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'progress' AND type = 'table'").get();
+    const owner = initialized ? readWindow(db).worktree : '';
+    if (owner && owner !== worktree) throw new Error('变化日志属于其他工作树');
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -66,43 +107,70 @@ export async function openWatchJournal(root: string) {
         source TEXT NOT NULL, path TEXT NOT NULL, project_path TEXT, state TEXT NOT NULL, sha256 TEXT,
         PRIMARY KEY (source, path)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS recovery (
+        id INTEGER PRIMARY KEY CHECK(id = 1), state TEXT NOT NULL, code TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+        reconciled_at TEXT, reconciled_sequence INTEGER, manifests TEXT
+      ) STRICT;
     `);
     db.prepare('INSERT OR IGNORE INTO progress(id, worktree, pid) VALUES (1, ?, 0)').run(worktree);
-    if (readWindow(db).worktree !== worktree) throw new Error('变化日志属于其他工作树');
     const insert = db.prepare('INSERT INTO event(source, path, project_path, kind, detected_at) VALUES (?, ?, ?, ?, ?)');
-    const previous = db.prepare('SELECT state, sha256 FROM merged WHERE source = ? AND path = ?');
     const upsert = db.prepare('REPLACE INTO merged(source, path, project_path, state, sha256) VALUES (?, ?, ?, ?, ?)');
-    const remove = db.prepare('DELETE FROM merged WHERE source = ? AND path = ?');
+    const hasEvent = db.prepare('SELECT 1 FROM event WHERE sequence > ? AND sequence <= ? AND source = ? AND path = ? LIMIT 1');
     return {
-      start: () => db.prepare('UPDATE progress SET pid = ?, started = 1 WHERE id = 1').run(process.pid),
+      start: () => db.prepare('UPDATE progress SET pid = ? WHERE id = 1').run(process.pid),
       stop: () => db.prepare('UPDATE progress SET pid = 0 WHERE id = 1').run(),
       close: () => db.close(),
       window: () => readWindow(db),
       record(change: RawChange, kind: string) {
         insert.run(change.source, change.path, change.project_path, kind, new Date().toISOString());
       },
+      pending: () => db.exec(`INSERT INTO recovery(id, state) VALUES (1, 'pending')
+        ON CONFLICT(id) DO UPDATE SET state = 'pending', code = NULL, attempts = 0`),
+      failed: (code: string) => db.prepare(`INSERT INTO recovery(id, state, code, attempts) VALUES (1, 'failed', ?, 1)
+        ON CONFLICT(id) DO UPDATE SET state = 'failed', code = excluded.code,
+          attempts = CASE WHEN recovery.state = 'failed' THEN attempts + 1 ELSE 1 END`).run(code),
+      compensated: () => readRecovery(db, false)?.state === 'complete',
+      baseline() {
+        const value = readRecovery(db);
+        if (value?.state === 'complete' && value.manifests) return JSON.parse(value.manifests) as WatchManifest[];
+      },
       unmerged(after: number, through: number) {
         return db.prepare('SELECT DISTINCT source, path, project_path FROM event WHERE sequence > ? AND sequence <= ?')
           .all(after, through) as RawChange[];
       },
-      merge(after: number, through: number, candidates: MergedChange[]) {
+      reconcile(sequence: number, manifests: WatchManifest[], incremental = false) {
         db.exec('BEGIN IMMEDIATE');
         try {
+          const window = readWindow(db);
+          if (!incremental && window.sequence !== sequence) throw new Error('来源变化日志已推进');
+          const recovery = readRecovery(db);
+          const candidates = recovery?.manifests ? manifestChanges(JSON.parse(recovery.manifests), manifests)
+            : window.started ? manifests.map(({ id, project_path }): MergedChange =>
+              ({ source: id, path: '.', project_path, state: 'scope', sha256: null }))
+              : db.prepare('SELECT DISTINCT source, path, project_path FROM event WHERE sequence > ?').all(window.merged_sequence)
+                .map(row => ({ ...(row as RawChange), state: 'scope', sha256: null }) satisfies MergedChange);
           const changes = [];
           for (const { source, path, project_path, state, sha256 } of candidates) {
-            const old = previous.get(source, path);
-            if (state === 'excluded' || state === 'removed' && !old) {
-              remove.run(source, path);
-              continue;
+            if (!hasEvent.get(window.merged_sequence, sequence, source, path)) {
+              if (incremental) throw new Error('增量检查遇到未经登记的变化');
+              insert.run(source, path, project_path, 'reconcile', new Date().toISOString());
             }
-            if (old?.state === state && old.sha256 === sha256) continue;
             upsert.run(source, path, project_path, state, sha256);
             changes.push({ source, path, state });
           }
-          const batch = { from_sequence: after + 1, through_sequence: through, events: through - after,
-            changed_paths: changes.length, changes: changes.slice(0, 40) };
-          db.prepare('UPDATE progress SET merged_sequence = ?, batch_count = batch_count + 1, last_batch = ? WHERE id = 1')
-            .run(through, JSON.stringify(batch));
+          const through = incremental ? sequence : readWindow(db).sequence;
+          if (through !== window.merged_sequence) {
+            const batch = { from_sequence: window.merged_sequence + 1, through_sequence: through,
+              events: through - window.merged_sequence, changed_paths: changes.length, changes: changes.slice(0, 40) };
+            db.prepare('UPDATE progress SET merged_sequence = ?, batch_count = batch_count + 1, last_batch = ? WHERE id = 1')
+              .run(through, JSON.stringify(batch));
+          }
+          if (incremental) db.prepare('UPDATE recovery SET manifests = ? WHERE id = 1').run(JSON.stringify(manifests));
+          else db.prepare(`INSERT INTO recovery(id, state, reconciled_at, reconciled_sequence, manifests) VALUES (1, 'complete', ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET state = 'complete', code = NULL, reconciled_at = excluded.reconciled_at,
+              reconciled_sequence = excluded.reconciled_sequence, manifests = excluded.manifests`)
+            .run(new Date().toISOString(), through, JSON.stringify(manifests));
+          if (!window.started) db.exec('UPDATE progress SET started = 1 WHERE id = 1');
           db.exec('COMMIT');
         } catch (error) {
           db.exec('ROLLBACK');
@@ -128,24 +196,31 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
   let code: string | undefined;
   let uncovered = false;
   let last_batch: unknown;
+  let recovery: Recovery | undefined;
   try {
     const gap = await readOptional(root, failure);
-    if (gap) {
+    const worktree = await worktreePin(root);
+    const gapRecord = gap ? JSON.parse(gap) : undefined;
+    if (gapRecord && (!gapRecord.worktree || gapRecord.worktree === worktree)) {
       status = 'degraded';
-      code = JSON.parse(gap).code;
+      code = gapRecord.code;
     }
     const path = await canonicalProjectPath(root, area + '/events.sqlite');
     if (await stat(path).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     })) {
       const { DatabaseSync } = await import('node:sqlite');
-      const worktree = await worktreePin(root);
       const db = new DatabaseSync(path, { readOnly: true, timeout: 200 });
       try {
         db.exec('BEGIN');
-        window = readWindow(db);
-        if (window.worktree !== worktree) throw new Error('变化日志属于其他工作树');
-        if (!gap) status = alive(window.pid) ? 'listening' : 'stopped';
+        const current = readWindow(db);
+        if (current.worktree !== worktree) throw new Error('变化日志属于其他工作树');
+        window = current;
+        recovery = readRecovery(db, !evidencePaths);
+        if (recovery?.state === 'failed') {
+          status = 'degraded';
+          code = recovery.code ?? 'WATCH_RECONCILE_FAILED';
+        } else if (!code) status = alive(window.pid) ? 'listening' : 'stopped';
         if (evidencePaths) {
           const pending = db.prepare(`SELECT DISTINCT project_path FROM event WHERE sequence > ?
             UNION SELECT DISTINCT project_path FROM merged`).iterate(window.merged_sequence);
@@ -163,7 +238,12 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
     code = 'WATCH_JOURNAL_UNAVAILABLE';
   }
   const { sequence, merged_sequence, batch_count, last_event_at } = window;
+  const compensation = recovery?.state ?? (status === 'not_started' ? 'not_started' : 'pending');
+  const manifests = !evidencePaths && recovery?.manifests ? JSON.parse(recovery.manifests) as WatchManifest[] : [];
   return { status, ...(code ? { code } : {}), checked_at: new Date().toISOString(),
-    sequence, merged_sequence, batch_count, uncovered,
-    ...(!evidencePaths ? { last_batch, last_event_at, writer_active: alive(window.pid) } : {}) };
+    sequence, merged_sequence, batch_count, uncovered, compensation, writer_active: alive(window.pid),
+    reconciled_sequence: recovery?.reconciled_sequence ?? null,
+    ...(!evidencePaths ? { last_batch, last_event_at, attempts: recovery?.attempts ?? 0,
+      reconciled_at: recovery?.reconciled_at ?? null, sources: manifests.map(({ files, ...source }) => ({ ...source,
+        files: files.length, manifest_sha256: digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash })))) })) } : {}) };
 }

@@ -72,7 +72,7 @@ test('一个上下文返回任务身份、依据和下一步，并复用摘要�
   rmSync(join(root, '.product-docs', 'inputs', 'task-read-a.json'));
   assert.deepEqual(cli(root, 'context', '--task-id', 'read-a'), first);
   assert.deepEqual(readdirSync(join(root, '.product-docs'), { recursive: true })
-    .filter(path => !String(path).startsWith('tasks')), before);
+    .filter(path => !/^(tasks|source-watch)([/\\]|$)/.test(String(path))), before);
   assert.deepEqual(cli(root, 'knowledge', 'read', ruleId), accepted);
 });
 

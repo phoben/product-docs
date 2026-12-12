@@ -6,14 +6,14 @@ import { readSnapshotText } from './text.ts';
 
 const execute = promisify(execFile);
 
-export async function gitOutput(root: string, args: string[]) {
+export async function gitOutput(root: string, args: string[], signal?: AbortSignal) {
   return (await execute('git', ['--no-optional-locks', '-C', root, ...args],
-    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120000, env: { ...process.env, LC_ALL: 'C' } })).stdout;
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120000, signal, env: { ...process.env, LC_ALL: 'C' } })).stdout;
 }
 
-export async function gitWorkingScope(root: string) {
+export async function gitWorkingScope(root: string, signal?: AbortSignal) {
   let top: string;
-  try { top = (await gitOutput(root, ['rev-parse', '--show-toplevel'])).trim(); }
+  try { top = (await gitOutput(root, ['rev-parse', '--show-toplevel'], signal)).trim(); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || /not a git repository/i.test(String((error as { stderr?: string }).stderr))) return;
     throw error;
@@ -21,8 +21,8 @@ export async function gitWorkingScope(root: string) {
   return relative(await realpath(top), root).split(sep).join('/') || '.';
 }
 
-export async function readGitText(root: string, object: string, path: string) {
-  const child = spawn('git', ['-C', root, 'cat-file', 'blob', object], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
+export async function readGitText(root: string, object: string, path: string, signal?: AbortSignal) {
+  const child = spawn('git', ['-C', root, 'cat-file', 'blob', object], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000, signal });
   let spawnError;
   child.on('error', error => { spawnError = error; });
   const closed = new Promise<number | null>(resolve => child.once('close', resolve));
