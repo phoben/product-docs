@@ -67,6 +67,7 @@ export async function run(args: string[]) {
       '检查点：checkpoint show|save|recover | checkpoint resolve <建议编号> <解决依据>',
       '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
+      '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
       '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
@@ -157,7 +158,10 @@ export async function run(args: string[]) {
       case 'knowledge': {
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags([]);
-        if (rest[0] === 'replay' && rest.length === 2) {
+        if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
+          const { investigate } = await import('../core/knowledge/investigation.ts');
+          result = await investigate(root, rest, readInput);
+        } else if (rest[0] === 'replay' && rest.length === 2) {
           const now = new Date().toISOString();
           const conditions = option('--conditions');
           result = await replayKnowledge(root, rest[1], {
