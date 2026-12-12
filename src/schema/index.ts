@@ -27,6 +27,10 @@ export async function validatePackage(root: string, options: { includedPaths?: R
       report('unsafe_path', owner, location, `引用路径超出资料包或不是相对路径：${file}`);
       return;
     }
+    if (options.includedPaths && !options.includedPaths.has(relative(rootPath, resolve(rootPath, file)).split(sep).join('/'))) {
+      report('missing_file', owner, location, '引用原件不在本次盘点范围内');
+      return;
+    }
     try {
       const actual = await realpath(resolve(rootPath, file));
       const rel = relative(rootPath, actual);

@@ -2,6 +2,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { managedFiles, managedRuleBlock } from '../install.ts';
 import { digest, inventoryText, jsonObject, object, sha256, type Inventory, type Report } from './inventory.ts';
 
+function legacyHandler(handler: unknown) {
+  if (!object(handler)) return false;
+  if (typeof handler.command === 'string' && /\bhook\b[^\r\n]*--owner\s+product-docs\b/.test(handler.command)) return true;
+  const args = handler.args;
+  return Array.isArray(args) && args.includes('hook') && args[args.indexOf('--owner') + 1] === 'product-docs' && args.includes('--owner');
+}
+
 export async function inspectHosts(original: Inventory, report: Report) {
   const path = '.product-docs/install-manifest.json';
   const manifest = await jsonObject(original, path, report);
@@ -68,7 +75,7 @@ export async function inspectHosts(original: Inventory, report: Report) {
       continue;
     }
     const ownedHooks = owner && object(owner.owned) ? owner.owned : {};
-    let matches = true, found = false;
+    let matches = true, found = false, unowned = false;
     const handlers = new Map<string, unknown[]>();
     if (object(actualGroups)) for (const [event, groups] of Object.entries(actualGroups)) {
       if (!Array.isArray(groups) || groups.some(group => !object(group) || !Array.isArray(group.hooks))) {
@@ -77,14 +84,17 @@ export async function inspectHosts(original: Inventory, report: Report) {
       }
       const list = groups.flatMap(group => group.hooks.map((handler: unknown) => ({ handler, matcher: group.matcher })));
       handlers.set(event, list.filter(item => item.matcher === undefined).map(item => item.handler));
-      if (list.some(({ handler }) => object(handler) && (typeof handler.command === 'string' && /\bhook\b[^\r\n]*--owner\s+product-docs\b/.test(handler.command)
-        || Array.isArray(handler.args) && handler.args.some((arg, index) => arg === '--owner' && handler.args instanceof Array && handler.args[index + 1] === 'product-docs') && handler.args.includes('hook')))) found = true;
+      for (const { handler, matcher } of list) {
+        if (!legacyHandler(handler)) continue;
+        found = true;
+        if (matcher !== undefined || !Object.hasOwn(ownedHooks, event) || !isDeepStrictEqual(handler, ownedHooks[event])) unowned = true;
+      }
     }
     for (const [event, expected] of Object.entries(ownedHooks)) {
       if (handlers.get(event)?.filter(handler => isDeepStrictEqual(handler, expected)).length !== 1) matches = false;
     }
     if (found || owner) legacyHooks.push(file);
-    const ownership = !actual ? 'missing' : owner ? matches ? 'managed' : 'takeover' : found ? 'unconfirmed' : 'user';
+    const ownership = !actual ? 'missing' : !matches ? 'takeover' : unowned ? 'unconfirmed' : owner ? 'managed' : 'user';
     assets.push({ path: file, ownership });
     if (ownership === 'takeover') report('user_takeover', file, '旧 Hook 与登记定义不同，保留现有宿主设置');
     if (ownership === 'missing' || ownership === 'unconfirmed') report('host_ownership_conflict', file, '旧 Hook 尚未证明与安装归属一致');
