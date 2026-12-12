@@ -1,0 +1,52 @@
+{
+  "sourceSnapshot": "snapshot_b5823c847cfbaec1c48400ae6eb4dd92b2cf6c8b43ec2ba84373e3849757484b",
+  "inventories": [
+    {
+      "revision": 1,
+      "digest": "08daf4e8aca5bda6513adf2a16057a0958d84157ad7579993bdd439dcf58fdeb"
+    },
+    {
+      "revision": 1,
+      "digest": "85a7509fab920326eab122898c063308468589c7d273089fd5cd6f699a151939"
+    },
+    {
+      "revision": 1,
+      "digest": "86d664b0efdc6511327490fba0915697f28363886cb7c9c5f6e85c7259becf1b"
+    }
+  ],
+  "before": {
+    "digest": "15c5cc80849a1803d1a4d9bd7923be64d4268a8ee44be50b4fdd0bf57eb8768b",
+    "coverage": {
+      "numerator": 1,
+      "denominator": 2,
+      "ratio": 0.5
+    }
+  },
+  "after": {
+    "digest": "357b4d1ecd58611462815d9dba2f2e6a338619e00f928430d509e60741cfe079",
+    "coverage": {
+      "numerator": 2,
+      "denominator": 2,
+      "ratio": 1
+    },
+    "pending": [
+      "默认日期待确认",
+      "原生保存对话框与分享发送未验"
+    ]
+  },
+  "diff": {
+    "updatedDocument": "usage",
+    "addedAction": "分享当前范围",
+    "unchangedDraft": true,
+    "resumeSameDigest": true,
+    "previousPending": [
+      "默认日期待确认",
+      "分享未覆盖"
+    ],
+    "projectDigest": "61fac7f69af2c75e642c09c831043bafe4d79b61e869528a404334c861e29d4e",
+    "groupDigest": "642a4950ef6191872a90050302d083a6962c29303d55c93fd8629c64da2d7a59"
+  },
+  "businessQuestions": [
+    "old-date"
+  ]
+}

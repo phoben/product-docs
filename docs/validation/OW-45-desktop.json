@@ -1,0 +1,65 @@
+{
+  "timestamp": "2026-12-12T15:59:11.849Z",
+  "initial": "近 7 天",
+  "todayLabel": "今天 · 12月12日",
+  "share": {
+    "entry": "分享当前范围",
+    "dialog": "分享用量",
+    "closed": true,
+    "savedOrSent": false
+  },
+  "screenshots": {
+    "initial": "4bb7eb33a5784c268f58d6f1923fc6d195aee2d92f7cc8e1dd4057c84bd9214d",
+    "share": "c19d6512a767af853f94d796a284ae53d6d8967c976322865eddaea618fe2a64",
+    "today": "168cdc425a78795e6e8d069728922d85c6e99a4f58f0c6688570612f9b035d3e"
+  },
+  "project": {
+    "scope": "样本项目",
+    "from": "2026-12-06",
+    "to": "2026-12-12",
+    "total": 110,
+    "tools": [
+      "Codex"
+    ],
+    "sheets": [
+      "汇总",
+      "明细",
+      "按日"
+    ],
+    "bytes": 6510,
+    "sha256": "61fac7f69af2c75e642c09c831043bafe4d79b61e869528a404334c861e29d4e"
+  },
+  "group": {
+    "scope": "验收样本分组",
+    "from": "2026-12-06",
+    "to": "2026-12-12",
+    "total": 219,
+    "tools": [
+      "Claude Code",
+      "Codex"
+    ],
+    "sheets": [
+      "汇总",
+      "明细",
+      "按日"
+    ],
+    "bytes": 6890,
+    "sha256": "642a4950ef6191872a90050302d083a6962c29303d55c93fd8629c64da2d7a59"
+  },
+  "groupToday": {
+    "scope": "验收样本分组",
+    "from": "2026-12-12",
+    "to": "2026-12-12",
+    "total": 110,
+    "tools": [
+      "Codex"
+    ],
+    "sheets": [
+      "汇总",
+      "明细"
+    ],
+    "bytes": 5507,
+    "sha256": "59a36943f23a01cc512cb9533963551a3924ba9bee94e0c6bf8f0d22e1d49f81"
+  },
+  "earlierExportsUnchanged": true
+}
