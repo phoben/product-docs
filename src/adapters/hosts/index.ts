@@ -57,5 +57,6 @@ export function knowledgeRules(host: HostName) {
     '## 项目任务第一步：查询已有知识',
     '收到编码、规划、排障或制作需求后，第一项工具调用是在当前项目根目录运行 `ontowick context "业务词" --json`。把引号内换成需求中一个简短、连续的业务词或对象名。先读查询结果，再列目录、打开源码或拟定方案。无命中时换一个短词补查，仍无结果就继续调查。',
     '产品资料由 Product Docs 管理。沿引用核对适用范围、时效和冲突，同一目标复用结果。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，修改后用 `ontowick finish <任务编号> --attempt <提交编号> --json` 收尾。Git 版本无法固定时，保留写任务和收尾待办。',
+    '交付正式作品或受托维护已有作品时，按 `.product-docs/inputs/README.md` 的「通用制品登记」准备同批请求，先用 `ontowick artifact plan <批次> --json` 查重。仅在返回 question 时一次询问，说明会保存什么、规则变化时能提醒复核到哪里，并允许部分同意。用户决定后用 `ontowick artifact decide` 记录。交付无需等待答复，沉默不登记，临时预览跳过，提示和收据留在会话里。查看哪些作品需复核用 `ontowick impact --artifacts --json`。',
   ].join('\n\n') + '\n' };
 }
