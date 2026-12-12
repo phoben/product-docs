@@ -9,6 +9,10 @@
 | run create | remote.json（可选） | remote Git 地址、ref 固定版本和可选的 include_directories。缺省使用项目配置 sources |
 | run resume 编号 | 无 | 检查当前输入与原任务的差异，返回原任务固定正文及受影响路径 |
 | run submit 编号 | 无 | 使用该任务的 task.allowed_output 暂存目录 |
+| prepare [--task-id 编号] | 无 | 查看当前项目能力或读回指定任务的最新检查点 |
+| context 目标 [--task-id 编号] | task-编号.json（可选） | 简短目标、任务模式和可选的固定文件范围 |
+| context --task-id 编号 | 无 | 按现有编号接续，读回原依据和最新检查点 |
+| finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | update | update.json | 原更新请求，含 baseRevision、scopeId、changeId、完整 target、文件变更 |
 | progress | progress.json | 原带依据的进度请求 |
@@ -36,6 +40,45 @@
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 
 `validate`、`status`、`build`、`audit` 和维护命令使用配置的资料位置；`serve` 预览当前项目最近成功生成的 HTML。`doctor`、`recover` 和项目资产命令不接受目录参数。编号、版本、格式、角色等非路径参数仍按命令帮助使用。
+
+## Agent 任务上下文与收尾
+
+`ontowick context "采购入库 超收上限" --json` 会查当前工作树，一次返回项目和任务身份、固定输入、相关依据、待办及下一步。只读问答可直接结束。响应中的 `checkpoint` 可用来接续，项目知识由原有知识命令维护。此入口用于当前本地工作树的开发调查。涉及受限读者的交付时，使用已有授权查询入口。
+
+宿主需要收尾时，先指定独立的任务编号并准备 `.product-docs/inputs/task-inbound-review.json`，再执行 `ontowick context "采购入库 超收上限" --task-id inbound-review --json`。目标最多 512 字符，已有摘要放在 `summary`（最多 1000 字符）。`paths` 用项目相对路径，最多 32 个。若需关联候选、执行结果或成品登记回执，可在该任务的证据目录下预先约定文件名，取得结果后保存相应回执。
+
+```json
+{
+  "host": "codex",
+  "mode": "change",
+  "summary": "复核普通仓超收边界",
+  "paths": [".product-docs/tasks/inbound-review/evidence/receipt.json"]
+}
+```
+
+首次收尾从检查点 0 开始。将下面的结果存为 `.product-docs/inputs/task-inbound-review.checked.json`，填入实际文件的 SHA-256 小写值，再运行 `ontowick finish inbound-review --attempt checked --json`。文件仅可从准备时的范围里选取，删除用 `null`。宿主记录实际观察到的结果，核心核对文件摘要和预期、实际是否一致。
+
+```json
+{
+  "checkpoint": 0,
+  "status": "completed",
+  "summary": "核对了样例仓的收货边界",
+  "files": {
+    ".product-docs/tasks/inbound-review/evidence/receipt.json": "<实际文件的 SHA-256 小写值>"
+  },
+  "checks": [
+    {
+      "path": ".product-docs/tasks/inbound-review/evidence/receipt.json",
+      "expected": "累计 105 件可收",
+      "actual": "累计 105 件可收"
+    }
+  ]
+}
+```
+
+- `needs_agent` 表示宿主还要补查或核对结果。`needs_user` 表示有待决事项，摘要应说明需要决定的内容及影响。`blocked` 表示执行环境或固定输入需要核对，退出码为 1。`completed` 表示本次请求有可用结果。写任务完成须关联核验文件。只读检索完成时仍需结合证据的来源和时效理解结论。
+- 用 `prepare --task-id inbound-review` 或 `finish inbound-review` 读回最新进度。需要推进时，使用新的提交编号和最新检查点，提交该检查点所需的完整结果。重试原提交可直接复用原编号，即使原输入文件已移除也能读回同一份收据。
+- 未声明的变更不会归入本任务。相关文件发生无法归属的变化时，报告会保留复核待办。Git HEAD、配置或已采纳知识版本变化后，原收据仍可回读，下一轮工作需用新编号重新固定输入。
 
 自动化初始化示例（仅示范格式，不会自动创建执行请求）：
 
