@@ -95,9 +95,22 @@
         "path": { "type": "string", "pattern": "^(?!/|[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$" },
         "locator": { "$ref": "#/$defs/name" },
         "sha256": { "$ref": "#/$defs/digest" },
-        "supports": { "$ref": "#/$defs/names" },
+        "supports": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "refutes": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "perspective": { "enum": ["required", "implemented", "observed"] },
+        "derived_from": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["id", "revision"], "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/identity" },
+              "revision": { "$ref": "#/$defs/whole" }
+            }
+          }
+        },
         "collected_at": { "$ref": "#/$defs/instant" },
-        "method": { "$ref": "#/$defs/name" }
+        "method": { "$ref": "#/$defs/name" },
+        "collector": { "$ref": "#/$defs/name" }
       }
     },
     "project": {

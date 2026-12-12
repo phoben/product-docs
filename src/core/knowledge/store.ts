@@ -76,7 +76,13 @@ export async function readKnowledge(root: string, identity?: string) {
   if (revision.failure) return revision.failure;
   const data = revision.raw;
   const validation = await validateKnowledge(root, data);
-  if (validation.diagnostics.length) return rejected(validation.diagnostics);
+  const trace = identity ? validation.evidenceTraces.get(identity) : undefined;
+  const diagnostics = trace && identity
+    ? validation.diagnostics.filter(item => !item.affected_claims || item.affected_claims.includes(identity))
+    : validation.diagnostics;
+  if (diagnostics.length) {
+    return trace ? { ...rejected(diagnostics), revision: data.revision, digest: revision.digest, evidence_trace: trace } : rejected(diagnostics);
+  }
   if (!object(data.models) || digest(data.models) !== digest(pins(data as unknown as ProjectData))) {
     return blocked('MODEL_PIN_MISMATCH', file, revision.location, '通用或领域定义与该修订的版本摘要不符');
   }
@@ -88,6 +94,7 @@ export async function readKnowledge(root: string, identity?: string) {
   return {
     ...summary, record, normalized: validation.normalized.get(identity),
     evidence: claim?.evidence_ids.map(id => validation.evidence.get(id)),
+    evidence_trace: trace,
   };
 }
 
