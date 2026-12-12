@@ -16,6 +16,8 @@
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "@xmldom/xmldom": "0.9.12",
+    "jszip": "3.10.2",
     "markdown-it": "15.0.3",
     "pdfjs-dist": "6.5.438",
     "playwright": "1.66.0",

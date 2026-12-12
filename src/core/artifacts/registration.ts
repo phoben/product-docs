@@ -8,7 +8,7 @@ import { changeRegistry, readRegistry, type Batch, type FilePin, type Item, type
 import { pinReferences, referencesStillCurrent, validReferences, type ReferenceInput } from './references.ts';
 
 type Candidate = { key: string; title: string; path: string; stage: 'formal' | 'preview'; register?: boolean;
-  artifact_id?: string; independent?: boolean; references?: ReferenceInput[] };
+  artifact_id?: string; independent?: boolean; expected_revision?: number; references?: ReferenceInput[] };
 type Preference = 'ask' | 'auto' | 'manual';
 type Decision = 'approve' | 'reject' | 'skip';
 
@@ -51,11 +51,13 @@ function candidates(raw: unknown): Candidate[] {
   }
   const keys = new Set<string>();
   return raw.items.map(value => {
-    if (!object(value) || Object.keys(value).some(key => !['key', 'title', 'path', 'stage', 'register', 'artifact_id', 'independent', 'references'].includes(key)) ||
+    if (!object(value) || Object.keys(value).some(key => !['key', 'title', 'path', 'stage', 'register', 'artifact_id', 'independent', 'expected_revision', 'references'].includes(key)) ||
         !validSubmissionId(value.key) || keys.has(value.key) || typeof value.title !== 'string' || !value.title.trim() ||
         typeof value.path !== 'string' || !value.path.trim() || value.stage !== 'formal' && value.stage !== 'preview' ||
         value.register !== undefined && typeof value.register !== 'boolean' ||
         value.independent !== undefined && typeof value.independent !== 'boolean' ||
+        value.expected_revision !== undefined && (!isArtifactId(value.artifact_id) || typeof value.expected_revision !== 'number' ||
+          !Number.isSafeInteger(value.expected_revision) || value.expected_revision < 1) ||
         value.references !== undefined && !validReferences(value.references) ||
         value.artifact_id !== undefined && (!isArtifactId(value.artifact_id) || value.independent)) throw new Error('制品条目字段无效或编号重复');
     keys.add(value.key);
@@ -129,6 +131,9 @@ async function plan(root: string, id: string) {
       }
       const file = await pinFile(root, candidate.path);
       const previous = findArtifact(state, file, candidate);
+      if (candidate.expected_revision !== undefined && previous?.revision !== candidate.expected_revision) {
+        throw new Error('作品已有较新登记，请核对最新版本后另开批次');
+      }
       if (files.some(item => item.path === file.path || previous && item.id === previous.id ||
           !item.independent && !candidate.independent && item.sha256 === file.sha256)) throw new Error('同批作品重复，请合并条目');
       files.push({ ...file, id: previous?.id, independent: candidate.independent });

@@ -13,8 +13,9 @@ import { markdownMaker } from './markdown.ts';
 import { siteMaker } from './site.ts';
 import { pdfMaker } from './pdf.ts';
 import { videoMaker } from './video.ts';
+import { findSlides, renderSlides, prepareSlides, slideOptions, slidesMaker, type SlideOptions, type SlideRecord, type SlideUpdate } from './slides.ts';
 import { MakerBlocked } from './types.ts';
-import type { Maker, Material, ReaderFile, Work } from './types.ts';
+import type { Diagnostic, Maker, Material, ReaderFile, Work } from './types.ts';
 
 const area = '.product-docs/production';
 const installed = area + '/installed.json';
@@ -28,10 +29,11 @@ const noControls = (value: unknown): value is string => typeof value === 'string
 const terms = (words: string[]) => words.map(word => word.normalize('NFKC').toLowerCase().trim());
 
 type Source = { type: 'selection' } | { type: 'materials'; version: string; text: string; images: { path: string; label: string }[] };
-type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string; settings?: unknown };
-type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[]; version: string; referenceTexts: string[]; sectionTargets?: string[] };
-type Lock = { version: 1; input: string; format: string; maker: string; source: object; references: ReferenceInput[] };
-type Preview = Lock & { entry: string; files: string[][]; review?: object };
+type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string; settings?: unknown; slides?: SlideOptions };
+type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[]; version: string; referenceTexts: string[]; sectionTargets?: string[];
+  slides?: SlideRecord; slideUpdate?: SlideUpdate; notices?: Diagnostic[] };
+type Lock = { version: 1; input: string; format: string; maker: string; source: object; references: ReferenceInput[]; slides?: SlideRecord };
+type Preview = Lock & { entry: string; files: string[][]; review?: object; notices?: Diagnostic[] };
 
 function request(raw: unknown): Request {
   if (!object(raw) || !validSubmissionId(raw.format) || !noControls(raw.title) || !object(raw.source) ||
@@ -40,8 +42,13 @@ function request(raw: unknown): Request {
     throw new Error('制品请求需要格式、标题和材料来源，受限词及作品编号须有效');
   }
   const { source } = raw;
+  if (raw.format === 'pptx' && raw.title.length > 120) throw new Error('课件标题最多 120 字');
+  const slides = raw.format === 'pptx'
+    ? slideOptions(raw.slides, raw.artifact_id !== undefined) ?? { businessName: raw.title }
+    : undefined;
   const common = { format: raw.format, title: raw.title, restricted: terms((raw.restricted ?? []) as string[]),
-    ...(raw[raw.format] === undefined ? {} : { settings: raw[raw.format] }),
+    ...(slides ? { slides } : {}),
+    ...(raw.format === 'pptx' || raw[raw.format] === undefined ? {} : { settings: raw[raw.format] }),
     ...(typeof raw.artifact_id === 'string' ? { artifactId: raw.artifact_id } : {}) };
   if (source.type === 'selection') return { ...common, source: { type: 'selection' } };
   const images = source.images ?? [];
@@ -52,10 +59,12 @@ function request(raw: unknown): Request {
   return { ...common, source: { type: 'materials', version: source.version, text: source.text, images: images.map(({ path, label }) => ({ path, label })) } };
 }
 
-async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<typeof blocked>> {
+async function freezeMaterial(root: string, job: Request, maker: Maker): Promise<Frozen | ReturnType<typeof blocked>> {
   if (job.source.type === 'selection') {
-    const selection = await runSelection(root, { export: false, sections: job.format === 'markdown', production: job.format === 'pdf' });
-    if (selection.status !== 'completed' || !('reader' in selection) || !selection.reader || !('internal' in selection) || !selection.internal) {
+    const selection = await runSelection(root, { export: false, sections: job.format === 'markdown' || maker.selectionSections, production: job.format === 'pdf', allowMissingImages: maker.selectionSections });
+    const withoutImages = maker.selectionSections && 'internal' in selection && selection.internal?.diagnostics.every(item => item.code === 'IMAGE_UNAVAILABLE');
+    if (selection.status !== 'completed' && !(selection.status === 'partial' && withoutImages) ||
+        !('reader' in selection) || !selection.reader || !('internal' in selection) || !selection.internal) {
       return blocked('SELECTION_UNAVAILABLE_FOR_PRODUCTION', {
         reason: 'code' in selection ? selection.code : selection.status,
         diagnostics: 'internal' in selection ? selection.internal?.diagnostics : 'diagnostics' in selection ? selection.diagnostics : undefined,
@@ -72,8 +81,9 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
       .map(item => ({ id: item.target, knowledge_revision: internal.revision }));
     const items = job.format === 'video' ? internal.items : internal.items.map(({ action, ...item }) => item);
     const source = { type: 'selection', ...internal, items, latest_knowledge_digest: head.snapshots[0].digest };
+    const notices = withoutImages ? internal.diagnostics.map(item => ({ code: item.code, file: item.location ?? 'selection' })) : undefined;
     return { fingerprint: digest([job, reader, source]), source, material, references,
-      version: internal.product_version, referenceTexts: selection.referenceTexts ?? [], sectionTargets: internal.items.map(item => item.target) };
+      version: internal.product_version, referenceTexts: selection.referenceTexts ?? [], sectionTargets: internal.items.map(item => item.target), notices };
   }
   const { source } = job;
   const text = await readRegular(root, source.text).catch(() => undefined);
@@ -102,6 +112,18 @@ async function freeze(root: string, job: Request): Promise<Frozen | ReturnType<t
     material: { text: decoded, images: [...images.values()] } };
 }
 
+async function freeze(root: string, job: Request, maker: Maker) {
+  const material = await freezeMaterial(root, job, maker);
+  if (!job.slides || !('fingerprint' in material)) return material;
+  try {
+    const { record, update, pin } = await prepareSlides(root, job.artifactId, job.title, job.slides, material.material, material.source);
+    return { ...material, slides: record, slideUpdate: update, fingerprint: digest([material.fingerprint, record, pin ?? null]) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return blocked(message.includes('Cannot find package') ? 'SLIDES_DEPENDENCIES_MISSING' : 'SLIDES_DESIGN_REVIEW_REQUIRED', { message });
+  }
+}
+
 async function json(root: string, path: string) {
   const text = await readOptional(root, path);
   return text === undefined ? undefined : JSON.parse(text);
@@ -128,6 +150,9 @@ export function production(makers: readonly Maker[]) {
   if (catalog.size !== makers.length) throw new Error('制作器格式不可重复登记');
   return async (root: string, args: string[]) => {
     const [action, id] = args;
+    if (action === 'slides-find' && catalog.has('pptx') && args.length <= 3 && args.slice(1).every(noControls)) {
+      return findSlides(root, id, args[2]);
+    }
     if (args.length === 1 && action === 'install') {
       await writeJsonOnce(root, installed, { version: 1 });
       return { status: 'completed', formats: [...catalog.keys()] };
@@ -148,8 +173,8 @@ export function production(makers: readonly Maker[]) {
     if (!job) return prior ? blocked('INPUT_CHANGED', { preview: previousEntry }) : blocked('PRODUCTION_REQUEST_INVALID');
     const maker = catalog.get(job.format);
     if (!maker) return prior ? blocked('INPUT_CHANGED', { preview: previousEntry, cause: 'MAKER_NOT_REGISTERED' }) : blocked('MAKER_NOT_REGISTERED');
-    const current = async () => freeze(root, await loadRequest());
-    const frozen = await freeze(root, job);
+    const current = async () => freeze(root, await loadRequest(), maker);
+    const frozen = await freeze(root, job, maker);
     if (!('fingerprint' in frozen)) return prior ? blocked('INPUT_CHANGED', { preview: previousEntry, cause: frozen }) : frozen;
     if (prior && (prior.input !== frozen.fingerprint || prior.maker !== maker.version)) return blocked('INPUT_CHANGED', { preview: previousEntry });
     const stageParent = await canonicalProjectPath(root, area);
@@ -159,21 +184,29 @@ export function production(makers: readonly Maker[]) {
         (await json(root, installed))?.version === 1;
     };
     if (action === 'preview') {
-      if (previousEntry) return { status: 'completed', entry: previousEntry, ...(prior?.review && { review: prior.review }) };
+      if (previousEntry) return { status: 'completed', entry: previousEntry, ...(prior?.review && { review: prior.review }),
+        ...(prior?.notices?.length ? { diagnostics: prior.notices } : {}) };
       const target = await canonicalProjectPath(root, preview(id));
       await mkdir(await canonicalProjectPath(root, area + '/previews'), { recursive: true });
       const stage = await mkdtemp(join(stageParent, '.preview-'));
       try {
         const lock: Lock = { version: 1, input: frozen.fingerprint, format: maker.format,
-          maker: maker.version, source: frozen.source, references: frozen.references };
+          maker: maker.version, source: frozen.source, references: frozen.references, ...(frozen.slides ? { slides: frozen.slides } : {}) };
         await writeJsonOnce(stage, 'input.json', lock);
-        const work = await maker.render(job.title, structuredCloneMaterial(frozen.material), {
+        const material = structuredCloneMaterial(frozen.material);
+        const work = job.slides ? await renderSlides(job.title, material, frozen.slideUpdate, job.slides.teaching) :
+          await maker.render(job.title, material, {
           settings: job.settings, version: frozen.version, referenceTexts: [...frozen.referenceTexts], restricted: [...job.restricted],
         });
         if ('code' in work) return { status: 'blocked', ...work };
-        const diagnostics = work.diagnostics?.length ? work.diagnostics : checkReader(maker, work, job.restricted);
+        const diagnostics = work.diagnostics?.length ? work.diagnostics : await checkReader(maker, work, job.restricted);
         if (diagnostics.length) return blocked('READER_CHECK_FAILED', { diagnostics });
-        const refs = work.references ?? frozen.references.flatMap<ReferenceInput>((ref, index) => {
+        const sectionRefs = work.sectionPages?.flatMap(({ section, page }) => {
+          const target = frozen.sectionTargets?.[section];
+          const ref = frozen.references.find(item => item.id === target);
+          return ref ? [{ ...ref, page }] : [];
+        });
+        const refs = work.references ?? sectionRefs ?? frozen.references.flatMap<ReferenceInput>((ref, index) => {
           if (work.chapterByMaterial) {
             const chapter = work.chapterByMaterial[frozen.sectionTargets?.indexOf(ref.id) ?? -1];
             return chapter ? [{ ...ref, chapter }] : [];
@@ -185,13 +218,15 @@ export function production(makers: readonly Maker[]) {
         await mkdir(join(stage, 'reader'));
         await writeReader(join(stage, 'reader'), work.files);
         await writeJsonOnce(stage, 'check.json', { ...lock, references: refs, entry: work.entry, files: pinFiles(work.files),
-          ...(work.review && { review: work.review }) });
+          ...(work.review && { review: work.review }), ...(frozen.notices?.length ? { notices: frozen.notices } : {}) });
         await promote(stage, target);
         const saved: Preview = await json(root, preview(id) + '/check.json');
         if (saved.input !== lock.input || saved.maker !== lock.maker) return blocked('INPUT_CHANGED', { preview: preview(id) + '/reader/' + saved.entry });
-        return { status: 'completed', entry: preview(id) + '/reader/' + saved.entry, ...(saved.review && { review: saved.review }) };
+        return { status: 'completed', entry: preview(id) + '/reader/' + saved.entry, ...(saved.review && { review: saved.review }),
+          ...(saved.notices?.length ? { diagnostics: saved.notices } : {}) };
       } catch (error) {
         if (error instanceof MakerBlocked) return blocked(error.code, { message: error.message, diagnostics: error.diagnostics });
+        if (job.slides) return blocked('SLIDES_RENDER_FAILED', { message: error instanceof Error ? error.message : String(error) });
         throw error;
       } finally { await rm(stage, { recursive: true, force: true }); }
     }
@@ -200,7 +235,7 @@ export function production(makers: readonly Maker[]) {
     const previewFiles = await readExpanded(source).catch(() => undefined);
     if (!previewFiles) return blocked('PREVIEW_CHANGED', { preview: previousEntry });
     const work: Work = { entry: prior.entry, files: previewFiles };
-    const diagnostics = checkReader(maker, work, job.restricted);
+    const diagnostics = await checkReader(maker, work, job.restricted);
     if (diagnostics.length) return blocked('READER_CHECK_FAILED', { preview: previousEntry, diagnostics });
     if (digest(pinFiles(work.files)) !== digest(prior.files)) return blocked('PREVIEW_CHANGED', { preview: previousEntry });
     const checkRelease = async () => {
@@ -229,7 +264,7 @@ export function production(makers: readonly Maker[]) {
       try {
         const unpacked = await packReader(stage, work.files).catch(() => undefined);
         if (!unpacked) return blocked('PACKAGE_UNAVAILABLE', { preview: previousEntry, message: '无法创建或展开读者归档，请检查本机 tar 和可写空间后原批次重试' });
-        const diagnostics = checkReader(maker, { ...work, files: unpacked.files }, job.restricted);
+        const diagnostics = await checkReader(maker, { ...work, files: unpacked.files }, job.restricted);
         if (diagnostics.length || digest(pinFiles(unpacked.files)) !== digest(prior.files)) {
           return blocked('PACKAGE_CHECK_FAILED', { preview: previousEntry, diagnostics });
         }
@@ -253,11 +288,13 @@ export function production(makers: readonly Maker[]) {
 
     try {
       const candidate = { items: [{ key: 'work', title: job.title, path: archive, stage: 'formal',
-        ...(job.artifactId ? { artifact_id: job.artifactId } : {}), references: prior.references }] };
+        ...(job.artifactId ? { artifact_id: job.artifactId } : job.slides ? { independent: true } : {}),
+        ...(job.slides?.previousRevision ? { expected_revision: job.slides.previousRevision } : {}), references: prior.references }] };
       const path = '.product-docs/inputs/artifacts/' + id + '.json';
       await writeJsonOnce(root, path, candidate);
       if (digest(await json(root, path)) !== digest(candidate)) throw new Error('登记批次已由其他作品占用');
-      return { status: 'completed', entry, archive, registration: await artifactCommand(root, ['plan', id]) };
+      return { status: 'completed', entry, archive, registration: await artifactCommand(root, ['plan', id]),
+        ...(prior.notices?.length ? { diagnostics: prior.notices } : {}) };
     } catch (error) {
       return { status: 'completed', entry, archive,
         registration: blocked('REGISTRATION_PENDING', { message: error instanceof Error ? error.message : String(error) }) };
@@ -269,4 +306,4 @@ function structuredCloneMaterial(material: Material): Material {
   return { ...material, selection: structuredClone(material.selection), images: material.images.map(image => ({ ...image, bytes: Buffer.from(image.bytes) })) };
 }
 
-export const productionCommand = production([sampleMaker, markdownMaker, siteMaker, pdfMaker, videoMaker]);
+export const productionCommand = production([sampleMaker, markdownMaker, siteMaker, pdfMaker, videoMaker, slidesMaker]);

@@ -21,7 +21,7 @@ type SelectedItem = {
   sources: ReturnType<typeof sourceLocation>[];
   images: { id: string; sha256: string; path: string }[];
 };
-type Mode = { export: boolean; sections?: boolean; production?: boolean } | { media: string };
+type Mode = { export: boolean; sections?: boolean; production?: boolean; allowMissingImages?: boolean } | { media: string };
 
 export async function runSelection(root: string, mode: Mode) {
   try {
@@ -77,6 +77,7 @@ async function select(root: string, mode: Mode) {
   const materials: string[] = [];
   const sections: { text: string; images: { path: string; sourcePath: string }[] }[] = [];
   const useSections = 'sections' in mode && mode.sections;
+  const modeAllowsMissingImages = 'allowMissingImages' in mode && mode.allowMissingImages;
   const referenceTexts: string[] = [];
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
@@ -138,7 +139,7 @@ async function select(root: string, mode: Mode) {
     const pin = documents.get(item.document);
     const selected = pin?.markdown_digest === item.sha256 ? await readDocuments(root, [pin]).catch(() => []) : [];
     // Markdown 制作需要在已授权正文中识别作者块。一般选集仍只返回普通文本。
-    const text = selected[0] && (useSections ? selected[0].markdown : readerText(selected[0].markdown));
+    const text = selected[0] && (useSections && !modeAllowsMissingImages ? selected[0].markdown : readerText(selected[0].markdown));
     if (!text) {
       diagnostics.push({ target, code: 'READER_TEXT_UNAVAILABLE', location: item.document });
       continue;
@@ -156,9 +157,9 @@ async function select(root: string, mode: Mode) {
       });
       return [];
     });
-    if (attachments.length !== attached.length) continue;
+    if (attachments.length !== attached.length && !modeAllowsMissingImages) continue;
     if (useSections) sections.push({ text, images: attachments.map(({ image, pin }) => ({ path: image.path, sourcePath: pin.path })) });
-    else materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
+    if (!useSections || modeAllowsMissingImages) materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
     if ('production' in mode && mode.production && record.kind === 'claim') referenceTexts.push(text);
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);

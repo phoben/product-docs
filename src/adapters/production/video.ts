@@ -41,7 +41,7 @@ export const videoMaker: Maker = {
     });
     // 把将要印在画面上的文字先过读者检查。视觉内容另按实际画面复核。
     const captions = { path: 'captions.vtt', bytes: Buffer.from([plan.title, plan.role, ...plan.scenes.map(scene => scene.caption)].join('\n')) };
-    const diagnostics = checkReader(videoMaker, { entry: captions.path, files: [captions] }, restricted);
+    const diagnostics = await checkReader(videoMaker, { entry: captions.path, files: [captions] }, restricted);
     if (diagnostics.length) throw new MakerBlocked('READER_CHECK_FAILED', '镜头文字未通过读者检查。', diagnostics);
     const byScene = new Map(boundScenes.map(({ scene, asset }) => [scene, asset]));
     const scratch = await mkdtemp(join(tmpdir(), 'ontowick-video-'));

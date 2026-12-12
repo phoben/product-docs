@@ -23,6 +23,7 @@ export type Work = {
   materialPages?: number[];
   references?: ReferenceInput[];
   review?: object;
+  sectionPages?: { section: number; page: number }[];
 };
 
 export type MakerFailure = { code: string; message?: string; diagnostics?: Diagnostic[] };
@@ -41,8 +42,9 @@ export type Maker = {
   format: string;
   version: string;
   allow: (path: string) => boolean;
+  selectionSections?: true;
   render: (title: string, material: Material, options: { settings?: unknown; version: string; restricted: string[]; referenceTexts: string[] }) =>
     Work | MakerFailure | Promise<Work | MakerFailure>;
-  inspect?: (file: ReaderFile, paths: ReadonlySet<string>, restricted: string[]) => Diagnostic[];
+  inspect?: (file: ReaderFile, paths: ReadonlySet<string>, restricted: string[]) => Diagnostic[] | Promise<Diagnostic[]>;
   checkRelease?: (work: Work, record: unknown) => void;
 };
