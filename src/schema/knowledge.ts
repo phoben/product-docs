@@ -90,7 +90,7 @@ function validInterval(interval: Interval) {
   return Number.isFinite(from) && (interval.to === null || knowledgeInstant(interval.to) > from);
 }
 
-function normalize(value: Ratio) {
+export function normalizeKnowledgeRatio(value: Ratio) {
   const [integer, decimal = ''] = value.amount.split('.');
   const digits = integer + decimal;
   const offset = decimal.length + (value.unit === 'percent' ? 2 : 0);
@@ -116,7 +116,7 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
   };
   const records = new Map<string, KnowledgeRecord>(), claims = new Map<string, Claim>(), evidence = new Map<string, Evidence>();
   const evidenceTraces = new Map<string, EvidenceTrace>();
-  const normalized = new Map<string, ReturnType<typeof normalize>>();
+  const normalized = new Map<string, ReturnType<typeof normalizeKnowledgeRatio>>();
   const domains = new Map<string, Domain>();
   const predicates = new Map<string, { domain: Domain; definition: Predicate }>();
   const workflow = new WorkflowModel();
@@ -255,7 +255,7 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
     const value = claim.value as Ratio;
     if (!definition.units!.includes(value.unit)) report('INVALID_UNIT', target, '/value/unit', '比例单位未登记');
     else if (!definition.bases!.includes(value.base)) report('INVALID_BASIS', target, '/value/base', '计算基数未登记');
-    else normalized.set(claim.id, normalize(value));
+    else normalized.set(claim.id, normalizeKnowledgeRatio(value));
   }
 
   const traced = await validateEvidence(root, evidence, claims, knowledgeInstant, options.verifyEvidenceFiles ?? true);
