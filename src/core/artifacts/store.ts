@@ -3,7 +3,7 @@ import { digest, object } from '../../schema/knowledge.ts';
 import { readOptional, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
 
-export type Reference = { id: string; page?: number; chapter?: string; name: string; revision: number; digest: string; knowledge_revision: number };
+export type Reference = { id: string; page?: number; chapter?: string; scene?: number; name: string; revision: number; digest: string; knowledge_revision: number };
 export type FilePin = { path: string; sha256: string };
 export type Proposal = FilePin & {
   title: string;

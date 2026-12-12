@@ -95,7 +95,7 @@ function register(proposal: Proposal, previous: Revision | undefined, authorizat
 
 function sameRevision(current: Revision, proposal: Proposal) {
   if (current.path !== proposal.path || current.sha256 !== proposal.sha256 || current.title !== proposal.title) return false;
-  const pins = (references: Proposal['references']) => references.map(item => JSON.stringify([item.id, item.page, item.chapter, item.digest])).sort();
+  const pins = (references: Proposal['references']) => references.map(item => JSON.stringify([item.id, item.page, item.chapter, item.scene, item.digest])).sort();
   return digest(pins(current.references)) === digest(pins(proposal.references));
 }
 

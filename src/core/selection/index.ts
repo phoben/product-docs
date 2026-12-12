@@ -17,6 +17,7 @@ const contains = (period: unknown, at: number) => object(period) && typeof perio
 const internalKinds = new Set(['model', 'evidence', 'authorization', 'operation_event']);
 type SelectedItem = {
   target: string; document: string; sha256: string;
+  action?: string;
   sources: ReturnType<typeof sourceLocation>[];
   images: { id: string; sha256: string; path: string }[];
 };
@@ -161,7 +162,9 @@ async function select(root: string, mode: Mode) {
     if ('production' in mode && mode.production && record.kind === 'claim') referenceTexts.push(text);
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);
-    items.push({ target, document: item.document, sha256: item.sha256, sources: [...sources.values()].map(sourceLocation),
+    const subject = record.kind === 'claim' ? graph.records.get((record as Claim).subject) : record;
+    const action = subject?.kind === 'action' && approved(subject) ? subject.id : undefined;
+    items.push({ target, document: item.document, sha256: item.sha256, ...(action && { action }), sources: [...sources.values()].map(sourceLocation),
       images: attachments.map(({ pin, image }) => ({ id: pin.id, sha256: pin.sha256, path: image.path })) });
   }
   if ('media' in mode) {
