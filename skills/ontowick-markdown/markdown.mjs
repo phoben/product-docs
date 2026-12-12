@@ -119,13 +119,17 @@ export function buildMarkdown(title, material, restricted = []) {
   const result = [];
   for (const [index, section] of sections.entries()) {
     const sectionImages = new Set();
+    // 知识章节只接受本章节授权的图片及其原稿路径。
+    const links = section.images ? new Map(section.images.flatMap(({ sourcePath, path }) => [
+      [sourcePath, byPath.get(path)], [path, byPath.get(path)],
+    ])) : byPath;
     const report = (code, line) => diagnostics.push({ code, file: 'source', line, ...(material.sections ? { section: index + 1 } : {}) });
     const { visible, marked } = sourceLines(section.text, report);
     const content = visible.map(({ text, line, code }) => {
       if (code) return text;
       return text.replace(imageLink, (link, alt, angled, bare) => {
         const reference = angled ?? bare;
-        const path = byPath.get(reference) ?? byPath.get(reference.replace(/^\.\//, ''));
+        const path = links.get(reference) ?? links.get(reference.replace(/^\.\//, ''));
         if (!path) {
           report('IMAGE_MISSING', line);
           return link;
@@ -144,8 +148,8 @@ export function buildMarkdown(title, material, restricted = []) {
       result.push('## ' + chapter, '');
     }
     result.push(...content, '');
-    const attachments = section.images ?? (!marked && !material.sections ? material.images.map(image => image.path) : []);
-    for (const source of attachments) {
+    const attachments = section.images ?? (!marked && !material.sections ? material.images : []);
+    for (const { path: source } of attachments) {
       const path = byPath.get(source);
       const image = material.images.find(image => image.path === source);
       if (path && image && !sectionImages.has(path)) {

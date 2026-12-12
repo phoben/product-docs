@@ -74,7 +74,7 @@ async function select(root: string, mode: Mode) {
   const diagnostics: { target?: string; code: string; location?: string }[] = [];
   const items: SelectedItem[] = [];
   const materials: string[] = [];
-  const sections: { text: string; images: string[] }[] = [];
+  const sections: { text: string; images: { path: string; sourcePath: string }[] }[] = [];
   const useSections = 'sections' in mode && mode.sections;
   const images = new Map<string, ReaderImage>();
   const approved = (record: KnowledgeRecord) => permissions.get(record.id) === record.revision;
@@ -155,7 +155,7 @@ async function select(root: string, mode: Mode) {
       return [];
     });
     if (attachments.length !== attached.length) continue;
-    if (useSections) sections.push({ text, images: attachments.map(({ image }) => image.path) });
+    if (useSections) sections.push({ text, images: attachments.map(({ image, pin }) => ({ path: image.path, sourcePath: pin.path })) });
     else materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
     for (const { pin, image } of attachments) images.set(pin.id, image);
     for (const namespace of models) modelNamespaces.add(namespace);

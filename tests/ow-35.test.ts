@@ -150,3 +150,31 @@ test('授权选集中的原稿也保留正文块边界并提示作者复核块�
   assert.deepEqual(pending.diagnostics, [{ code: 'UNCLASSIFIED_CONTENT', file: 'source', line: 6, section: 1 }]);
   assert.equal(readFileSync(source, 'utf8'), original);
 });
+
+test('项目原稿在对应步骤保留授权配图及人工补充', t => {
+  const cwd = workspace(t);
+  const source = join(cwd, '原稿.md');
+  writeFileSync(source, [
+    '# 收货', '<!-- product-docs:begin receiving -->', '先核对订单号。',
+    '![订单界面](docs/knowledge/media/receipt.png)', '<!-- product-docs:end receiving -->',
+    '', '<!-- reader:begin 工位补充 -->', '交班时记下订单号。', '<!-- reader:end 工位补充 -->',
+  ].join('\n'));
+  const prepare = fileURLToPath(new URL('../fixtures/ow-22/prepare.mjs', import.meta.url));
+  const setup = spawnSync(process.execPath, [prepare, core, image, source], { encoding: 'utf8', timeout: 25_000 });
+  assert.match(setup.stdout, /^\{/, setup.stderr);
+  const { project } = JSON.parse(setup.stdout);
+  t.after(() => rmSync(dirname(project), { recursive: true, force: true }));
+  const run = (...args: string[]) => invoke(project, core, ...args, '--json');
+  const input = join(project, '.product-docs/inputs/production');
+  mkdirSync(input, { recursive: true });
+  writeFileSync(join(input, 'manual.json'), JSON.stringify({
+    format: 'markdown', title: '收货手册', source: { type: 'selection' },
+  }));
+  run('produce', 'install');
+  const preview = run('produce', 'preview', 'manual');
+  assert.equal(preview.status, 'completed', JSON.stringify(preview));
+  const markdown = readFileSync(join(project, preview.entry), 'utf8');
+  assert.match(markdown, /先核对订单号。\n!\[订单界面\]\(images\/[^)]+\)/);
+  assert.match(markdown, /交班时记下订单号/);
+  assert.doesNotMatch(markdown, /product-docs|reader:|docs\/knowledge/);
+});

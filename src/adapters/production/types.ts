@@ -2,7 +2,7 @@ export type Material = {
   text: string;
   language?: string;
   images: { path: string; label: string; bytes: Buffer; sourcePath?: string }[];
-  sections?: { text: string; images: string[] }[];
+  sections?: { text: string; images: { path: string; sourcePath: string }[] }[];
 };
 
 export type ReaderFile = { path: string; bytes: Buffer };

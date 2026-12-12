@@ -46,9 +46,11 @@ write('.product-docs/selection-grants.json', { grants: [{ ...binding, digest: ac
     images: [{ id: 'receipt', path: imagePath, label: '订单和到货信息', sha256: sha(png) }] }],
 }] });
 write('.product-docs/inputs/select.json', { ...binding, targets: ['CQ-01'] });
-const selected = run('select', 'export');
-cpSync(join(project, selected.reader_directory), reader, { recursive: true });
-const skill = join(reader, '.claude', 'skills', 'ow22-interactive-practice', 'SKILL.md');
-mkdirSync(dirname(skill), { recursive: true });
-cpSync(new URL('./interactive-practice/SKILL.md', import.meta.url), skill);
+if (!selectedDocument) {
+  const selected = run('select', 'export');
+  cpSync(join(project, selected.reader_directory), reader, { recursive: true });
+  const skill = join(reader, '.claude', 'skills', 'ow22-interactive-practice', 'SKILL.md');
+  mkdirSync(dirname(skill), { recursive: true });
+  cpSync(new URL('./interactive-practice/SKILL.md', import.meta.url), skill);
+}
 console.log(JSON.stringify({ project, reader, revision: accepted.revision, digest: accepted.digest, image_sha256: sha(png) }));
