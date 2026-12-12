@@ -71,6 +71,7 @@ export async function run(args: string[]) {
       '收货判断：rules [名称或编号] --receipt 场景JSON。',
       '流程判断：flows [名称或编号] --operation 场景JSON。',
       '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
+      '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
@@ -93,6 +94,7 @@ export async function run(args: string[]) {
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
       locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
+      select: [], media: [],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -141,6 +143,14 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'select': case 'media': {
+        if (command === 'select' ? rest.length > 1 || rest.length === 1 && rest[0] !== 'export' : rest.length !== 1) {
+          throw new Error('请使用 select [export] 或 media <素材编号>');
+        }
+        const { runSelection } = await import('../core/selection/index.ts');
+        result = await runSelection(root, command === 'media' ? { media: rest[0] } : { export: rest[0] === 'export' });
+        break;
+      }
       case 'migrate': {
         if (rest.length !== 1 || rest[0] !== 'plan') throw new Error('当前仅提供 migrate plan，只读取当前项目');
         const { planMigration } = await import('../core/migration/plan.ts');
