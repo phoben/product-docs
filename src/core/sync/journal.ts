@@ -129,6 +129,7 @@ export async function openWatchJournal(root: string) {
       failed: (code: string) => db.prepare(`INSERT INTO recovery(id, state, code, attempts) VALUES (1, 'failed', ?, 1)
         ON CONFLICT(id) DO UPDATE SET state = 'failed', code = excluded.code,
           attempts = CASE WHEN recovery.state = 'failed' THEN attempts + 1 ELSE 1 END`).run(code),
+      compensated: () => readRecovery(db, false)?.state === 'complete',
       baseline() {
         const value = readRecovery(db);
         if (value?.state === 'complete' && value.manifests) return JSON.parse(value.manifests) as WatchManifest[];

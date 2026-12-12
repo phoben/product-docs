@@ -120,6 +120,7 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
         if (wait) await delay(wait);
         if (reason) return;
         code = 'WATCH_RECONCILE_FAILED';
+        const { sequence } = log.window();
         try {
           const sources = await watchSources(root);
           code = 'WATCH_OBSERVER_FAILED';
@@ -135,7 +136,11 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
           if (!full && await reconcileDirectoryFiles(root, log, sources, verifySubscription)) return;
           await reconcileWatch(root, log, sources, verifySubscription);
           return;
-        } catch { if (!reason) log.failed(code); }
+        } catch {
+          // 正常编辑让巡查起点过期时，原始事件仍待处理。先让防抖批次完成，再由巡查补扫。
+          if (log.compensated() && code === 'WATCH_RECONCILE_FAILED' && log.window().sequence > sequence) return;
+          if (!reason) log.failed(code);
+        }
       }
       // 本轮耗尽预算后保留缺口，由下一次重连或查询触发复查。
       reason ??= code;
@@ -167,7 +172,9 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
     emit({ ...ready, quiet_ms: quietMs, maximum_ms: maximumMs, audit_ms: auditMs });
     // 启动阶段无法建立订阅时让宿主立即收到降级结果，并由下次调用恢复。
     if (ready.compensation !== 'complete') stop();
-    else if (!stopping) audit = setInterval(() => run(true), auditMs);
+    else if (!stopping) audit = setInterval(() => {
+      if (!first) run(true);
+    }, auditMs);
     await stopped;
     await active;
     if (!reason && log.window().sequence > log.window().merged_sequence) {
