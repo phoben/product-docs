@@ -11,7 +11,7 @@ export interface Suggestion {
   source_version: string;
   environment: string;
 }
-interface Reminder extends Suggestion {
+export interface Reminder extends Suggestion {
   id: string;
   key: string;
   project_id: string;
