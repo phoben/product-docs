@@ -49,7 +49,8 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log(['Product Docs：所有命令仅作用于当前目录，不接受路径参数。',
+    console.log(['用法：ontowick <命令>（兼容入口：pdocs）',
+      'Product Docs：所有命令仅作用于当前目录，不接受路径参数。',
       '项目：init（交互多选平台与配置） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '资料：validate | status；资料目录来自当前项目配置。',

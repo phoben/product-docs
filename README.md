@@ -24,13 +24,13 @@ node dist/index.js build --format html
 
 ## 在目标项目使用
 
-源码开发时以 `node <工具仓库>/dist/index.js` 调用。通过本地候选 npm 包安装后可使用 `pdocs`。本项目尚未发布到 npm。
+源码开发时以 `node <工具仓库>/dist/index.js` 调用。安装本地候选 npm 包后，可使用 `ontowick` 或兼容命令 `pdocs`。两者共用当前目录的配置和安装记录，现有 `pdocs` 脚本可沿用原参数和 JSON 输出。本项目尚未发布到 npm。
 
 ```powershell
-pdocs init
-pdocs upgrade
-pdocs uninstall
-pdocs doctor --json
+ontowick init
+ontowick upgrade
+ontowick uninstall
+ontowick doctor --json
 ```
 
 先进入目标项目目录，再运行命令；所有命令只管理当前目录，不接受项目或输入文件的路径参数，也不向父目录查找配置。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook；`upgrade` 一次更新所有已登记平台及已启用的 Hook；`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
@@ -56,7 +56,7 @@ pdocs doctor --json
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
-构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `pdocs --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
+构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `ontowick --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
 
 ## 候选包检查
 

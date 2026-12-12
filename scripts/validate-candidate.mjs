@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, writeFile, access, realpath, readdir } from 'node:fs/promises';
-import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
+import { delimiter, dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const execute = promisify(execFile);
@@ -61,6 +61,7 @@ await writeFile(storyboardPath, JSON.stringify(storyboard, null, 2) + '\n');
 await cp(join(repository, 'package-lock.json'), join(stage, 'npm-shrinkwrap.json'));
 await writeFile(join(stage, 'package.json'), JSON.stringify({ ...metadata, files: [...metadata.files, 'npm-shrinkwrap.json'] }, null, 2) + '\n');
 const npm = await npmEntry();
+const npmVersion = (await run(process.execPath, [npm, '--version'], stage)).stdout.trim();
 const packed = JSON.parse((await run(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', output], stage)).stdout)[0];
 assert.ok(packed.files.some(file => file.path === 'npm-shrinkwrap.json'));
 assert.ok(!packed.files.some(file => /^(?:\.product-docs|node_modules|build)\//.test(file.path)));
@@ -69,6 +70,37 @@ await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'product-
 await run(process.execPath, [npm, 'install', '--omit=dev', '--ignore-scripts', '--no-fund', archive], consumer);
 const installed = join(consumer, 'node_modules', metadata.name);
 const cli = join(installed, 'dist/index.js');
+const shrinkwrap = JSON.parse(await readFile(join(installed, 'npm-shrinkwrap.json'), 'utf8'));
+assert.deepEqual(shrinkwrap.packages[''].bin, metadata.bin);
+const binDirectory = join(consumer, 'node_modules/.bin');
+const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+async function installedCommand(name, args, cwd = consumer) {
+  const windows = process.platform === 'win32';
+  const launcher = windows ? `${name}.cmd` : name;
+  const entry = join(binDirectory, launcher);
+  await access(entry);
+  if (!windows) return run(entry, args, cwd);
+  // Windows 的 npm 入口是批处理文件。这里只传固定的命令及参数，不把项目路径拼进命令。
+  const env = { ...process.env, [pathKey]: `${binDirectory}${delimiter}${process.env[pathKey] ?? ''}` };
+  return execute(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', launcher, ...args], { ...options, cwd, env });
+}
+const help = await installedCommand('ontowick', ['--help']);
+assert.match(help.stdout, /^用法：ontowick <命令>（兼容入口：pdocs）/);
+assert.equal((await installedCommand('pdocs', ['--help'])).stdout, help.stdout);
+async function assertBlockedDoctor(name, cwd = consumer) {
+  await assert.rejects(installedCommand(name, ['doctor', '--json'], cwd), error => {
+    const diagnosis = JSON.parse(error.stdout);
+    assert.equal(error.code, 1);
+    assert.equal(error.stderr, '');
+    assert.equal(diagnosis.status, 'blocked');
+    assert.deepEqual(diagnosis.registered_platforms, []);
+    assert.ok(diagnosis.issues.includes('尚未初始化项目'));
+    assert.ok(diagnosis.issues.includes('缺少本机安装归属记录'));
+    return true;
+  });
+}
+await assertBlockedDoctor('ontowick');
+await assertBlockedDoctor('pdocs');
 const records = [];
 async function pdocs(args, cwd = consumer) {
   const result = await run(process.execPath, [cli, ...args, '--json'], cwd);
@@ -88,8 +120,32 @@ const checkpointSource = join(consumer, 'checkpoint-source');
 await mkdir(checkpointSource);
 await writeFile(join(checkpointSource, 'app.js'), 'export const purpose = "候选任务检查点样例";\n');
 await input('init', { hosts: ['codex', 'claude'], sources: ['checkpoint-source'], hooks: false });
-const initialized = await pdocs(['init', '--yes']);
+const initialized = JSON.parse((await installedCommand('ontowick', ['init', '--yes', '--json'])).stdout);
+assert.equal(initialized.status, 'completed');
 assert.deepEqual(initialized.registered_platforms, ['codex', 'claude']);
+const artifacts = [...new Set([...initialized.artifacts, 'product-docs.lock.json'])];
+const installedBytes = await Promise.all(artifacts.map(file => readFile(join(consumer, file))));
+const legacyInit = JSON.parse((await installedCommand('pdocs', ['init', '--yes', '--json'])).stdout);
+assert.equal(legacyInit.status, 'completed');
+assert.deepEqual(legacyInit.registered_platforms, ['codex', 'claude']);
+const legacyDiagnosis = JSON.parse((await installedCommand('pdocs', ['doctor', '--json'])).stdout);
+assert.equal(legacyDiagnosis.status, 'completed');
+assert.deepEqual(legacyDiagnosis.registered_platforms, ['codex', 'claude']);
+assert.deepEqual(JSON.parse((await installedCommand('ontowick', ['doctor', '--json'])).stdout), legacyDiagnosis);
+const child = join(consumer, '未初始化的子目录');
+await mkdir(child);
+await assertBlockedDoctor('pdocs', child);
+await assert.rejects(installedCommand('pdocs', ['init', '--yes', '--json'], child), error => {
+  assert.equal(error.code, 1);
+  assert.equal(error.stdout, '');
+  const failure = JSON.parse(error.stderr);
+  assert.match(failure.message, /inputs\/init.json/);
+  assert.equal(failure.status, 'blocked');
+  assert.equal(failure.code, 'PDOCS_COMMAND_FAILED');
+  return true;
+});
+assert.deepEqual(await readdir(child), []);
+assert.deepEqual(await Promise.all(artifacts.map(file => readFile(join(consumer, file)))), installedBytes);
 await access(join(consumer, '.product-docs/checkpoint-guide.md'));
 const checkpointTask = await pdocs(['run', 'create']);
 assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, [checkpointTask.run_id]);
@@ -106,7 +162,6 @@ async function stampCheckpointDraft(directory) {
 await stampCheckpointDraft(checkpointTask.task.allowed_output);
 await pdocs(['run', 'submit', checkpointTask.run_id]);
 assert.deepEqual((await pdocs(['checkpoint', 'show'])).pending_runs, []);
-await pdocs(['init', '--yes']);
 // 仅验证安装包的配置事务，不启动原生宿主，不生成或修改任何真实信任记录。
 for (const host of ['codex', 'claude']) {
   const sample = join(consumer, 'hook-fixture', host);
@@ -114,6 +169,17 @@ for (const host of ['codex', 'claude']) {
   await pdocs(['init', '--yes'], sample);
   const hooks = await pdocs(['hooks', 'install'], sample);
   assert.equal(hooks.native_verification, 'not_verified');
+  if (host === 'codex') {
+    // 回放旧安装的绝对入口、归属参数及 stdin 事件协议。
+    const replay = spawnSync(process.execPath, [cli, 'hook', '--owner', 'product-docs'], {
+      ...options, cwd: sample, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'candidate-replay', cwd: sample }),
+    });
+    assert.ifError(replay.error);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.deepEqual(JSON.parse(replay.stdout), { continue: true });
+    const callback = await readFile(join(sample, 'docs/product/provenance/hooks/native-events.jsonl'), 'utf8');
+    assert.equal(JSON.parse(callback).session_id, 'candidate-replay');
+  }
   await pdocs(['hooks', 'install'], sample);
   await pdocs(['hooks', 'remove'], sample);
   await assert.rejects(access(join(sample, host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json')));
@@ -178,7 +244,9 @@ assert.equal(await readFile(join(consumer, 'product-docs.lock.json'), 'utf8'), s
 assert.match(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), /保留已有开发规则/);
 assert.match(await readFile(join(consumer, 'CLAUDE.md'), 'utf8'), /保留已有业务约定/);
 await access(join(consumer, 'docs/product/manifest.json'));
-const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, package: metadata.name,
+const result = { schema_version: '1.0', status: 'passed', platform: process.platform, node: process.version, npm: npmVersion, package: metadata.name, package_version: metadata.version,
+  cli_compatibility: { commands: ['ontowick', 'pdocs'], help: 'shared', clean_doctor_exit: 1, initialized_doctor_exit: 0, child_init_without_input_exit: 1,
+    repeated_init_assets_identical: true, child_and_parent_assets_preserved: true, legacy_hook_replayed: true, native_host_started: false },
   archive, archive_sha256: hash(await readFile(archive)), installed_cli: cli, shrinkwrap_included: true, task_checkpoints: { run_id: checkpointTask.run_id, created_pending: true, submitted_removed: true, installed_guide_present: true, native_host_started: false }, traceability_links: { local_checked: localEvidenceLinks, immutable_source_links: immutableSourceLinks }, example_storyboard_checked: true, maintenance_rounds: rounds, maintenance_scope: '固定同一来源版本的两轮纯文案维护，源码版本差异另由来源与更新验收覆盖', records, products,
   limitations: ['本检查不在 CI 中调用模型或模拟宿主信任审核', 'Remotion 可选组合由单独的真实运行检查验收'] };
 await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n');

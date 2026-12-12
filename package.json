@@ -25,6 +25,7 @@
     "pptxgenjs": "4.0.1"
   },
   "bin": {
+    "ontowick": "dist/index.js",
     "pdocs": "dist/index.js"
   },
   "files": [
