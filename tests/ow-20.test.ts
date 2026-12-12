@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import warehouse from '../fixtures/ow-03/warehouse.json' with { type: 'json' };
+
+const entry = process.env.OW20_ENTRY ? resolve(process.env.OW20_ENTRY)
+  : fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const agreement = readFileSync(new URL('../fixtures/ow-03/agreement.md', import.meta.url));
+const ruleId = warehouse.records[2].id;
+const execute = promisify(execFile);
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+function project(t: TestContext, withKnowledge = true) {
+  const root = mkdtempSync(join(tmpdir(), '可恢复 任务-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.product-docs', 'inputs'), { recursive: true });
+  writeFileSync(join(root, 'agreement.md'), agreement);
+  writeFileSync(join(root, '.product-docs', 'local-only.mjs'), `
+    import { registerHooks } from 'node:module';
+    import { mock } from 'node:test';
+    mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-12T11:30:00Z') });
+    registerHooks({ resolve(name, context, next) {
+      if (['playwright', 'pptxgenjs', 'pdfjs-dist'].includes(name.split('/')[0])) throw new Error('此环境未安装 ' + name);
+      return next(name, context);
+    } });
+  `);
+  if (withKnowledge) {
+    input(root, 'knowledge', warehouse);
+    cli(root, 'knowledge', 'save');
+  }
+  return root;
+}
+
+function input(root: string, name: string, data: unknown) {
+  writeFileSync(join(root, '.product-docs', 'inputs', name + '.json'), JSON.stringify(data), 'utf8');
+}
+
+function cli(root: string, ...args: string[]) {
+  const result = spawnSync(process.execPath, command(root, ...args), { cwd: root, encoding: 'utf8', timeout: 15000 });
+  assert.ok(result.stdout, result.stderr);
+  const body = JSON.parse(result.stdout);
+  assert.equal(result.status, body.status === 'blocked' ? 1 : 0, result.stderr);
+  return body;
+}
+
+function command(root: string, ...args: string[]) {
+  return ['--import', pathToFileURL(join(root, '.product-docs', 'local-only.mjs')).href, entry, ...args, '--json'];
+}
+
+test('一个上下文返回任务身份、依据和下一步，并复用摘要及固定结果，不写知识', t => {
+  const root = project(t);
+  const before = readdirSync(join(root, '.product-docs'), { recursive: true });
+  const accepted = cli(root, 'knowledge', 'read', ruleId);
+  input(root, 'task-read-a', { summary: '继续调查普通仓上限' });
+  const first = cli(root, 'context', ruleId, '--task-id', 'read-a');
+  assert.equal(first.status, 'completed');
+  assert.equal(first.task_id, 'read-a');
+  assert.equal(first.scope.goal, ruleId);
+  assert.equal(first.scope.mode, 'read');
+  assert.equal(first.user_summary, '继续调查普通仓上限');
+  assert.equal(first.inputs.knowledge.revision, 1);
+  assert.equal(first.evidence[0].record.id, ruleId);
+  assert.equal(first.evidence[0].basis[0].path, 'agreement.md');
+  assert.deepEqual(first.pending, []);
+  assert.equal(first.next, null);
+  rmSync(join(root, '.product-docs', 'inputs', 'task-read-a.json'));
+  assert.deepEqual(cli(root, 'context', '--task-id', 'read-a'), first);
+  assert.deepEqual(readdirSync(join(root, '.product-docs'), { recursive: true })
+    .filter(path => !String(path).startsWith('tasks')), before);
+  assert.deepEqual(cli(root, 'knowledge', 'read', ruleId), accepted);
+});
+
+test('两会话各自固定输入，收尾核对显式结果，重跑原提交只读回原收据', async t => {
+  const root = project(t);
+  for (const id of ['session-a', 'session-b']) {
+    input(root, 'task-' + id, { mode: 'change', paths: [id + '.md'] });
+    writeFileSync(join(root, id + '.md'), id + ' 初始');
+  }
+  const contexts = await Promise.all(['session-a', 'session-b'].map(async id => {
+    const run = await execute(process.execPath, command(root, 'context', ruleId, '--task-id', id), { cwd: root });
+    return JSON.parse(run.stdout);
+  }));
+  assert.deepEqual(contexts.map(result => result.inputs.files), [
+    { 'session-a.md': sha('session-a 初始') }, { 'session-b.md': sha('session-b 初始') },
+  ]);
+  for (const id of ['session-a', 'session-b']) writeFileSync(join(root, id + '.md'), id + ' 已校验');
+  const request = {
+    checkpoint: 0, status: 'completed', summary: 'A 已校验',
+    files: { 'session-a.md': sha('session-a 已校验') },
+    checks: [{ path: 'session-a.md', expected: 'A 结果可读', actual: 'A 结果可读' }],
+  };
+  input(root, 'task-session-a.first', request);
+  const finish = async () => JSON.parse((await execute(process.execPath,
+    command(root, 'finish', 'session-a', '--attempt', 'first'), { cwd: root })).stdout);
+  const [result, duplicate] = await Promise.all([finish(), finish()]);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.checkpoint, 1);
+  assert.deepEqual(result, duplicate);
+  assert.deepEqual(result.changes, [{ path: 'session-a.md', before: sha('session-a 初始'), after: sha('session-a 已校验') }]);
+  assert.ok(!JSON.stringify(result).includes('session-b'));
+  assert.equal(cli(root, 'prepare', '--task-id', 'session-b').checkpoint, 0);
+  rmSync(join(root, '.product-docs', 'inputs', 'task-session-a.first.json'));
+  assert.deepEqual(await finish(), result);
+  assert.deepEqual(cli(root, 'context', '--task-id', 'session-a'), result);
+  input(root, 'task-session-a.first', { ...request, summary: '不同的提交' });
+  assert.equal(cli(root, 'finish', 'session-a', '--attempt', 'first').code, 'TASK_ATTEMPT_CONFLICT');
+});
+
+test('缺口交给宿主，只有核验结果齐全才完成，同一任务可从待决和受阻检查点继续', t => {
+  const root = project(t, false);
+  input(root, 'task-gap', { mode: 'change', paths: ['review.md'] });
+  const context = cli(root, 'context', '未建模的退货审批规则', '--task-id', 'gap');
+  assert.equal(context.status, 'needs_agent');
+  assert.equal(context.pending[0].code, 'EVIDENCE_REQUIRED');
+  assert.deepEqual(context.evidence, []);
+  assert.equal(context.next.action, 'locate');
+  const submit = (name: string, result: unknown) => {
+    input(root, 'task-gap.' + name, result);
+    return cli(root, 'finish', 'gap', '--attempt', name);
+  };
+  const decision = submit('decision', { checkpoint: 0, status: 'needs_user', summary: '审核按仓库还是按采购归属？' });
+  assert.equal(decision.status, 'needs_user');
+  assert.equal(decision.next.action, 'decision');
+  const blocked = submit('offline', { checkpoint: 1, status: 'blocked', summary: '原始审批表离线' });
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.checkpoint, 2);
+  const incomplete = submit('missing-proof', { checkpoint: 2, status: 'completed', summary: '已找到审批表' });
+  assert.equal(incomplete.status, 'needs_agent');
+  assert.ok(incomplete.pending.some((item: { code: string }) => item.code === 'TASK_VERIFICATION_REQUIRED'));
+  const verification = '原始审批表第 3 行：采购复核\n';
+  writeFileSync(join(root, 'review.md'), verification);
+  const complete = submit('checked', { checkpoint: 3, status: 'completed', summary: '原始审批表已核对',
+    files: { 'review.md': sha(verification) },
+    checks: [{ path: 'review.md', expected: '采购复核', actual: '采购复核' }] });
+  assert.equal(complete.status, 'completed');
+  assert.equal(complete.checkpoint, 4);
+  assert.deepEqual(complete.pending, []);
+  assert.equal(cli(root, 'finish', 'gap', '--attempt', 'decision').status, 'needs_user');
+  assert.equal(cli(root, 'prepare', '--task-id', 'gap').status, 'completed');
+});
+
+test('准备检测中断的安装事务，修复后同一任务恢复；旧依据续查保留复核待办', t => {
+  const root = project(t);
+  const journal = join(root, '.product-docs', 'install-journal.json');
+  writeFileSync(journal, '{}');
+  const preparation = cli(root, 'prepare');
+  assert.equal(preparation.status, 'blocked');
+  assert.equal(preparation.next.action, 'recover');
+  assert.equal(cli(root, 'context', ruleId, '--task-id', 'recover').status, 'blocked');
+  rmSync(journal);
+  assert.equal(cli(root, 'prepare', '--task-id', 'recover').status, 'completed');
+  writeFileSync(join(root, 'agreement.md'), '上限改成 8%，审批中\n');
+  const old = cli(root, 'context', '--task-id', 'recover');
+  assert.equal(old.status, 'needs_agent');
+  assert.equal(old.pending[0].code, 'TASK_UNATTRIBUTED_CHANGES');
+  const current = cli(root, 'context', ruleId, '--task-id', 'reconciled');
+  assert.equal(current.status, 'needs_agent');
+  assert.equal(current.source_review[0].path, 'agreement.md');
+  assert.ok(current.pending.some((item: { code: string }) => item.code === 'RECONCILE_REQUIRED'));
+});
+
+test('共享文件被另一会话覆盖时保留待办，曾固定的输入与知识版本保持可核对', t => {
+  const root = project(t);
+  input(root, 'task-overlap', { mode: 'change', paths: ['shared.md'] });
+  writeFileSync(join(root, 'shared.md'), '共同基线');
+  const original = cli(root, 'context', ruleId, '--task-id', 'overlap');
+  input(root, 'task-overlap', { mode: 'change', paths: ['other.md'] });
+  assert.equal(cli(root, 'context', ruleId, '--task-id', 'overlap').code, 'TASK_ID_CONFLICT');
+  writeFileSync(join(root, 'shared.md'), '另一会话的文件版本');
+  input(root, 'task-overlap.first', { checkpoint: 0, status: 'completed', summary: '准备提交自己的版本',
+    files: { 'shared.md': sha('自己的版本') },
+    checks: [{ path: 'shared.md', expected: '文件核验通过', actual: '文件核验通过' }] });
+  const receipt = cli(root, 'finish', 'overlap', '--attempt', 'first');
+  assert.equal(receipt.status, 'needs_agent');
+  assert.deepEqual(receipt.separate_pending, ['shared.md']);
+  assert.deepEqual(receipt.changes, []);
+  assert.deepEqual(receipt.inputs, original.inputs);
+  assert.equal(readFileSync(join(root, 'shared.md'), 'utf8'), '另一会话的文件版本');
+
+  const before = cli(root, 'context', ruleId, '--task-id', 'before-new-knowledge');
+  input(root, 'knowledge', { ...warehouse, base_digest: before.inputs.knowledge.digest, records: warehouse.records.map(record =>
+    record.id === ruleId ? { ...record, name: '更新后规则名', revision: 2 } : record) });
+  const publish = cli(root, 'knowledge', 'save');
+  assert.equal(publish.revision, 2, JSON.stringify(publish));
+  const after = cli(root, 'context', '--task-id', 'before-new-knowledge');
+  assert.equal(after.status, 'blocked');
+  assert.equal(after.pending[0].code, 'TASK_INPUT_CHANGED');
+  assert.deepEqual(after.inputs.knowledge, before.inputs.knowledge);
+  assert.deepEqual(after.evidence, before.evidence);
+});
+
+test('竞争同一个检查点时只接受一笔提交，并能从中断写入残留接续', async t => {
+  const root = project(t, false);
+  input(root, 'task-race', { mode: 'change' });
+  cli(root, 'context', '确认退货范围', '--task-id', 'race');
+  const journal = join(root, '.product-docs', 'tasks', 'race', 'checkpoints');
+  mkdirSync(journal);
+  writeFileSync(join(journal, '000000000001.json.interrupted.tmp'), '{');
+  for (const id of ['one', 'two']) {
+    input(root, 'task-race.' + id, { checkpoint: 0, status: 'needs_user', summary: id + '：等待确认退货范围' });
+  }
+  const replies = await Promise.all(['one', 'two'].map(async id => {
+    try {
+      const result = await execute(process.execPath, command(root, 'finish', 'race', '--attempt', id), { cwd: root });
+      return JSON.parse(result.stdout);
+    } catch (error) {
+      return JSON.parse((error as { stdout: string }).stdout);
+    }
+  }));
+  assert.deepEqual(replies.map(result => result.status).sort(), ['blocked', 'needs_user']);
+  assert.equal(replies.find(result => result.status === 'blocked').code, 'TASK_CHECKPOINT_CONFLICT');
+  assert.equal(cli(root, 'prepare', '--task-id', 'race').checkpoint, 1);
+  assert.deepEqual(readdirSync(journal).filter(name => name.endsWith('.json')), ['000000000001.json']);
+});

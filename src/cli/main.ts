@@ -52,6 +52,7 @@ export async function run(args: string[]) {
       '资料：validate | status；资料目录来自当前项目配置。',
       '迁移：migrate plan 只读预检旧版资料、来源与宿主资产。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
+      'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
       '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
@@ -86,6 +87,7 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'],
+      prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
       knowledge: ['--valid-at', '--known-at', '--conditions'],
@@ -141,6 +143,11 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'prepare': case 'context': case 'finish': {
+        const { orchestrateTask } = await import('../core/orchestration/task.ts');
+        result = await orchestrateTask(root, command, rest, option('--task-id'), option('--attempt'));
+        break;
+      }
       case 'migrate': {
         if (rest.length !== 1 || rest[0] !== 'plan') throw new Error('当前仅提供 migrate plan，只读取当前项目');
         const { planMigration } = await import('../core/migration/plan.ts');
