@@ -254,6 +254,7 @@ test('中断安装的原备份可核对时，原任务恢复后继续返回有�
 
   writeFileSync(journal, interrupted);
   writeFileSync(agents, '人工补充与两份记录不同');
+  writeFileSync(join(root, '.product-docs/install-manifest.json'), '人工保留的未知安装状态');
   const blocked = cli(root, 'context', '--task-id', task.task_id);
   assert.equal(blocked.status, 'blocked');
   assert.deepEqual(blocked.evidence, task.evidence);

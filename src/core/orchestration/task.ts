@@ -394,7 +394,13 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     }
     if (attempt !== undefined && recovery !== 'deferred') return report(await finish(root, context, attempt));
     const entries = await checkpoints(root, context);
-    return report(await currentReport(root, context, entries.at(-1)?.report));
+    const latest = entries.at(-1)?.report;
+    if (recovery === 'deferred') {
+      return report({ ...context, ...latest, status: 'blocked',
+        pending: [installationPending, ...(latest?.pending ?? context.pending).filter(item => item.code !== installationPending.code)],
+        next: next('recover') });
+    }
+    return report(await currentReport(root, context, latest));
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', (error as Error).message);
