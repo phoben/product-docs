@@ -1,6 +1,7 @@
 import { mkdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { digest, object } from '../../schema/knowledge.ts';
+import { artifactImpact } from '../artifacts/references.ts';
 import { readOptional, validSubmissionId, worktreePin } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
 
@@ -79,7 +80,20 @@ function registerQuestion(input: Record<string, unknown>, flow: Flow): Question 
     options: options.map(({ id, consequence }) => ({ id, consequence })), recommendation };
 }
 
-function run(db: DatabaseSync, worktree: string, action: string, id: string | undefined, input: Record<string, unknown>) {
+async function artifactNotices(root: string): Promise<Notice[] | undefined> {
+  const report = await artifactImpact(root);
+  if (!report || !('reminders' in report)) return;
+  return report.reminders.map(({ id, title, path, version, causes }) => {
+    const locations = [...new Set(causes.flatMap(({ chapter, page, scene }) => {
+      const location = [chapter, page && `第 ${page} 页`, scene && `第 ${scene} 个场景`].filter(Boolean).join(' ');
+      return location ? [location] : [];
+    }))];
+    const detail = locations.length ? `（${locations.join('、')}）` : '';
+    return { object: id, version, summary: `《${title}》${detail}（${path}）引用的规则或依据已变化，请复核。` };
+  });
+}
+
+function run(db: DatabaseSync, worktree: string, action: string, id: string | undefined, input: Record<string, unknown>, artifacts: Notice[]) {
   const response = db.prepare('SELECT answer FROM flow_answers WHERE worktree = ? AND key = ?');
   const applyAnswer = (question: Question) => {
     const option = response.get(worktree, question.key)?.answer;
@@ -197,7 +211,11 @@ function run(db: DatabaseSync, worktree: string, action: string, id: string | un
     flow.notices = flow.notices.filter(notice => notice.object !== object);
     flow.notices.push({ object, version, summary });
   } else if (action === 'close') {
-    notifications = flow.notices.filter(notice => deliver('impact', digest([notice.object, notice.version])));
+    const emitted = new Map<string, Notice>();
+    for (const notice of [...artifacts, ...flow.notices]) {
+      if (!emitted.has(notice.object) && deliver('impact', digest([notice.object, notice.version]))) emitted.set(notice.object, notice);
+    }
+    notifications = [...emitted.values()];
     if (!flow.notices.length) return { ...view(id, flow), notifications };
     flow.notices = [];
   }
@@ -206,10 +224,10 @@ function run(db: DatabaseSync, worktree: string, action: string, id: string | un
   return { ...view(id, flow), ...(step ? { step } : {}), ...(notifications ? { notifications } : {}) };
 }
 
-export async function flowCommand(root: string, args: string[], attempt?: string) {
+export async function flowCommand(root: string, args: string[], attempt?: string, includeArtifacts = false) {
   const [action, id] = args;
   if (!actions.has(action) || args.length > 2 || (id === undefined ? action !== 'status' : !validSubmissionId(id)) ||
-    attempt !== undefined && (!inputActions.has(action) || !validSubmissionId(attempt))) {
+    attempt !== undefined && (!inputActions.has(action) || !validSubmissionId(attempt)) || includeArtifacts && action !== 'close') {
     return blocked('FLOW_ARGUMENT_INVALID');
   }
   try {
@@ -229,6 +247,14 @@ export async function flowCommand(root: string, args: string[], attempt?: string
     if (action === 'start') await mkdir(await canonicalProjectPath(root, area), { recursive: true });
     const db = new DatabaseSync(file, { timeout: 15000 });
     try {
+      let artifacts: Notice[] = [];
+      if (includeArtifacts) {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'flows'").get() ||
+            !db.prepare('SELECT 1 FROM flows WHERE worktree = ? AND id = ?').get(worktree, id!)) return blocked('FLOW_NOT_FOUND');
+        const current = await artifactNotices(root);
+        if (!current) return blocked('FLOW_ARTIFACT_IMPACT_UNAVAILABLE');
+        artifacts = current;
+      }
       db.exec(action === 'status' ? 'BEGIN' : 'BEGIN IMMEDIATE');
       if (action === 'start') db.exec(`
         CREATE TABLE IF NOT EXISTS flows (
@@ -244,7 +270,7 @@ export async function flowCommand(root: string, args: string[], attempt?: string
       else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'flows'").get()) {
         return id ? blocked('FLOW_NOT_FOUND') : { status: 'completed', flows: [] };
       }
-      const result = run(db, worktree, action, id, input);
+      const result = run(db, worktree, action, id, input, artifacts);
       db.exec('COMMIT');
       return result;
     } finally { db.close(); }
