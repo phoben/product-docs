@@ -1,49 +1,27 @@
 import { performance } from 'node:perf_hooks';
-import { constants, lstatSync, readdirSync, watch, type FSWatcher } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { digest, exclusionReason, explicitlyIncluded, sourceScanRules } from '../../adapters/sources/selection.ts';
-import { gitOutput, gitWorkingScope } from '../../adapters/sources/git-objects.ts';
-import { readSnapshotText } from '../../adapters/sources/text.ts';
-import { documentationDirectory, sourceSettings } from '../config.ts';
+import { lstatSync, readdirSync, watch, type FSWatcher } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { exclusionReason } from '../../adapters/sources/selection.ts';
 import { canonicalProjectPath } from '../paths.ts';
-import { acquireWatchWriter, openWatchJournal, readSourceWatch, recordWatchGap, watchDirectory, type MergedChange } from './journal.ts';
+import { acquireWatchWriter, openWatchJournal, readSourceWatch, recordWatchGap, watchDirectory } from './journal.ts';
+import { isOutside, reconcileDirectoryFiles, reconcileWatch, slash, watchSources, type WatchSource } from './reconcile.ts';
 
 const quietMs = 800;
 const maximumMs = 1800;
-const slash = (path: string) => path.split(sep).join('/');
-const isOutside = (path: string) => path === '..' || path.startsWith('../') || isAbsolute(path);
-
-async function watchSources(root: string) {
-  const output = await documentationDirectory(root);
-  const settings = await sourceSettings(root);
-  const sources = [...new Map(settings.map(source => [source.path, source])).values()];
-  const generated = [output, ...['.product-docs', 'docs/knowledge/revisions', 'docs/knowledge/content'].map(path => resolve(root, path))];
-  return Promise.all(sources.map(async ({ path, includeDirectories }) => {
-    const rules = sourceScanRules(path, { includeDirectories, excludeDirectories: generated });
-    const generatedParents = new Set<string>();
-    for (const directory of rules.excluded_directories) {
-      for (let slash = directory.indexOf('/'); slash !== -1; slash = directory.indexOf('/', slash + 1)) {
-        generatedParents.add(directory.slice(0, slash));
-      }
-    }
-    return { path, id: digest(path), git: Boolean(await gitWorkingScope(path)), rules, generatedParents };
-  }));
-}
-
-type Source = Awaited<ReturnType<typeof watchSources>>[number];
+const auditMs = 5000;
+const retryMs = [0, 100, 250];
 type Journal = Awaited<ReturnType<typeof openWatchJournal>>;
-const configFiles = new Set(['.gitignore', 'product-docs.config.json']);
 
-function excluded(source: Source, path: string, directory = false) {
+function excluded(source: WatchSource, path: string, directory = false) {
   return exclusionReason(path, source.rules.excluded_directories, source.rules.included_directories, directory);
 }
 
 // 首次生成资料会创建父目录。仅由受管子目录组成的父目录不属于来源变化。
-function containsSource(source: Source, path: string, metadataOnly = false): boolean {
+function containsSource(source: WatchSource, path: string, metadataOnly = false): boolean {
   if (!source.generatedParents.has(path)) return true;
-  const absolute = resolve(source.path, path);
   try {
+    const absolute = resolve(source.path, path);
     if (!lstatSync(absolute).isDirectory()) return true;
     if (metadataOnly) return false;
     return readdirSync(absolute, { withFileTypes: true }).some(entry => {
@@ -53,40 +31,15 @@ function containsSource(source: Source, path: string, metadataOnly = false): boo
   } catch { return true; }
 }
 
-async function mergeObservation(source: Source | undefined, change: ReturnType<Journal['unmerged']>[number],
-  selected: ReadonlySet<string> | undefined): Promise<MergedChange> {
-  const result = (state: MergedChange['state'], sha256: string | null = null) => ({ ...change, state, sha256 });
-  if (!source || change.path === '.' || configFiles.has(change.path.split('/').at(-1)!)) return result('scope');
-  try {
-    const raw = resolve(source.path, change.path);
-    if ((await lstat(raw)).isSymbolicLink()) return result('excluded');
-    const path = await canonicalProjectPath(source.path, change.path);
-    const info = await lstat(path);
-    if (excluded(source, change.path, info.isDirectory())) return result('excluded');
-    const listed = info.isDirectory() ? selected?.has(change.path + '/') : selected?.has(change.path);
-    if (selected && !listed && !explicitlyIncluded(change.path, source.rules.included_directories, info.isDirectory())) return result('excluded');
-    if (info.isDirectory()) return result('scope');
-    if (!info.isFile()) return result('excluded');
-    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    try {
-      if (!(await handle.stat()).isFile()) return result('scope');
-      const file = await readSnapshotText(change.path, handle.createReadStream({ autoClose: false }));
-      return file ? result('present', file.hash) : result('excluded');
-    } finally { await handle.close(); }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result('removed');
-    return result('scope');
-  }
-}
-
 export async function watchProject(root: string, emit: (value: unknown) => void) {
   root = await canonicalProjectPath(root, '.');
   await watchDirectory(root);
   const release = await acquireWatchWriter(root);
   if (!release) return { status: 'blocked', code: 'WATCH_WRITER_ACTIVE', message: '当前工作树已有监听写入者' };
-  const watchers: FSWatcher[] = [];
+  const subscriptions = new Map<string, { source: WatchSource; watcher: FSWatcher }>();
   let journal: Journal | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let audit: NodeJS.Timeout | undefined;
   let active: Promise<void> | undefined;
   let first = 0, last = 0;
   let stopping = false;
@@ -97,58 +50,28 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
   const stop = () => {
     stopping = true;
     clearTimeout(timer);
-    for (const watcher of watchers) watcher.close();
+    clearInterval(audit);
     finish();
   };
   const fail = (code: string) => {
-    if (!reason) {
-      reason = code;
-      gapWrite = recordWatchGap(root, code).catch(() => undefined);
-    }
+    reason ??= code;
+    gapWrite ??= recordWatchGap(root, code).catch(() => undefined);
     stop();
   };
   const eof = () => stop();
   try {
     journal = await openWatchJournal(root);
     const log = journal;
-    const sources = await watchSources(root);
-    const byId = new Map(sources.map(source => [source.id, source]));
+    log.pending();
+    log.start();
 
-    async function flush() {
-      const { sequence, merged_sequence } = log.window();
-      if (sequence === merged_sequence) return;
-      const changes = log.unmerged(merged_sequence, sequence);
-      const selected = new Map<string, Set<string>>();
-      for (const id of new Set(changes.map(change => change.source))) {
-        const source = byId.get(id);
-        if (!source?.git) continue;
-        const files = (await gitOutput(source.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']))
-          .split('\0').filter(Boolean);
-        const paths = new Set(files);
-        for (const file of files) {
-          for (let slash = file.indexOf('/'); slash !== -1; slash = file.indexOf('/', slash + 1)) paths.add(file.slice(0, slash + 1));
-        }
-        selected.set(id, paths);
-      }
-      const merged = [];
-      for (const change of changes) merged.push(await mergeObservation(byId.get(change.source), change, selected.get(change.source)));
-      log.merge(merged_sequence, sequence, merged);
-    }
-
-    function schedule() {
-      clearTimeout(timer);
-      if (stopping || active || !first) return;
-      timer = setTimeout(() => {
-        first = 0;
-        active = flush().catch(() => fail('WATCH_MERGE_FAILED')).finally(() => { active = undefined; schedule(); });
-      }, Math.max(0, Math.min(last + quietMs, first + maximumMs) - performance.now()));
-    }
-
-    for (const source of sources) {
-      watchers.push(watch(source.path, { recursive: true }, (kind, filename) => {
+    function observe(key: string, source: WatchSource) {
+      const subscription = { source, watcher: watch(source.path, { recursive: key !== 'config' }, (kind, filename) => {
         if (stopping) return;
         try {
+          const { source } = subscription;
           const path = filename ? slash(relative(source.path, resolve(source.path, filename))) : '.';
+          if (key === 'config' && path !== 'product-docs.config.json' && path !== '.') return;
           if (!path || isOutside(path) || excluded(source, path) || !containsSource(source, path, kind === 'change')) return;
           const projectPath = slash(relative(root, resolve(source.path, path)));
           if (projectPath === 'product-docs.lock.json') return;
@@ -157,24 +80,104 @@ export async function watchProject(root: string, emit: (value: unknown) => void)
           first ||= last;
           schedule();
         } catch { fail('WATCH_JOURNAL_WRITE_FAILED'); }
-      }).on('error', () => fail('WATCH_OBSERVER_FAILED')));
+      }) };
+      subscription.watcher.on('error', () => {
+        if (subscriptions.get(key) !== subscription) return;
+        subscriptions.delete(key);
+        subscription.watcher.close();
+        try {
+          log.failed('WATCH_OBSERVER_FAILED');
+          run(true);
+        } catch { fail('WATCH_JOURNAL_WRITE_FAILED'); }
+      });
+      return subscription;
     }
-    if (log.window().started) await recordWatchGap(root, 'WATCH_RECONCILE_REQUIRED');
-    log.start();
-    first = last = performance.now();
-    schedule();
+
+    function subscribe(sources: WatchSource[]) {
+      // 配置位于项目根目录。项目不在来源范围时仍订阅其配置变化。
+      const plan = new Map(sources.map(source => [source.id, source]));
+      if (!sources.some(source => source.path === root)) {
+        plan.set('config', { path: root, id: 'config', rules: {
+          version: '3', excluded_directories: [], included_directories: [],
+        }, generatedParents: new Set() });
+      }
+      for (const [key, source] of plan) {
+        const existing = subscriptions.get(key);
+        if (existing) existing.source = source;
+        else subscriptions.set(key, observe(key, source));
+      }
+      for (const [key, entry] of subscriptions) {
+        if (!plan.has(key)) {
+          entry.watcher.close();
+          subscriptions.delete(key);
+        }
+      }
+    }
+
+    async function reconcile(full: boolean) {
+      let code = 'WATCH_RECONCILE_FAILED';
+      for (const wait of retryMs) {
+        if (wait) await delay(wait);
+        if (reason) return;
+        code = 'WATCH_RECONCILE_FAILED';
+        try {
+          const sources = await watchSources(root);
+          code = 'WATCH_OBSERVER_FAILED';
+          if (!stopping) subscribe(sources);
+          code = 'WATCH_RECONCILE_FAILED';
+          const expected = subscriptions.size;
+          const verifySubscription = () => {
+            if (reason || subscriptions.size !== expected) {
+              code = reason ?? 'WATCH_OBSERVER_FAILED';
+              throw new Error('扫描期间监听失效');
+            }
+          };
+          if (!full && await reconcileDirectoryFiles(root, log, sources, verifySubscription)) return;
+          await reconcileWatch(root, log, sources, verifySubscription);
+          return;
+        } catch { if (!reason) log.failed(code); }
+      }
+      // 本轮耗尽预算后保留缺口，由下一次重连或查询触发复查。
+      reason ??= code;
+      stop();
+    }
+
+    function run(full: boolean) {
+      if (stopping || active) return;
+      clearTimeout(timer);
+      first = 0;
+      active = reconcile(full).catch(() => fail('WATCH_JOURNAL_WRITE_FAILED')).finally(() => {
+        active = undefined;
+        schedule();
+      });
+    }
+
+    function schedule() {
+      clearTimeout(timer);
+      if (stopping || active || !first) return;
+      timer = setTimeout(() => run(false), Math.max(0, Math.min(last + quietMs, first + maximumMs) - performance.now()));
+    }
+
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     process.stdin.once('end', eof).resume();
+    run(true);
+    await active;
     const ready = await readSourceWatch(root);
-    emit({ ...ready, quiet_ms: quietMs, maximum_ms: maximumMs });
+    emit({ ...ready, quiet_ms: quietMs, maximum_ms: maximumMs, audit_ms: auditMs });
+    // 启动阶段无法建立订阅时让宿主立即收到降级结果，并由下次调用恢复。
+    if (ready.compensation !== 'complete') stop();
+    else if (!stopping) audit = setInterval(() => run(true), auditMs);
     await stopped;
     await active;
-    if (!reason) await flush();
+    if (!reason && log.window().sequence > log.window().merged_sequence) {
+      await reconcileWatch(root, log, await watchSources(root)).catch(() => log.failed('WATCH_RECONCILE_FAILED'));
+    }
   } catch {
-    fail(journal ? 'WATCH_OBSERVER_FAILED' : 'WATCH_JOURNAL_UNAVAILABLE');
+    fail(journal ? 'WATCH_JOURNAL_WRITE_FAILED' : 'WATCH_JOURNAL_UNAVAILABLE');
   } finally {
     stop();
+    for (const { watcher } of subscriptions.values()) watcher.close();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
     process.stdin.removeListener('end', eof).pause();

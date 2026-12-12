@@ -38,42 +38,46 @@ export function sourceVersion(snapshot: LocalSnapshot) {
   };
 }
 
-async function stagedChanges(root: string, rules: SnapshotScanRules, excluded: Exclusion[], unavailable: Exclusion[]) {
-  const delta = await gitOutput(root, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', '--relative', '-z', '--']);
+async function stagedChanges(root: string, rules: SnapshotScanRules, excluded: Exclusion[], unavailable: Exclusion[], signal?: AbortSignal) {
+  const delta = await gitOutput(root, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', '--relative', '-z', '--'], signal);
   const pairs = delta ? delta.slice(0, -1).split('\0') : [];
   const staged: StagedChange[] = [];
   for (let index = 0; index < pairs.length; index += 2) {
+    signal?.throwIfAborted();
     const [oldMode, mode, oldObject, object, status] = pairs[index].slice(1).split(' ');
     const path = pairs[index + 1];
     const reason = exclusionReason(path, rules.excluded_directories, rules.included_directories);
     if (reason) { excluded.push({ path, reason }); continue; }
     if (status === 'U') { unavailable.push({ path, reason: 'Git 暂存区存在未解决冲突' }); continue; }
     try {
-      const file = mode.startsWith('100') ? await readGitText(root, object, path) : undefined;
+      const file = mode.startsWith('100') ? await readGitText(root, object, path, signal) : undefined;
       if (file) staged.push({ path, file });
-      else if (oldMode.startsWith('100') && await readGitText(root, oldObject, path)) staged.push({ path });
+      else if (oldMode.startsWith('100') && await readGitText(root, oldObject, path, signal)) staged.push({ path });
       else excluded.push({ path, reason: '暂存项为二进制、符号链接或子模块' });
     } catch { unavailable.push({ path, reason: 'Git 暂存区对象无法读取' }); }
   }
   return staged.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export async function captureLocalSource(directory: string, sourceId = `source_${randomUUID()}`, options: SourceScanOptions = {}): Promise<LocalSnapshot> {
+export async function captureLocalSource(directory: string, sourceId = `source_${randomUUID()}`,
+  options: SourceScanOptions & { signal?: AbortSignal } = {}): Promise<LocalSnapshot> {
+  const { signal } = options;
   const root = await realpath(directory);
   if (!(await lstat(root)).isDirectory()) throw new Error('代码来源必须是目录');
   const scan_rules = sourceScanRules(root, options);
   const legacy = scan_rules.version === '2';
   async function scan() {
-    const source_scope = await gitWorkingScope(root);
+    signal?.throwIfAborted();
+    const source_scope = await gitWorkingScope(root, signal);
     let commit: string | null = null;
     if (source_scope && (!legacy || source_scope === '.')) {
-      commit = (await gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(error => {
+      commit = (await gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal).catch(error => {
         if (error.code === 1) return '';
         throw error;
       })).trim() || null;
     }
     const selected = !legacy && source_scope
-      ? new Set((await gitOutput(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--'])).split('\0').filter(Boolean))
+      ? new Set((await gitOutput(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--'], signal)).split('\0').filter(Boolean))
       : undefined;
     const parents = new Set<string>();
     for (const path of selected ?? []) {
@@ -83,6 +87,7 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
     const excluded: Exclusion[] = [];
     const unavailable: Exclusion[] = [];
     async function visit(path: string) {
+      signal?.throwIfAborted();
       let entries;
       try { entries = await readdir(path, { withFileTypes: true }); }
       catch (error) {
@@ -95,6 +100,7 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
         return;
       }
       for (const item of entries) {
+        signal?.throwIfAborted();
         const absolute = join(path, item.name);
         const relativePath = relative(root, absolute).split(sep).join('/');
         const reason = exclusionReason(relativePath, scan_rules.excluded_directories, scan_rules.included_directories, item.isDirectory());
@@ -119,13 +125,13 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
             const info = await lstat(absolute);
             if (!info.isFile()) throw new Error('扫描期间文件类型变化');
             if (info.size > 1024 * 1024) { excluded.push({ path: relativePath, reason: '文件超过首版 1 MiB 读取预算' }); continue; }
-            const bytes = await readFile(absolute);
+            const bytes = await readFile(absolute, { signal });
             if (!bytes.includes(0)) file = { path: relativePath, hash: digest(bytes), size: bytes.length, content: bytes.toString('utf8') };
           } else {
             const handle = await open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
             try {
               if (!(await handle.stat()).isFile()) throw new Error('扫描期间文件类型变化');
-              file = await readSnapshotText(relativePath, handle.createReadStream({ autoClose: false }));
+              file = await readSnapshotText(relativePath, handle.createReadStream({ autoClose: false, signal }));
             } finally { await handle.close(); }
           }
         } catch (error) {
@@ -138,7 +144,8 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
       }
     }
     await visit(root);
-    const staged = !legacy && source_scope ? await stagedChanges(root, scan_rules, excluded, unavailable) : [];
+    const staged = !legacy && source_scope ? await stagedChanges(root, scan_rules, excluded, unavailable, signal) : [];
+    signal?.throwIfAborted();
     files.sort((a, b) => a.path.localeCompare(b.path));
     excluded.sort((a, b) => a.path.localeCompare(b.path));
     unavailable.sort((a, b) => a.path.localeCompare(b.path));

@@ -188,16 +188,18 @@ test('进程强退后下个进程取得写入权，已落盘序号继续增长',
       await writeFile(join(root, 'agreement.md'), '上限 8%\n');
       before = await poll(() => cli(root, 'watch', 'status'), state => state.sequence > 0);
     } finally { await writer.kill(); }
-    assert.equal((await cli(root, 'locate', rule)).source_check.status, 'unknown');
+    const compensated = await cli(root, 'locate', rule);
+    assert.equal(compensated.source_check.status, 'review_required');
+    assert.equal(compensated.source_check.compensation, 'complete');
     const replacement = await start(root);
     try {
       assert.ok(replacement.ready.sequence >= before.sequence);
       await writeFile(join(root, 'agreement.md'), agreement);
       await poll(() => cli(root, 'watch', 'status'), state => state.sequence > replacement.ready.sequence);
       const result = await cli(root, 'locate', rule);
-      assert.equal(result.source_check.status, 'degraded');
-      assert.equal(result.source_check.code, 'WATCH_RECONCILE_REQUIRED');
-      assert.deepEqual(result.reconciliation.changes, []);
+      assert.equal(result.source_check.compensation, 'complete');
+      assert.equal(result.source_check.status, 'checked');
+      assert.deepEqual(result.reconciliation?.changes ?? [], []);
     } finally { await replacement.stop(); }
   });
 });
@@ -216,19 +218,19 @@ test('变化日志写失败可见降级；宿主使用任务入口时必须收�
         assert.equal(stopped.code, 'WATCH_JOURNAL_WRITE_FAILED');
       } finally { storage.close(); }
       const answer = await cli(root, 'locate', rule);
-      assert.equal(answer.source_check.status, 'degraded');
-      assert.equal(answer.source_check.code, 'WATCH_JOURNAL_WRITE_FAILED');
+      assert.equal(answer.source_check.status, 'review_required');
+      assert.equal(answer.source_check.compensation, 'complete');
       assert.equal(answer.reconciliation.status, 'review_required');
       const context = await cli(root, 'context', rule, '--task-id', 'watch-failure');
-      assert.equal(context.source_check.status, 'degraded');
+      assert.equal(context.source_check.status, 'review_required');
       assert.equal(context.status, 'needs_agent');
       assert.ok(context.pending.some(({ code }: { code: string }) => code === 'RECONCILE_REQUIRED'));
       const restarted = await start(root);
       try {
-        assert.equal(restarted.ready.status, 'degraded');
+        assert.equal(restarted.ready.status, 'listening');
         await writeFile(join(root, 'agreement.md'), '上限 8%\n');
         const recovered = await poll(() => cli(root, 'watch', 'status'), state => state.sequence > 0);
-        assert.equal(recovered.status, 'degraded');
+        assert.equal(recovered.status, 'listening');
       } finally { await restarted.stop(); }
     } finally { await writer.stop(); }
   });
