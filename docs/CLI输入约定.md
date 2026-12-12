@@ -14,6 +14,9 @@
 | progress | progress.json | 原带依据的进度请求 |
 | verify --runner web/cli/http | verify.json | 对应执行器的流程请求；网页证据自动放入 .product-docs/evidence |
 | audit | audit.json | 独立业务范围清单，沿用审计器格式 |
+| inventory save candidates / expected / questions | inventory.json | 分别保存候选清单、应有对象和能力问题 |
+| inventory read 类别 范围 [修订] | 无 | 读回指定修订，默认读取该清单的最新修订 |
+| inventory audit 范围 [问题集修订] | knowledge.json | 使用问题集关联的两份固定清单，只读核对 2.0 知识候选 |
 | build --format pptx | course.json | 课程定义 |
 | build --format video | storyboard.json | 视频分镜定义 |
 | video-impact --changed 编号列表 | storyboard.json | 同一分镜定义 |
@@ -37,6 +40,19 @@
 ```
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
+
+## 独立盘点
+
+`inventory.json` 每次只提交一份清单。三份清单都填写范围编号 `scope`（小写字母、数字和连字符）和 `base_digest`（该清单上次的摘要，首次为 `null`）。保存后可从资料目录的 `inventory/` 或 `inventory read` 找回修订。基于过期摘要的写入会停止，现有修订可继续读回。
+
+- `candidates` 提供 `run_id`、`views`、`clues`、`unavailable_sources`。每项视角用 `{view, status, reason}` 登记，八项分别为 `menu`、`permission`、`interface`、`configuration`、`background`、`test`、`requirement`、`runtime`。状态可填 `inspected`、`not_applicable` 或 `unreachable`。不可达来源用 `{source_id, reason}` 登记，整份来源从未取得时也登记一个稳定的本地编号。
+- 每条 `clue` 填写 `id, view, source_id, path, locator, note, disposition, reason`。用来源内相对文件路径，`locator` 填固定正文内可查到的一段原文。纳入用 `included`，排除用 `excluded`。合并用 `merged` 并用 `into` 指向归并后的候选编号。待业务负责人决定用 `pending`，另填 `owner_question`。由需求、摘要等材料转述的线索可用 `derived_from` 数组链接原始线索编号。
+- `expected` 填写 `candidates_revision` 和 `targets`。每个对象写 `{id, key, kind, clue_id}`，分别是稳定对象编号、业务键、预期类型和纳入候选的编号。一项能力可登记多个应有对象。
+- `questions` 填写 `expected_revision` 和 `questions`。每题写 `id, revision, domain, target_keys, role, prompt, prerequisites, model_versions, expected, required_clues, forbidden_inferences, variants`。适用对象和所需线索分别用业务键及线索编号数组，前置数据、禁止推断及变体为字符串数组，版本为名称到版本号的对象。暂未制定问题时可保存空数组。问题集及其答案只用于验收。
+
+审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按所有登记来源计算，含完全不可达和正文只恢复了部分的来源。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
+
+报告固定三份清单的修订、摘要及当次知识候选的摘要。默认读最新问题集。其引用落后于候选清单或应有对象时，返回 `stale: true`。重现历史报告可指定原问题集修订并提供同一知识候选。若固定任务的正文遗失，审计保留原分母并标出受影响的原件及其派生线索；恢复对应内容摘要后，可用相同输入重跑。
 
 ## 固定来源与恢复任务
 

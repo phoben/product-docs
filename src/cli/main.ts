@@ -58,6 +58,7 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检旧版资料、来源与宿主资产。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       '维护：impact | progress | update | recover-update <事务编号> | audit',
+      '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
       '依赖：deps probe | deps plan <能力> | deps prepare site|ego|video | deps inspect|upgrade|repair|rollback|uninstall|recover site|video',
@@ -139,6 +140,14 @@ export async function run(args: string[]) {
         if (rest.length !== 1 || rest[0] !== 'plan') throw new Error('当前仅提供 migrate plan，只读取当前项目');
         const { planMigration } = await import('../core/migration/plan.ts');
         result = await planMigration(root);
+        break;
+      }
+      case 'inventory': {
+        const { saveInventory, readInventory, auditInventory } = await import('../core/inventory.ts');
+        if (rest[0] === 'save' && rest.length === 2) result = await saveInventory(root, rest[1], await readInput('inventory'));
+        else if (rest[0] === 'read' && (rest.length === 3 || rest.length === 4)) result = await readInventory(root, rest[1], rest[2], rest[3]);
+        else if (rest[0] === 'audit' && (rest.length === 2 || rest.length === 3)) result = await auditInventory(root, rest[1], await readInput('knowledge'), rest[2]);
+        else throw new Error('请按 --help 指定独立盘点命令、范围和修订');
         break;
       }
       case 'knowledge': {
@@ -387,6 +396,8 @@ export async function run(args: string[]) {
       if (value.registered_platforms) console.log(`当前已登记平台：${names(value.registered_platforms) || '无'}`);
       if (value.hooks_review_required?.length) console.log(`请在 ${names(value.hooks_review_required)} 中按原生规则审核新的 Hook 定义。`);
       if (value.retained?.length) console.log(`已保留用户修改：\n${value.retained.join('\n')}`);
+    } else if (command === 'inventory' && rest[0] === 'audit' && !json) {
+      console.log(JSON.stringify(result, (key, value: unknown) => key === 'ratio' && value === null ? '未定义' : value, 2));
     } else console.log(json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
     if (['blocked', 'failed', 'conflict'].includes((result as { status?: string }).status ?? '')) process.exitCode = 1;
   } catch (error) {
