@@ -72,6 +72,10 @@ const installed = join(consumer, 'node_modules', metadata.name);
 const cli = join(installed, 'dist/index.js');
 const shrinkwrap = JSON.parse(await readFile(join(installed, 'npm-shrinkwrap.json'), 'utf8'));
 assert.deepEqual(shrinkwrap.packages[''].bin, metadata.bin);
+for (const name of ['playwright', 'playwright-core', 'pptxgenjs']) {
+  await assert.rejects(access(join(consumer, 'node_modules', name)), { code: 'ENOENT' });
+  await assert.rejects(access(join(installed, 'node_modules', name)), { code: 'ENOENT' });
+}
 const binDirectory = join(consumer, 'node_modules/.bin');
 const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
 async function installedCommand(name, args, cwd = consumer) {
@@ -184,6 +188,9 @@ for (const host of ['codex', 'claude']) {
   await pdocs(['hooks', 'remove'], sample);
   await assert.rejects(access(join(sample, host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json')));
 }
+// 先验收纯核心，再为成品验证显式准备同版本的制作依赖。
+await run(process.execPath, [npm, 'install', '--save-exact', '--ignore-scripts', '--no-fund',
+  `playwright@${metadata.devDependencies.playwright}`, `pptxgenjs@${metadata.devDependencies.pptxgenjs}`], consumer);
 await cp(join(installed, 'examples/generated-web'), join(consumer, 'docs/product'), { recursive: true });
 await pdocs(['validate']);
 const docs = join(consumer, 'docs/product');

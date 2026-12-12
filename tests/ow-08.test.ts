@@ -23,7 +23,7 @@ async function fixture(t: import('node:test').TestContext, parent: string) {
   const root = await mkdtemp(join(tmpdir(), parent));
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, '旧 项目');
-  await initialize(project, { docsDir: docs, sources: ['本地 来源', '共同 仓库'], hosts: ['codex', 'claude'] });
+  await initialize(project, { docsDir: docs, sources: ['本地 来源', '共同 仓库'], hosts: ['codex', 'claude'], artifactSkills: true });
   await cp(example, join(project, docs), { recursive: true });
   return { root, project };
 }

@@ -49,7 +49,7 @@ for (const host of ['codex', 'claude'] as const) test(`${host} 与 Trellis、Mat
       await mkdir(join(root, file, '..'), { recursive: true });
       await writeFile(join(root, file), text);
     }
-    await initialize(root, { host });
+    await initialize(root, { host, artifactSkills: true });
     const rules = host === 'codex' ? 'AGENTS.md' : 'CLAUDE.md';
     const directory = host === 'codex' ? '.agents' : '.claude';
     const installedRules = await readFile(join(root, rules), 'utf8');
