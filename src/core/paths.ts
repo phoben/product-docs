@@ -23,8 +23,20 @@ export async function canonicalPath(candidate: string): Promise<string> {
 /** 短文件名、长文件名和大小写别名先统一到物理路径，再判定项目归属。 */
 export async function canonicalProjectPath(project: string, candidate: string): Promise<string> {
   const root = await canonicalPath(project);
-  const target = await canonicalPath(isAbsolute(candidate) ? candidate : resolve(root, candidate));
+  const requested = isAbsolute(candidate) ? candidate : resolve(root, candidate);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const target = await canonicalPath(requested);
+    if (containsPath(root, target)) return target;
+
+    // NTFS 可能把正在删除的句柄报告为卷根下的内部路径。重新检查原路径，不使用该内部路径。
+    const deleted = process.platform === 'win32' && containsPath(root, requested) &&
+      /^\$Extend\\\$Deleted\\[0-9a-f]{24}(?:\\|$)/i.test(relative(parse(root).root, target));
+    if (!deleted) throw new Error('目标路径须位于项目内');
+  }
+  throw Object.assign(new Error('项目路径正在删除，请重试'), { code: 'ENOENT' });
+}
+
+function containsPath(root: string, target: string) {
   const nested = relative(root, target);
-  if (nested === '..' || nested.startsWith(`..${sep}`) || isAbsolute(nested)) throw new Error('目标路径须位于项目内');
-  return target;
+  return nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
 }
