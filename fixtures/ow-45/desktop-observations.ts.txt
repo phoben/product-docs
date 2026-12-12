@@ -1,0 +1,93 @@
+    const observe = async (expression: string) => window.webContents.executeJavaScript(expression)
+    async function waitFor(description: string, expression: string) {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const value = await observe(expression)
+        if (value) return value
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      throw new Error(`未观察到${description}`)
+    }
+    async function click(selector: string) {
+      const query = 'document.querySelector(' + JSON.stringify(selector) + ')'
+      await waitFor(selector, query + '?.getClientRects().length')
+      await observe(query + '.click()')
+    }
+    async function picture(name: string) {
+      await Promise.race([
+        observe('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'),
+        new Promise(resolve => setTimeout(resolve, 250)),
+      ])
+      const debuggerSession = window.webContents.debugger
+      debuggerSession.attach('1.3')
+      let bytes: Buffer
+      try {
+        const { data } = await debuggerSession.sendCommand('Page.captureScreenshot', { format: 'png', fromSurface: true })
+        bytes = Buffer.from(data, 'base64')
+      } finally {
+        debuggerSession.detach()
+      }
+      assert(bytes.length > 0, '窗口截图为空')
+      writeFileSync(path.join(exportDir, name + '.png'), bytes)
+      return createHash('sha256').update(bytes).digest('hex')
+    }
+    const date = 'document.querySelector(".date-range-capsule-label")?.textContent?.trim()'
+    const initial = await waitFor('日期控件', date)
+    assert(!process.argv.includes('--expect-old-prd') || initial.startsWith('今天'), `旧 PRD 预期今天，窗口显示${initial}`)
+    assert(initial === '近 7 天', '启动日期不是近 7 天')
+    const groupButton = '[role="button"][aria-label="验收样本分组"]'
+    await waitFor('分组数据', 'Boolean(document.querySelector(' + JSON.stringify(groupButton) + '))')
+    const initialWindow = await picture('initial')
+
+    await click('button[aria-label="分享当前范围"]')
+    await waitFor('分享用量及海报', 'Boolean(document.querySelector(\'[role="dialog"][aria-label="分享用量"] .share-poster-sheet svg\'))')
+    const shareWindow = await picture('share')
+    await click('button[aria-label="关闭分享"]')
+    await waitFor('分享窗口关闭', '!document.querySelector(\'[role="dialog"][aria-label="分享用量"]\')')
+
+    async function exportBook(index: number, scope: string, from: string, total: number, tools: string[]) {
+      await waitFor(scope, 'document.querySelector("main h1")?.textContent?.trim() === ' + JSON.stringify(scope))
+      await waitFor('筛选刷新完成', '!document.querySelector(".date-range-capsule.is-pending")')
+      await clickExport(window)
+      const file = await waitForFile(index)
+      const sheets = readBook(file)
+      const summary = sheets.find(sheet => sheet.name === '汇总')
+      assert(summary?.rows[0]?.[0] === scope, '工作簿标题与选中范围不同')
+      assert(sheetValue(sheets, '汇总', '范围') === scope, '工作簿范围与选中范围不同')
+      assert(sheetValue(sheets, '汇总', '开始日期') === from, '工作簿开始日期不符')
+      assert(sheetValue(sheets, '汇总', '结束日期') === today, '工作簿结束日期不符')
+      const actual = sheetValue(sheets, '汇总', '总量')
+      assert(actual === total, `工作簿总量应为 ${total}，实际 ${actual}`)
+      const actualTools = [...new Set(detailRows(sheets).filter(row => row[0] === '工具').map(row => row[1]))].sort()
+      assert(JSON.stringify(actualTools) === JSON.stringify(tools), '工作簿包含不符范围的工具明细：' + actualTools)
+      return { scope, from, to: today, total, tools: actualTools, sheets: sheets.map(sheet => sheet.name),
+        bytes: statSync(file).size, sha256: hashFile(file) }
+    }
+
+    const weekStart = calendarDay(new Date(Date.parse(occurredAt) - 6 * 86400000).toISOString(), 'Asia/Shanghai')
+    await click(groupButton)
+    const group = await exportBook(0, '验收样本分组', weekStart, 219, ['Claude Code', 'Codex'])
+    const projectButton = '[role="button"][aria-label="样本项目"]'
+    if (!(await observe('document.querySelector(' + JSON.stringify(projectButton) + ')?.getClientRects().length'))) {
+      await click('button[aria-label="展开验收样本分组"]')
+    }
+    await click(projectButton)
+    const project = await exportBook(1, '样本项目', weekStart, 110, ['Codex'])
+
+    await click(groupButton)
+    await waitFor('分组页面', 'document.querySelector("main h1")?.textContent?.trim() === "验收样本分组"')
+    await click('.date-range-capsule-picker input')
+    await waitFor('今天快捷项', '[...document.querySelectorAll(".ant-picker-presets li")].some(node => node.textContent?.trim() === "今天")')
+    await observe('[...document.querySelectorAll(".ant-picker-presets li")].find(node => node.textContent?.trim() === "今天").click()')
+    const todayLabel = await waitFor('今天选中', `(${date})?.startsWith('今天') && (${date})`)
+    const groupToday = await exportBook(2, '验收样本分组', today, 110, ['Codex'])
+    const todayWindow = await picture('today')
+    assert(hashFile(files[0]) === group.sha256, '切换日期后之前的导出文件被改写')
+    assert(hashFile(files[1]) === project.sha256, '切换日期后之前的项目文件被改写')
+    const receipt = { timestamp: new Date().toISOString(), initial, todayLabel,
+      share: { entry: '分享当前范围', dialog: '分享用量', closed: true, savedOrSent: false },
+      screenshots: { initial: initialWindow, share: shareWindow, today: todayWindow }, project, group, groupToday,
+      earlierExportsUnchanged: true }
+    writeFileSync(path.join(exportDir, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n')
+    console.log(JSON.stringify(receipt))
+    console.log('本地材料目录：' + exportDir)
+    exitCode = 0
