@@ -18,7 +18,15 @@ const setup = probe.slice(0, stop)
   .replace('    registerWindowIpc()', '    registerWindowIpc()\n    registerScanStandIn()');
 const cleanup = probe.slice(probe.lastIndexOf('  } catch (error) {'));
 const validation = `
-    await waitForText(window, '近 7 天')
+    const dateLabel = await window.webContents.executeJavaScript(\`(async () => {
+      for (let i = 0; i < 40; i++) {
+        const label = document.querySelector('.date-range-capsule-label')
+        if (label?.getClientRects().length) return label.textContent?.trim()
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      return null
+    })()\`)
+    assert(dateLabel === '近 7 天', '首屏日期控件没有选中近 7 天')
     const shareOpened = await window.webContents.executeJavaScript(\`(async () => {
       document.querySelector('button[aria-label="分享当前范围"]')?.click()
       for (let i = 0; i < 40; i++) {
@@ -40,7 +48,7 @@ const validation = `
     assert(sheets.find(sheet => sheet.name === '汇总')?.rows[0]?.[0] === '样本项目', '汇总页标题不是样本项目')
     assert(sheetValue(sheets, '汇总', '总量') === 110, '样本项目总量不是 110')
     assert(detailRows(sheets).some(row => row[0] === '工具' && row[1] === 'Codex'), '缺少 Codex 明细')
-    console.log(JSON.stringify({ timestamp: new Date().toISOString(), default_date: '近 7 天', share_dialog: shareOpened,
+    console.log(JSON.stringify({ timestamp: new Date().toISOString(), default_date: dateLabel, share_dialog: shareOpened,
       export_scope: 'single-project', total: 110, file_bytes: statSync(file).size, sha256: hashFile(file) }))
     exitCode = 0
 `;

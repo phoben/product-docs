@@ -12,7 +12,7 @@
 | impact | impact.json | from_run/to_run，或 commit/from/to/release_from/release_to/pr；Git 范围可选 source_id 和 repo（配置来源编号） |
 | update | update.json | 原更新请求，含 baseRevision、scopeId、changeId、完整 target、文件变更 |
 | progress | progress.json | 原带依据的进度请求 |
-| verify --runner web/cli/http | verify.json | 对应执行器的流程请求；网页证据自动放入 .product-docs/evidence |
+| verify --runner web/cli/http | verify.json | 流程请求。web 和 http 也可按结论登记或复核运行观察 |
 | audit | audit.json | 独立业务范围清单，沿用审计器格式 |
 | inventory save candidates / expected / questions | inventory.json | 分别保存候选清单、应有对象和能力问题 |
 | inventory read 类别 范围 [修订] | 无 | 读回指定修订，默认读取该清单的最新修订 |
@@ -40,6 +40,17 @@
 ```
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
+
+## 按结论核验
+
+在可重置的环境中，用 `verify --runner web --json` 或 `verify --runner http --json` 执行。将独立核验目标写入 `verify.json` 的 `target`，将原执行器流程请求写入 `plan`。示例在 [OW-14 样例](../fixtures/ow-14/export-server.mjs)。
+
+- `target` 包含 `conclusion` 和 `input` 的编号及修订（分别为 `{id, revision}`），还需给出 `scope`、`runner`、`journey`、`environment`、`role`、`build`、`configuration`、完整的 `sources` 和必验的 `assertions`。每条断言引用执行计划中的 `{step_id, assertion_id}`。编号用可移交的别名，不填写客户名称、凭据或本机路径。
+- `plan.observation_for` 固定 `{scope, conclusion, input}`。例如项目导出计划只绑定 `single-project`。计划的流程、角色、环境、构建和来源需与目标一致。按已评审的版本维护输入，业务参数或预期结果有变化时更新输入修订。
+- 版本探测地址需返回构建字段及 `observation_context: {role, configuration, sources}`，由实际执行环境按同一会话和有效配置返回这些值。缺失探测能力时保留待办，不能把计划值复制为探测结果。
+- 网页结果须在相关点击后出现，结果元素需显示精确的预期文字，并通过 `data-observation-scope` 提供从业务结果读到的范围。HTTP 须执行写请求再检查业务结果，可在后续读回步骤核对 JSON 值。对应响应的顶层 `scope` 必须是实际结果范围。
+
+观察写入 `.product-docs/observations/`，记录每条断言、实际范围和素材摘要。网页原始截图留在本机 `.product-docs/evidence/`；移交前审查可公开的编号和摘要。执行条件缺失可显式提交 `"plan": null`，得到受阻记录。复核历史时提交 `{target, observation_id}`，当前范围不同或构建、来源过期时返回受阻，原观察可按其原目标复核。
 
 ## 独立盘点
 
