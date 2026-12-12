@@ -9,6 +9,7 @@ import { canonicalProjectPath } from '../../core/paths.ts';
 import { runSelection } from '../../core/selection/index.ts';
 import { checkReader, imageExtension, packReader, portablePath, readExpanded, readRegular, sha, writeReader } from './reader.ts';
 import { sampleMaker } from './sample.ts';
+import { siteMaker } from './site.ts';
 import type { Maker, Material, ReaderFile, Work } from './types.ts';
 
 const area = '.product-docs/production';
@@ -231,4 +232,4 @@ function structuredCloneMaterial(material: Material): Material {
   return { ...material, images: material.images.map(image => ({ ...image, bytes: Buffer.from(image.bytes) })) };
 }
 
-export const productionCommand = production([sampleMaker]);
+export const productionCommand = production([sampleMaker, siteMaker]);
