@@ -17,6 +17,8 @@ export type QueryHost = {
   cursorKey: Uint8Array;
   sourceVersions?: Readonly<Record<string, string>>;
   checkProfile?: string;
+  // 宿主单独核发检查项和关系元数据的授权，固定到报告编号及整份关系包的摘要。
+  checkReports?: readonly { id: string; bundleDigest: string }[];
   now?: () => Date;
 };
 

@@ -9,7 +9,7 @@ import type { QueryRequest } from './index.ts';
 const git = promisify(execFile);
 const estimate = (value: unknown) => Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3);
 const method = 'utf8_bytes_div_3';
-const cursorError = () => ({ status: 'blocked', code: 'CURSOR_INVALID',
+export const cursorError = () => ({ status: 'blocked', code: 'CURSOR_INVALID',
   message: '续查条件已变化或游标无效，请从第一页重新查询' });
 
 export function validateBudget(request: QueryRequest, host?: QueryHost) {
@@ -58,8 +58,9 @@ export async function cursorBinding(root: string, request: QueryRequest, host: Q
   };
 }
 
-export function paginate<T>(summary: Record<string, unknown>, results: T[], compact: (hit: T) => T,
-  maxTokens: number | undefined, cursor: string | undefined, seal: (offset: number) => string) {
+export function paginate<T>(summary: Record<string, unknown>, results: T[], compact: ((hit: T) => T) | undefined,
+  maxTokens: number | undefined, cursor: string | undefined, seal: (offset: number) => string,
+  progress?: (next: number) => Record<string, unknown>) {
   const offset = cursor ? Number(cursor.split('.')[0]) : 0;
   if (cursor) {
     const expected = Buffer.from(seal(offset));
@@ -69,7 +70,7 @@ export function paginate<T>(summary: Record<string, unknown>, results: T[], comp
   const limit = maxTokens ?? Infinity;
   const envelope = (items: T[], next: number, shortened: boolean) => {
     const more = next < results.length;
-    const page = { ...summary, total: results.length, results: items, truncated: more || shortened,
+    const page = { ...summary, ...progress?.(next), total: results.length, results: items, truncated: more || shortened,
       ...(more ? { next_cursor: seal(next) } : {}),
       ...(shortened ? { detail_cursor: seal(offset) } : {}),
       ...(more || shortened ? { truncation_reason: !items.length ? 'budget_too_small' : 'output_budget' } : {}),
@@ -88,12 +89,19 @@ export function paginate<T>(summary: Record<string, unknown>, results: T[], comp
     items.push(hit);
     let next = envelope(items, i + 1, shortened);
     if (next.budget.estimated_tokens > limit) {
+      if (!compact) { items.pop(); break; }
       items[items.length - 1] = compact(hit);
       next = envelope(items, i + 1, true);
       if (next.budget.estimated_tokens > limit) { items.pop(); break; }
       shortened = true;
     }
     page = next;
+  }
+  if (progress && !items.length && (page.budget.estimated_tokens > limit || offset < results.length)) {
+    return { status: 'needs_agent', code: 'QUERY_BUDGET_TOO_SMALL', message: '请提高预算后继续查询',
+      minimum_tokens: offset < results.length ? envelope([results[offset]], offset + 1, false).budget.estimated_tokens
+        : page.budget.estimated_tokens, ...(offset < results.length
+        ? { more_required: true, next_action: 'CONTINUE_QUERY', next_cursor: seal(offset) } : {}) };
   }
   return page;
 }

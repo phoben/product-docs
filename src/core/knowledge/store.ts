@@ -190,6 +190,21 @@ export async function inspectQueryRevision(root: string, snapshot: PublishedRevi
   }
 }
 
+export async function readQueryChecks(root: string, snapshot: PublishedRevision) {
+  // 原件的新鲜度在本轮查询中逐项核对，独立清单仍保留缺失原件所对应的分母。
+  const validation = await validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false });
+  const { project_id, revision } = snapshot.raw as { project_id: string; revision: number };
+  const checked = await readReliability(root, versionFile(revision), {
+    baseline: { project_id, revision, digest: snapshot.digest },
+    domainModels: pins(snapshot.raw as unknown as ProjectData).domains,
+    records: validation.records, claims: validation.claims, evidence: validation.evidence, diagnostics: validation.diagnostics,
+  });
+  const report = checked.reliability;
+  if (report && 'checks' in report) return {
+    report, records: validation.records, rules: [...validation.claims.values()].filter(rule => rule.lifecycle === 'active'),
+  };
+}
+
 export async function replayKnowledge(root: string, id: string, request: ReplayRequest, options?: {
   snapshots: PublishedRevision[];
   projectTrace?: (snapshot: PublishedRevision, trace: EvidenceTrace) => EvidenceTrace | undefined;

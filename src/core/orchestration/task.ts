@@ -9,7 +9,8 @@ import { queryRevisions, validateReplayRequest } from '../knowledge/store.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
-import { queryLocalKnowledge, queryTaskEvidence, type QueryHost, type QueryRequest } from '../query/index.ts';
+import { queryLocalKnowledge, type QueryHost } from '../query/index.ts';
+import { pageQuestions, queryQuestions, type KnowledgePin, type Question, type TaskBudget } from './task-query.ts';
 
 const git = promisify(execFile);
 const area = (id: string) => '.product-docs/tasks/' + id;
@@ -22,10 +23,8 @@ type Status = 'completed' | 'needs_agent' | 'needs_user' | 'blocked';
 type Todo = { code: string; message: string };
 type Next = { action: 'locate' | 'context' | 'finish' | 'recover' | 'decision'; args: string[] };
 type FilePins = Record<string, string | null>;
-type Question = { id: string; text: string; lookup?: string; purpose: 'development' | 'delivery'; domain?: string; time?: QueryRequest['time'] };
 type Scope = { goal: string; mode: 'read' | 'change'; paths: string[]; purpose: 'development'; host?: 'codex' | 'claude';
   questions?: Question[] };
-type KnowledgePin = { project_id: string; revision: number; digest: string } | null;
 type Report = { status: Status; pending: Todo[]; next: Next | null; user_summary?: string };
 type Source = ReturnType<typeof sourceLocation>;
 type Basis = Source & { roots?: Source[] };
@@ -139,11 +138,16 @@ function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; s
   'TASK_INPUT_INVALID', '任务选项或项目内文件范围无效；本地任务只支持 development 用途');
   requireTask(questions === undefined || Array.isArray(questions) && questions.length > 0 && questions.length <= 32
     && questions.every((item): item is Question => object(item)
-      && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time'].includes(key))
+      && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time', 'checks'].includes(key))
       && typeof item.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) && isText(item.text, 512)
       && (item.lookup === undefined || isText(item.lookup, 512))
       && (item.purpose === 'development' || item.purpose === 'delivery')
       && (item.domain === undefined || isText(item.domain, 64))
+      && (item.checks === undefined || object(item.checks)
+        && Object.keys(item.checks).every(key => ['report', 'action', 'phase', 'conditions'].includes(key))
+        && [item.checks.report, item.checks.action, item.checks.phase].every(value => isText(value, 128))
+        && object(item.checks.conditions) && Object.entries(item.checks.conditions).every(([key, value]) =>
+          isText(key, 128) && (isText(value, 256) || typeof value === 'boolean' || Number.isFinite(value))))
       && (item.time === undefined || object(item.time)
         && Object.keys(item.time).every(key => ['valid_at', 'known_at', 'conditions'].includes(key))
         && typeof item.time.valid_at === 'string' && typeof item.time.known_at === 'string'
@@ -169,30 +173,6 @@ async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
   const evidence = result.results.slice(0, 12).map(compactHit);
   return { ...await pinEvidence(root, evidence, result.reconciliation?.changes), evidence, ambiguity: result.ambiguous,
     index: result.index, questions: undefined, source_check: result.source_check };
-}
-
-async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost) {
-  const at = (host?.now?.() ?? new Date()).getTime();
-  const questions = [], changes: SourceReview[] = [];
-  let index: { status: string } = { status: 'unavailable' };
-  let source_check: { status: string } | undefined;
-  for (const { id, text, lookup, purpose, domain, time } of input) {
-    const result = pin && (host || purpose === 'development')
-      ? await queryTaskEvidence(root, { text: lookup ?? text, purpose, domain, time, locate: true }, { at, digest: pin.digest }, host)
-      : undefined;
-    const succeeded = result && 'ambiguous' in result && 'results' in result;
-    const evidence = succeeded ? result.results.slice(0, 12).map(compactHit) : [];
-    const review = succeeded ? result.reconciliation?.changes ?? [] : [];
-    const status = succeeded && (result.ambiguous || evidence.some(hit => 'conflict' in hit && hit.conflict)) ? 'ambiguous'
-      : evidence.length ? 'hit' : 'gap';
-    if (succeeded) {
-      index = result.index;
-      if (result.source_check && (!source_check || source_check.status === 'checked')) source_check = result.source_check;
-      changes.push(...review);
-    }
-    questions.push({ id, purpose, status, evidence, ...(status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}) });
-  }
-  return { questions, changes, index, source_check };
 }
 
 async function pinEvidence(root: string, evidence: object[], changes: SourceReview[] = []) {
@@ -225,6 +205,9 @@ async function makeContext(root: string, id: string, goal: string) {
   const pending: Todo[] = [];
   if (!evidence.length) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
   else if (questions?.some(question => question.status === 'gap')) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请补查缺少可用依据的子问题' });
+  if (questions?.some(({ coverage }) => coverage && (coverage.code || coverage.not_built !== 0 || coverage.not_fetched !== 0))) {
+    pending.push({ code: 'CHECKS_INCOMPLETE', message: '请核对分题的独立检查清单及依据缺口' });
+  }
   if (source_review.length) pending.push({ code: 'RECONCILE_REQUIRED', message: '相关来源已变化，请核对待复核依据' });
   else if (source_check?.status === 'review_required' || source_check?.status === 'degraded' || source_check?.status === 'unknown') {
     pending.push({ code: 'RECONCILE_REQUIRED', message: '存在尚未确认的来源变化或监听缺口，请补查后再使用知识' });
@@ -403,7 +386,7 @@ async function finish(root: string, context: Context, attempt: string) {
   return fail('TASK_CHECKPOINT_CONFLICT', '收尾期间检查点已更新，请读回当前任务后接续');
 }
 
-export async function readAuthorizedTaskContext(root: string, id: string, goal: string, authorization: QueryHost) {
+export async function readAuthorizedTaskContext(root: string, id: string, goal: string, authorization: QueryHost, budget?: TaskBudget) {
   try {
     // 授权由宿主核发。本次读取不接触本地任务收据或安装恢复逻辑。
     requireTask(authorization?.subject && authorization.permissionVersion && Array.isArray(authorization.records),
@@ -414,11 +397,13 @@ export async function readAuthorizedTaskContext(root: string, id: string, goal: 
     const { scope } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
     requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
     const pin = await knowledgePin(root).catch(() => null);
-    const { questions } = await queryQuestions(root, scope.questions, pin, host);
+    const result = budget ? await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, host) : undefined;
+    const questions = result ? undefined : (await queryQuestions(root, scope.questions, pin, host)).questions;
     if (digest(await knowledgePin(root).catch(() => null)) !== digest(pin)) {
       return fail('TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
     }
-    return { status: questions.every(question => question.status === 'hit') ? 'completed' : 'needs_agent', questions };
+    return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code)
+      ? 'completed' : 'needs_agent', questions };
   } catch (error) {
     if (error instanceof TaskError && error.code !== 'TASK_JSON_INVALID') return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', '当前无法读取任务依据，请重试');
@@ -426,7 +411,7 @@ export async function readAuthorizedTaskContext(root: string, id: string, goal: 
 }
 
 export async function orchestrateTask(root: string, command: 'prepare' | 'context' | 'finish', args: string[],
-  requestedId?: string, attempt?: string) {
+  requestedId?: string, attempt?: string, budget?: TaskBudget) {
   let recovery: Awaited<ReturnType<typeof recoverInterruptedInstallation>>;
   const report = <T extends object>(value: T) => ({ ...value, ...(recovery && {
     installation_recovery: { attempts: 1, reason: 'interrupted_installation', status: recovery },
@@ -443,6 +428,16 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
       'TASK_ARGUMENT_INVALID', '请按帮助提供任务目标或编号');
     const id = (command === 'finish' ? args[0] : requestedId) ?? randomUUID();
     requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号须为非保留的小写字母、数字或连字符组合');
+    if (budget) {
+      requireTask(command === 'context' && requestedId && args.length === 1,
+        'TASK_ARGUMENT_INVALID', '分题续查须使用同一任务编号及目标');
+      const { scope } = scopeRequest(id, args[0], await readJson(root, requestPath(id) + '.json'));
+      requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
+      const pin = await knowledgePin(root);
+      const result = await pageQuestions(root, id, scope.goal, scope.questions, pin, budget);
+      requireTask(digest(await knowledgePin(root)) === digest(pin), 'TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
+      return result;
+    }
     let context = await readContext(root, id);
     requireTask(context || command === 'context' && args.length, 'TASK_NOT_FOUND', '当前工作树没有此任务收据');
     recovery = await recoverInterruptedInstallation(root);

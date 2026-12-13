@@ -1,0 +1,183 @@
+import { knowledgeInstant } from '../../schema/knowledge.ts';
+import type { CheckItem } from '../../schema/reliability.ts';
+import { expandRequiredRelations } from '../knowledge/relation-expansion.ts';
+import { queryRevisions, readQueryChecks } from '../knowledge/store.ts';
+import { accessView } from '../query/access.ts';
+import { compactHit } from '../query/answer.ts';
+import { cursorBinding, cursorError, paginate, validateBudget } from '../query/budget.ts';
+import { queryTaskEvidence, type QueryHost, type QueryRequest } from '../query/index.ts';
+
+type CheckScope = { report: string; action: string; phase: string; conditions: Record<string, unknown> };
+export type Question = { id: string; text: string; lookup?: string; purpose: 'development' | 'delivery';
+  domain?: string; time?: QueryRequest['time']; checks?: CheckScope };
+export type KnowledgePin = { project_id: string; revision: number; digest: string } | null;
+export type TaskBudget = Pick<QueryRequest, 'maxTokens' | 'cursor'>;
+type Answer = Awaited<ReturnType<typeof queryTaskEvidence>>;
+type Hit = Extract<Answer, { ambiguous: boolean }>['results'][number];
+
+async function checkReports(root: string, pin: KnowledgePin) {
+  const history = await queryRevisions(root, false);
+  const snapshot = history.snapshots?.[0];
+  if (snapshot?.digest === pin?.digest && snapshot) return readQueryChecks(root, snapshot);
+}
+
+function planChecks(book: Awaited<ReturnType<typeof checkReports>>, question: Question, at: number, host?: QueryHost) {
+  const request = question.checks;
+  if (!book || !request || question.time || question.purpose !== 'development') return;
+  if (host && !host.checkReports?.some(grant => grant.id === request.report && grant.bundleDigest === book.report.digest)) return;
+  const picked = book.report.questions.find(item => item.id === request.report && item.purpose === 'development' && knowledgeInstant(item.reviewed_at) <= at &&
+    (!question.domain || item.scope.domain === question.domain));
+  const phase = book.report.phases.find(item => item.id === request.phase &&
+    item.scope === picked?.scope.id && item.domain === picked.scope.domain);
+  if (!picked || !phase) return;
+  const relevant = new Set(picked.items.map(item => item.check));
+  const phases = book.report.phases.filter(item => item.scope === phase.scope && item.domain === phase.domain);
+  const phaseIds = new Set(phases.map(item => item.id));
+  const checks = book.report.checks.filter(item => relevant.has(item.id));
+  if (!checks.some(item => item.action === request.action && item.phase === request.phase)) return;
+  const relations = book.report.relations.filter(link => link.type === 'phase_successor'
+    ? phaseIds.has(link.from) && phaseIds.has(link.to)
+    : relevant.has(link.from) && (link.type === 'checks_rule' || relevant.has(link.to)));
+  if (host) {
+    const required = new Set([...checks.flatMap(check => [check.action, ...check.leads.map(lead => lead.id)]),
+      ...relations.flatMap(link => [...link.evidence, ...(link.type === 'checks_rule' ? [link.to] : [])]),
+      ...picked.evidence.map(source => source.id)]);
+    const visible = accessView(host, question.purpose)!;
+    for (const id of required) {
+      const item = book.records.get(id);
+      if (!item || !visible.has(JSON.stringify([item.id, item.revision]))) return;
+      if (item.kind === 'claim') for (const source of item.evidence_ids as string[]) required.add(source);
+      if (Array.isArray(item.derived_from)) for (const source of item.derived_from as { id: string }[]) required.add(source.id);
+    }
+  }
+  const independent = picked.inventory.independence === 'independent' && Boolean(picked.inventory.expected);
+  const expanded = expandRequiredRelations({ phases, checks, relations, rules: book.rules },
+    { ...request, expected: independent ? checks : [] });
+  // 保留仍待确认的条件，规则的不同适用路径随同一条证据交付。
+  const byRule = new Map<string, { conditions: Record<string, unknown>[]; priority: number }>();
+  const exceptional = new Set(expanded.relations.filter(item => item.type === 'exception' || item.type === 'conflict')
+    .flatMap(item => [item.from, item.to]));
+  const critical = new Set(checks.filter(item => book.report.risks.some(risk => risk.id === item.risk && risk.severity === 'critical'))
+    .map(item => item.id));
+  for (const item of expanded.rules) {
+    const urgent = expanded.relations.some(link => link.type === 'checks_rule' && link.to === item.id &&
+      (exceptional.has(link.from) || critical.has(link.from)));
+    const entry = byRule.get(item.id) ?? { conditions: [], priority: 1 };
+    entry.conditions.push(item.conditions);
+    if (urgent) entry.priority = 0;
+    byRule.set(item.id, entry);
+  }
+  const built = new Map<string, { check: CheckItem; rules: string[] }>();
+  const ruleIds = new Set(book.rules.map(rule => rule.id));
+  for (const check of checks) {
+    const rules = relations.filter(link => link.type === 'checks_rule' && link.from === check.id && ruleIds.has(link.to))
+      .map(link => link.to);
+    built.set(check.id, { check, rules: [...new Set(rules)] });
+  }
+  const applicable = new Set([...expanded.checks.map(item => item.id), ...expanded.unresolved
+    .filter(item => built.has(item.id)).map(item => item.id)]);
+  const known = independent && expanded.expected_count > 0 && !expanded.boundary;
+  return { byRule, known, partial: expanded.status === 'partial', boundary: expanded.boundary?.reason, checks: [...applicable]
+    .map(id => built.get(id)!), links: expanded.relations, digest: book.report.digest };
+}
+
+function coverage(plan: ReturnType<typeof planChecks>, hits: Hit[], unavailable: ReadonlySet<string>) {
+  const byId = new Map(hits.map(hit => [hit.record.id, hit]));
+  if (!plan?.known) return { expected: null, not_built: null, not_fetched: null, code: plan?.boundary ?? 'UNKNOWN_DENOMINATOR' };
+  const notBuilt = plan.checks.filter(item => !item.rules.length);
+  const notFetched = plan.checks.filter(({ check, rules }) => rules.length &&
+    (check.leads.some(item => unavailable.has(item.id)) || rules.some(id => {
+      const hit = byId.get(id);
+      return !hit || !plan.links.some(link => link.type === 'checks_rule' && link.from === check.id && link.to === id &&
+        !link.evidence.some(source => unavailable.has(source))) ||
+        check.evidence_types.some(kind => !hit.basis?.some(item => item.relation === 'supports' &&
+          (item.perspective ?? hit.record.perspective) === kind));
+    })));
+  return { expected: plan.checks.length, not_built: notBuilt.length, not_fetched: notFetched.length,
+    ...(plan.partial ? { code: 'CHECKS_INCOMPLETE' } : {}) };
+}
+
+function priority(hit: Hit, necessary: boolean, preferred: boolean) {
+  if ('conflict' in hit && hit.conflict) return necessary ? 0 : 1;
+  const atomic = hit.record.atomic_rule as { severity?: string } | undefined;
+  if (preferred || atomic?.severity === 'blocking') return 1;
+  return necessary ? 2 : hit.record.kind === 'claim' ? 3 : 4;
+}
+
+export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost) {
+  const at = (host?.now?.() ?? new Date()).getTime();
+  const needsChecks = input.some(item => item.checks && (!host || host.checkReports?.some(grant => grant.id === item.checks?.report)));
+  const book = needsChecks && pin ? await checkReports(root, pin) : undefined;
+  const questions = [], changes = [], plans = [];
+  let index: { status: string } = { status: 'unavailable' };
+  let source_check: Extract<Answer, { ambiguous: boolean }>['source_check'];
+  for (const question of input) {
+    const { id, text, lookup, purpose, domain, time } = question;
+    const plan = planChecks(book, question, at, host);
+    const result = pin && (host || purpose === 'development')
+      ? await queryTaskEvidence(root, { text: lookup ?? text, purpose, domain, time, locate: true },
+        { at, digest: pin.digest, rules: new Set(plan?.byRule.keys()) }, host)
+      : undefined;
+    const succeeded = result && 'ambiguous' in result && 'results' in result;
+    const hits = succeeded ? result.results : [];
+    const evidence = hits.map(compactHit);
+    const status = succeeded && (result.ambiguous || evidence.some(hit => 'conflict' in hit && hit.conflict)) ? 'ambiguous'
+      : evidence.length ? 'hit' : 'gap';
+    if (succeeded) {
+      if (index.status === 'unavailable' || index.status === 'ready' && !('recovery' in index)) index = result.index;
+      if (result.source_check && (!source_check || source_check.status === 'checked')) source_check = result.source_check;
+      changes.push(...result.reconciliation?.changes ?? []);
+    } else if (pin && (host || purpose === 'development')) {
+      index = { status: 'degraded' };
+    }
+    const unavailable = new Set(succeeded ? result.reconciliation?.changes?.map(item => item.id) : []);
+    const report = coverage(plan, hits, unavailable);
+    questions.push({ id, purpose, status, evidence, ...(status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
+      ...(question.checks ? { coverage: report } : {}) });
+    plans.push({ plan, coverage: report });
+  }
+  return { questions, plans, changes, index, source_check, at };
+}
+
+export async function pageQuestions(root: string, id: string, goal: string, input: Question[], pin: KnowledgePin,
+  options: TaskBudget, host?: QueryHost) {
+  const invalid = validateBudget(options, host);
+  if (invalid) return invalid;
+  const { questions, plans, index, source_check, at } = await queryQuestions(root, input, pin, host);
+  const ranked = questions.flatMap(({ id, evidence }, i) => evidence.map(hit => {
+    const necessary = plans[i].plan?.byRule.get(hit.record.id);
+    return { priority: priority(hit, Boolean(necessary), necessary?.priority === 0),
+      item: { ...hit, question_id: id, ...(necessary ? { required_conditions: necessary.conditions } : {}) } };
+  })).sort((a, b) => a.priority - b.priority);
+  const results = ranked.map(({ item }) => item);
+  const permission = host ? [...new Set(input.flatMap(item => [...accessView(host, item.purpose)!]))] : undefined;
+  const watch = source_check && {
+    status: source_check.status, sequence: source_check.sequence, merged_sequence: source_check.merged_sequence,
+    compensation: source_check.compensation, code: source_check.code,
+  };
+  const seal = await cursorBinding(root, {}, host, permission && new Set(permission), pin ? [pin.digest] : [], [], at, {
+    contract: 'task-questions-v1', id, goal, input, results,
+    plans: plans.map(item => [item.plan?.digest, item.coverage]),
+    permissions: host && input.map(item => [...accessView(host, item.purpose)!].sort()),
+    report_grants: host?.checkReports?.map(grant => JSON.stringify([grant.id, grant.bundleDigest])).sort(),
+    watch,
+  });
+  const remaining = (next: number) => {
+    const counts = new Map<string, number>();
+    for (const hit of results.slice(next)) counts.set(hit.question_id, (counts.get(hit.question_id) ?? 0) + 1);
+    const summaries = questions.map(({ evidence: _evidence, ...question }, i) => ({
+      ...question, coverage: { ...plans[i].coverage, not_delivered: counts.get(question.id) ?? 0 },
+    }));
+    const more_required = next < results.length;
+    return { questions: summaries, more_required, status: more_required || watch && watch.status !== 'checked' ||
+      summaries.some(question => question.status !== 'hit' ||
+      question.coverage.not_built !== 0 || question.coverage.not_fetched !== 0 || question.coverage.code) ? 'needs_agent' : 'completed',
+    ...(more_required ? { next_action: 'CONTINUE_QUERY' } : {}) };
+  };
+  const summary = { status: 'needs_agent', ...(host ? {} : { revision: pin?.revision, index,
+    ...(watch && watch.status !== 'checked' ? { source_check: watch, code: 'RECONCILE_REQUIRED' } : {}) }),
+    ...(host && index.status !== 'ready' ? { index: { status: index.status } } : {}) };
+  if (options.cursor && !results.length) return cursorError();
+  // 一条规则连同条件、反例和引用作为一个分页单元。过小的预算可用原游标加大后重试。
+  return Object.assign({ status: 'needs_agent' }, paginate(summary, results, undefined, options.maxTokens, options.cursor, seal, remaining));
+}
