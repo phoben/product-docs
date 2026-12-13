@@ -11,6 +11,7 @@ import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, valida
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import type { EvidenceTrace } from '../../schema/knowledge-evidence.ts';
 import { traceOperation } from './trace.ts';
+import { pendingReliability, readReliability } from './reliability.ts';
 import { declarations, type ScopeProgress } from './declarations.ts';
 import { prepareMarkdown, publishMarkdown, readDocuments, type DocumentPin } from './markdown.ts';
 import { decide, readDecision, readJournal, validSubmissionId, worktreePin, writeJournal, writeJsonOnce } from './transaction.ts';
@@ -74,7 +75,7 @@ async function readLegacy(root: string, identity?: string) {
   }
   const validation = await validatePackage(directory);
   if (!validation.valid) return { status: 'blocked', schema_version: '1.0', diagnostics: validation.diagnostics };
-  const summary = { status: 'completed', schema_version: '1.0', manifest };
+  const summary = { status: 'completed', schema_version: '1.0', manifest, reliability: pendingReliability() };
   if (!identity) return { ...summary, records: [...validation.entities.values()].map(entry => entry.value) };
   const record = validation.entities.get(identity)?.value;
   return record ? { ...summary, record } : blocked('OBJECT_NOT_FOUND', identity, '/records', '在旧版资料中未找到该编号');
@@ -120,14 +121,23 @@ export async function readKnowledge(root: string, identity?: string, options?: {
     if (parsed.diagnostics) return rejected(parsed.diagnostics);
     return { ...summary, trace: traceOperation(validation.workflow, workflow, parsed.request) };
   }
+  const reliability = await readReliability(root, file, {
+    baseline: { project_id: data.project_id as string, revision: data.revision as number, digest: revision.digest },
+    domainModels: (data.models as ReturnType<typeof pins>).domains,
+    records: validation.records,
+    claims: validation.claims,
+    evidence: validation.evidence,
+    diagnostics: validation.diagnostics,
+  });
+  if (reliability.failure) return reliability.failure;
   if (!identity) {
-    return { ...summary, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}) };
+    return { ...summary, reliability: reliability.reliability, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}) };
   }
   const record = validation.records.get(identity);
   if (!record) return blocked('OBJECT_NOT_FOUND', identity, '/records', '在当前知识修订中未找到该编号');
   const claim = validation.claims.get(identity);
   return {
-    ...summary, record, normalized: validation.normalized.get(identity),
+    ...summary, reliability: reliability.reliability, record, normalized: validation.normalized.get(identity),
     evidence: claim?.evidence_ids.map(id => validation.evidence.get(id)),
     operation: validation.workflow.history(identity),
     workflow: validation.workflow.graph(identity),
