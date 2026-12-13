@@ -215,8 +215,23 @@ export async function run(args: string[]) {
         if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
         const budget = maxTokens !== undefined || cursor !== undefined
           ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor } : undefined;
-        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'), budget,
-          used.has('--read-only'));
+        const project = (await projectDirectory(root)).root;
+        const taskId = option('--task-id');
+        const policy = process.env.ONTOWICK_QUERY_POLICY_FILE;
+        if (command === 'context' && policy !== undefined) {
+          if (!taskId || rest.length !== 1) throw new Error('授权分题查询须提供任务编号及目标');
+          const { fileQueryPolicy } = await import('../core/query/policy.ts');
+          const { readTaskContext } = await import('../core/orchestration/task-context.ts');
+          const { digest } = await import('../schema/knowledge.ts');
+          const host = await fileQueryPolicy(project, policy).catch(() => undefined);
+          result = host ? await readTaskContext(project, { taskId, goal: rest[0], ...budget }, host)
+            : { status: 'blocked', code: 'TASK_AUTHORIZATION_REQUIRED' };
+          if (host && digest(host) !== digest(await fileQueryPolicy(project, policy).catch(() => undefined) ?? null)) {
+            result = { status: 'blocked', code: 'TASK_AUTHORIZATION_REQUIRED' };
+          }
+        } else {
+          result = await orchestrateTask(project, command, rest, taskId, option('--attempt'), budget, used.has('--read-only'));
+        }
         break;
       }
       case 'review': {

@@ -69,7 +69,8 @@ export function judgeConfidence(input: { purpose: string; coverage: Coverage; pi
   const reason = level === 'A' ? undefined : conflict ? 'RULE_CONFLICT' : invalid ? 'EVIDENCE_INVALID' : notDelivered ? 'CONTINUE_QUERY'
     : stale ? 'RECONCILE_REQUIRED' : !pinned || coverage.expected === null ? 'UNKNOWN_DENOMINATOR'
     : !scope || coverage.not_built ? 'CHECKS_INCOMPLETE' : !evidence || ambiguous ? 'EVIDENCE_REQUIRED'
-    : verification === 'unknown' ? purpose === 'runtime' ? 'RUNTIME_OBSERVATION_REQUIRED' : 'IMPLEMENTATION_EVIDENCE_REQUIRED'
+    : verification === 'unknown' ? purpose === 'runtime' ? 'RUNTIME_OBSERVATION_REQUIRED'
+      : purpose === 'delivery' ? 'EVIDENCE_REQUIRED' : 'IMPLEMENTATION_EVIDENCE_REQUIRED'
     : optional ? 'OPTIONAL_EVIDENCE_MISSING' : undefined;
   return { level, dimensions, ...(reason ? { reason, next_action: actions[reason] } : {}) };
 }

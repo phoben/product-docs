@@ -18,6 +18,7 @@ import { queryImpact } from './impact.ts';
 import { readSourceWatch } from '../sync/journal.ts';
 import { reconcileStoppedWatch } from '../sync/reconcile.ts';
 import { assessCoverage } from '../knowledge/coverage.ts';
+import { readDocuments, type DocumentPin } from '../knowledge/markdown.ts';
 
 export type QueryRequest = {
   text?: string; domain?: string; kind?: string; locate?: boolean; overview?: boolean;
@@ -109,7 +110,13 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const relevant = request.time ? snapshots : [selected];
   for (const snapshot of relevant) {
     let projection;
-    if (index) projection = index.projection(snapshot, Boolean(view || request.time || taskEvidence));
+    const documents = view && ((snapshot.raw.documents ?? []) as DocumentPin[]).filter(({ id }) =>
+      view.has(JSON.stringify(['document:' + id, snapshot.raw.revision])));
+    if (view && (!index || documents?.length)) {
+      // 每份可见的正文独立核对。未授权正文的文件状态不能使其他查询失败。
+      const available = await Promise.all((documents || []).map(pin => readDocuments(root, [pin]).catch(() => [])));
+      projection = projectKnowledge(snapshot, available.flat());
+    } else if (index) projection = index.projection(snapshot, Boolean(view || request.time || taskEvidence));
     else {
       const checked = await inspectQueryRevision(root, snapshot);
       if (checked.failure) return view ? unavailable() : checked.failure;

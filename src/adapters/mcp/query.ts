@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
 import { Ajv } from 'ajv';
 import { queryKnowledge, queryLocalKnowledge, type QueryHost, type QueryRequest } from '../../core/query/index.ts';
+import { readTaskContext, type TaskContextRequest } from '../../core/orchestration/task-context.ts';
 
 const string = { type: 'string', minLength: 1 };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
@@ -30,25 +30,27 @@ export const queryTool = {
 
 const ajv = new Ajv({ allowUnionTypes: true, ownProperties: true });
 const validQuery = ajv.compile<QueryRequest>(queryTool.inputSchema);
-type Policy = Pick<QueryHost, 'subject' | 'permissionVersion' | 'records' | 'delivery' | 'roles'>;
-const pins = { type: 'array', items: fields({ id: string, revision: positive }, ['id', 'revision']) };
-const validPolicy = ajv.compile<Policy>(fields({
-  subject: string, permissionVersion: string, records: pins, delivery: pins,
-  roles: values(pins),
-}, ['subject', 'permissionVersion', 'records']));
-
-export function startupPolicy(encoded: string): QueryHost {
-  const policy: unknown = JSON.parse(encoded);
-  if (!validPolicy(policy)) throw new Error('MCP 授权配置无效');
-  // 密钥仅存活于本次连接，重连时须从第一页重新查询。
-  return { ...policy, cursorKey: randomBytes(32) };
-}
-
+export const contextTool = {
+  name: 'ontowick_context',
+  description: '只读查询当前项目已登记的子问题，按各自用途返回必要检查、引用、缺口、可信等级及续查游标。',
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string }, ['taskId', 'goal']),
+};
+const validContext = ajv.compile<TaskContextRequest>(contextTool.inputSchema);
 export async function queryToolResult(root: string, args: unknown, host?: QueryHost) {
   const result = !validQuery(args) ? { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供查询参数' }
     : args.role !== undefined && (!host?.roles || !Object.hasOwn(host.roles, args.role))
       ? { status: 'blocked', code: 'QUERY_ACCESS_DENIED', message: '当前连接没有该角色的查询授权' }
       : await (host ? queryKnowledge(root, args, host) : queryLocalKnowledge(root, args));
+  return toolResult(result);
+}
+
+export async function contextToolResult(root: string, args: unknown, host?: QueryHost) {
+  return toolResult(validContext(args) ? await readTaskContext(root, args, host)
+    : { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供分题查询参数' });
+}
+
+function toolResult(result: object) {
   return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result,
     isError: 'status' in result && result.status === 'blocked' };
 }

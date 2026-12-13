@@ -19,7 +19,7 @@ export type CheckRelation = Reference & {
 };
 export type ReliabilityScope = {
   id: string; domain: string; domain_model: VersionPin; risk: string;
-  purpose: 'development' | 'runtime'; template_version: string; judge_version: string; retrieval_version: string;
+  purpose: 'development' | 'runtime' | 'delivery'; template_version: string; judge_version: string; retrieval_version: string;
   host?: { id: string; model: string; guidance: VersionPin };
   deployment?: { build: string; role: string; configuration: string };
 };
