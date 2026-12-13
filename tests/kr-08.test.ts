@@ -86,6 +86,32 @@ test('V01 同一任务独立核对四题，并引用支持各题的原始依据'
   assert.deepEqual(readFileSync(remaining), original);
 });
 
+test('V01 只读四题预算不足可恢复，确认别名和各题引用随页交付', t => {
+  const { root, cli, input } = project(t, true);
+  input('task-four', { questions });
+  const query = ['context', '收货上架', '--task-id', 'four', '--read-only'];
+  const stop = cli(...query, '--max-tokens', '1');
+  assert.equal(stop.code, 'QUERY_BUDGET_TOO_SMALL');
+  assert.equal(stop.more_required, true);
+  assert.ok(stop.next_cursor);
+  const first = cli(...query, '--max-tokens', String(stop.minimum_tokens), '--cursor', stop.next_cursor);
+  assert.equal(first.task_id, null);
+  assert.equal(first.checkpoint, null);
+  assert.equal(first.more_required, true);
+  assert.deepEqual(first.questions.map(({ id }: { id: string }) => id), ['Q1', 'Q2', 'Q3', 'Q4']);
+  const last = cli(...query, '--max-tokens', '10000', '--cursor', first.next_cursor);
+  const results = [...first.results, ...last.results];
+  assert.deepEqual(results.filter(item => item.record.kind === 'claim').map(item => [item.question_id, item.basis[0].path]),
+    [['Q1', 'remaining.md'], ['Q2', 'pending.md'], ['Q3', 'selection.md'], ['Q4', 'unit-target.md']]);
+  assert.equal(last.more_required, false);
+  assert.deepEqual(cli(...query, '--max-tokens', '10000', '--cursor', first.next_cursor), last);
+  const alias = cli('context', '仓位预选', '--read-only').results[0];
+  assert.equal(alias.match, 'alias');
+  assert.equal(alias.sources[0].path, 'selection.md');
+  assert.equal(cli('context', '暂定仓位名', '--read-only').questions[0].status, 'gap');
+  assert.equal(existsSync(join(root, '.product-docs', 'tasks', 'four', 'context.json')), false);
+});
+
 test('V09 受信宿主撤权后仅受影响题变为通用缺口，同一编号也不会重放旧依据', async t => {
   const { root, input } = project(t);
   input('task-four', { questions });

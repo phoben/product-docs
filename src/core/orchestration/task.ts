@@ -439,7 +439,7 @@ export async function readAuthorizedTaskContext(root: string, id: string, goal: 
 }
 
 export async function orchestrateTask(root: string, command: 'prepare' | 'context' | 'finish', args: string[],
-  requestedId?: string, attempt?: string, budget?: TaskBudget) {
+  requestedId?: string, attempt?: string, budget?: TaskBudget, preview = false) {
   let recovery: Awaited<ReturnType<typeof recoverInterruptedInstallation>>;
   const report = <T extends object>(value: T) => ({ ...value, ...(recovery && {
     installation_recovery: { attempts: 1, reason: 'interrupted_installation', status: recovery },
@@ -456,14 +456,19 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
       'TASK_ARGUMENT_INVALID', '请按帮助提供任务目标或编号');
     const id = (command === 'finish' ? args[0] : requestedId) ?? randomUUID();
     requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号须为非保留的小写字母、数字或连字符组合');
-    if (budget) {
-      requireTask(command === 'context' && requestedId && args.length === 1,
+    if (budget || preview) {
+      requireTask(command === 'context' && (requestedId || preview) && args.length === 1,
         'TASK_ARGUMENT_INVALID', '分题续查须使用同一任务编号及目标');
-      const { scope } = scopeRequest(id, args[0], await readJson(root, requestPath(id) + '.json'));
-      requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
+      const raw = requestedId ? await readJson(root, requestPath(id) + '.json') : undefined;
+      const { scope } = scopeRequest(id, args[0], raw);
+      requireTask(scope.mode === 'read' && (scope.questions || preview && !requestedId), 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
+      const questions = scope.questions ?? [{ id: 'q1', text: scope.goal, purpose: scope.purpose }];
+      const checkout = preview ? { gitHead: await head(root, true) ?? null } : undefined;
       const pin = await knowledgePin(root);
-      const result = await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, undefined, scope.host);
-      requireTask(digest(await knowledgePin(root)) === digest(pin), 'TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
+      const result = await pageQuestions(root, requestedId ?? 'read-only', scope.goal, questions, pin,
+        budget ?? { maxTokens: 3000 }, undefined, scope.host, checkout);
+      requireTask(digest(await knowledgePin(root)) === digest(pin) && (!checkout || (await head(root, true) ?? null) === checkout.gitHead),
+        'TASK_QUERY_CHANGED', '查询期间知识修订或 Git 提交已变化，请重试');
       return result;
     }
     let context = await readContext(root, id);
