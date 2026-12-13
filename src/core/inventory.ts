@@ -572,6 +572,12 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
     const sourceTemplate = candidates.operation_template;
     const operations = sourceTemplate?.operations.filter(operation => selected(operationKey(operation)));
     const template = sourceTemplate && operations && auditOperationTemplate({ ...sourceTemplate, operations }, missingOriginals, missing);
+    const relation_actions = selection && operations?.filter(operation => operation.kind === 'write').map(operation => {
+      const clueIds = relevant.filter(clue => operationKey(clue) === operationKey(operation))
+        .map(clue => clue.into ?? clue.id);
+      return { operation: operation.id, actions: expected.targets.filter(target => target.kind === 'action' &&
+        selection.targets.includes(target.key) && clueIds.includes(target.clue_id)).map(target => target.id) };
+    });
     const relevantIds = new Set(relevant.map(clue => clue.id));
     const unresolvedPending = selection ? pending.filter(clue => relevantIds.has(clue.id)) : pending;
     const status = !stale && expected.targets.length > 0 && (template ? template.status === 'complete' : submit_found) && !truncated.length &&
@@ -580,7 +586,7 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
       !survey.some(view => view.status === 'not_applicable' && !notApplicable.includes(view))
       ? 'surveyed' : 'unproven';
     return { status, routes: frozenRoutes, views: survey, truncated, unpaired, ...(template ? { template } : {}),
-      ...(selection ? { requires_relations: operations?.some(operation => operation.kind === 'write') ?? false } : {}),
+      ...(relation_actions ? { relation_actions } : {}),
       counts: { truncated: truncated.length, unreachable: sourceGaps.size, unreachable_views: unreachableViews.length,
         uninvestigated: omitted.length, permission_limited: permissionLimited.length, not_applicable: notApplicable.length } };
   })() : { status: 'unknown' };

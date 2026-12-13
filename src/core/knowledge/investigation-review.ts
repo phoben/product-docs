@@ -84,11 +84,16 @@ export function reviewInput(raw: Data): ReviewInput {
   return { knowledge: { ...knowledge, records: knowledge.records, domains: knowledge.domains }, answers, observations, ...(graph ? { graph } : {}) };
 }
 
-async function reviewRelations(root: string, input: ReviewInput, selected: ReviewQuestion[], required: boolean) {
+async function reviewRelations(root: string, input: ReviewInput, selected: ReviewQuestion[],
+  required: { operation: string; actions: string[] }[]) {
   const requests = selected.flatMap(question => question.relation_check ? [{ id: question.id, check: question.relation_check }] : []);
-  if (!input.graph) return { passed: !required && !requests.length, checks: [],
-    ...(required || requests.length ? { code: 'RELATION_GRAPH_MISSING' } : {}) };
-  if (!requests.length) return { passed: false, checks: [], code: 'RELATION_CHECK_UNPINNED' };
+  const missing_operations = required.filter(item => !requests.some(request => item.actions.includes(request.check.action)))
+    .map(item => item.operation);
+  if (missing_operations.length || input.graph && !requests.length) {
+    return { passed: false, checks: [], code: 'RELATION_CHECK_UNPINNED', missing_operations };
+  }
+  if (!input.graph) return { passed: !requests.length, checks: [],
+    ...(requests.length ? { code: 'RELATION_GRAPH_MISSING' } : {}) };
   const graph = await parseRelationGraph(input.graph);
   if (!graph) return { passed: false, checks: [], code: 'RELATION_GRAPH_INVALID' };
   const baseline = { project_id: input.knowledge.project_id as string, revision: 1, digest: digest(input.knowledge) };
@@ -140,11 +145,12 @@ export async function reviewCandidate(root: string, inventoryScope: string, pin:
   const audit = await auditInventory(root, inventoryScope, input.knowledge, String(pin.revision),
     pin.independent ? { targets: scope.target_keys, pending: scope.pending_clues } : undefined);
   const relationReview = pin.independent ? await reviewRelations(root, input, selected,
-    'requires_relations' in audit.discovery && !!audit.discovery.requires_relations) : undefined;
+    ('relation_actions' in audit.discovery && audit.discovery.relation_actions) || []) : undefined;
   const graph = relationReview?.graph;
   const relationChecks = relationReview && { passed: relationReview.passed, checks: relationReview.checks,
     ...('code' in relationReview ? { code: relationReview.code } : {}),
-    ...('diagnostics' in relationReview ? { diagnostics: relationReview.diagnostics } : {}) };
+    ...('diagnostics' in relationReview ? { diagnostics: relationReview.diagnostics } : {}),
+    ...('missing_operations' in relationReview ? { missing_operations: relationReview.missing_operations } : {}) };
   const targets = book.targets.filter(target => scope.target_keys.includes(target.key));
   const missing = audit.uncovered.filter(target => scope.target_keys.includes(target.key));
   const supported = findings.filter(object).filter(finding => finding.state === 'supported').flatMap(finding => finding.sources as Data[]);

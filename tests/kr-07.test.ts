@@ -220,6 +220,8 @@ test('KR-07 知识和清单同时漏掉确认时写操作模板仍阻断，其�
   const blocked = p.knowledge(['publish-scope', 'stock'], 1);
   assert.equal(blocked.modeled.passed, blocked.modeled.total);
   assert.equal(blocked.discovery.template.coverage.denominator, 10);
+  assert.equal(blocked.relations.code, 'RELATION_CHECK_UNPINNED');
+  assert.equal(blocked.relations.missing_operations.length, 1);
   assert.equal(blocked.discovery.template.checks.find((item: { stage: string }) => item.stage === 'submit').status, 'needs_followup');
   assert.equal(p.knowledge(['publish-scope', 'sales']).status, 'published');
   assert.deepEqual(p.knowledge(['read']).coverage_reports.map((report: { scope: string }) => report.scope), ['sales']);
