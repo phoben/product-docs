@@ -15,6 +15,8 @@ import { pendingReliability, readReliability } from './reliability.ts';
 import { declarations, type ScopeProgress } from './declarations.ts';
 import { prepareMarkdown, publishMarkdown, readDocuments, type DocumentPin } from './markdown.ts';
 import { decide, readDecision, readJournal, validSubmissionId, worktreePin, writeJournal, writeJsonOnce } from './transaction.ts';
+import { activeCoverageReports, coverageCheckout, currentCoverage, writeCoverage, type Coverage, type CoverageReview } from './coverage.ts';
+import { checkKnowledgeQuality } from './quality.ts';
 
 const revisions = 'docs/knowledge/revisions';
 const versionFile = (revision: number) => String(revision).padStart(16, '0') + '.json';
@@ -102,7 +104,7 @@ export async function readKnowledge(root: string, identity?: string, options?: {
     return blocked('MODEL_PIN_MISMATCH', file, revision.location, '通用或领域定义与该修订的版本摘要不符');
   }
   let documents;
-  if (data.submission) {
+  if (Array.isArray(data.documents)) {
     try { documents = await readDocuments(root, data.documents as DocumentPin[]); }
     catch {
       return blocked('MARKDOWN_MISMATCH', file, revision.location, '已发布 Markdown 缺失或与知识修订不一致');
@@ -110,7 +112,7 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   }
   const summary = {
     ...receipt(data, revision.digest),
-    ...(data.submission ? { dependencies: data.dependencies, scopes: data.scopes } : {}),
+    ...(Array.isArray(data.scopes) ? { dependencies: data.dependencies, scopes: data.scopes } : {}),
   };
   if (options) {
     const workflow = validation.workflow.workflow(identity ?? '');
@@ -131,7 +133,12 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   });
   if (reliability.failure) return reliability.failure;
   if (!identity) {
-    return { ...summary, reliability: reliability.reliability, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}) };
+    try {
+      return { ...summary, reliability: reliability.reliability, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}),
+        ...(data.coverage_digest ? { coverage_reports: await activeCoverageReports(root, revision) } : {}) };
+    } catch {
+      return blocked('COVERAGE_REPORT_MISMATCH', file, revision.location, '有效修订的覆盖报告缺失或摘要不一致');
+    }
   }
   const record = validation.records.get(identity);
   if (!record) return blocked('OBJECT_NOT_FOUND', identity, '/records', '在当前知识修订中未找到该编号');
@@ -184,7 +191,7 @@ export async function inspectQueryRevision(root: string, snapshot: PublishedRevi
     return { failure: blocked('MODEL_PIN_MISMATCH', String(snapshot.raw.revision), snapshot.location, '已采纳修订的模型与版本摘要不符') };
   }
   try {
-    return { documents: snapshot.raw.submission ? await readDocuments(root, snapshot.raw.documents as DocumentPin[]) : [] };
+    return { documents: Array.isArray(snapshot.raw.documents) ? await readDocuments(root, snapshot.raw.documents as DocumentPin[]) : [] };
   } catch {
     return { failure: blocked('MARKDOWN_MISMATCH', String(snapshot.raw.revision), snapshot.location, '已采纳 Markdown 缺失或与修订摘要不符') };
   }
@@ -274,14 +281,17 @@ function matchesScope(scope: Record<string, unknown>, requested: Record<string, 
     Object.entries(scope).every(([key, value]) => typeof value !== 'string' || Object.hasOwn(requested, key));
 }
 
-async function prepareKnowledge(root: string, candidate: unknown, submissionId?: string) {
+async function prepareKnowledge(root: string, candidate: unknown, submissionId?: string, scoped = false) {
   if (!object(candidate) || candidate.schema_version !== '2.0') return failed('UNKNOWN_VERSION', 'project', '/schema_version', '请提供 2.0 知识候选');
   const files = await listRevisions(root);
   const latest = files.at(-1);
   const previous = latest ? await readRevision(root, latest) : undefined;
   if (previous?.failure) return { failure: previous.failure };
+  if (!scoped && (previous?.raw.coverage_digest || await (await import('./investigation.ts')).requiresScopedPublication(root))) {
+    return failed('SCOPE_REVIEW_REQUIRED', 'project', '/', '当前项目启用了独立范围审核，请用 knowledge publish-scope 发布知识');
+  }
   if (candidate.base_digest !== (previous?.digest ?? null)) return failed('BASE_CHANGED', 'project', '/base_digest', '候选基于其他修订，请读取当前摘要后重新核对');
-  if (!submissionId && (previous?.raw.submission || ['submission_id', 'dependencies', 'scopes', 'documents'].some(key => Object.hasOwn(candidate, key)))) {
+  if (!scoped && !submissionId && (previous?.raw.submission || ['submission_id', 'dependencies', 'scopes', 'documents'].some(key => Object.hasOwn(candidate, key)))) {
     return failed('REVIEW_REQUIRED', 'project', '/', '有依赖、范围或人工稿的项目须先用 knowledge submit 提交评审');
   }
   const validation = await validateKnowledge(root, candidate);
@@ -385,7 +395,7 @@ function sequenceChanged() {
 }
 
 async function publishRevision(root: string, body: Record<string, unknown> & { revision: number }, blobs?: Map<string, string>,
-  review?: { id: string; sequence: number | null }) {
+  review?: { id: string; sequence: number | null }, scoped?: { coverage: Coverage; verify: () => Promise<void> }) {
   const migrationDirectory = await canonicalProjectPath(root, '.product-docs/migrations');
   const migrationEntries = () => readdir(migrationDirectory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -403,7 +413,8 @@ async function publishRevision(root: string, body: Record<string, unknown> & { r
         return blocked('SUBMISSION_DISCARDED', review.id, '/submission_id', '候选已撤销，请创建新候选');
       }
     }
-    if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 })) return receipt(body, sha256);
+    if (scoped) await writeCoverage(root, sha256, scoped.coverage);
+    if (await writeJsonOnce(root, revisions + '/' + file, { ...body, digest: sha256 }, scoped?.verify)) return receipt(body, sha256);
     const current = await readRevision(root, file);
     if (current.failure) return current.failure;
     if (body.submission && current.digest === sha256) return receipt(current.raw, current.digest);
@@ -422,6 +433,45 @@ async function publishRevision(root: string, body: Record<string, unknown> & { r
     }
     return publish();
   });
+}
+
+export async function publishReviewedScope(root: string, base: PublishedRevision | undefined, candidate: ProjectData,
+  review: CoverageReview, verify: () => Promise<void>) {
+  const keyed = (values: unknown, field: string) => new Map(
+    (Array.isArray(values) ? values : []).filter(object).map(value => [value[field], value]));
+  const merged = (previous: unknown, next: unknown, field: string) =>
+    [...new Map([...keyed(previous, field), ...keyed(next, field)]).values()];
+  const mergedCandidate = { schema_version: candidate.schema_version, project_id: candidate.project_id, base_digest: base?.digest ?? null,
+    records: merged(base?.raw.records, candidate.records, 'id'), domains: merged(base?.raw.domains, candidate.domains, 'namespace'),
+    inventory: merged(base?.raw.inventory, candidate.inventory, 'key') };
+  const prepared = await prepareKnowledge(root, mergedCandidate, undefined, true);
+  if ('failure' in prepared) return prepared.failure;
+  const quality = await checkKnowledgeQuality(root, mergedCandidate, 'delivery', { sources: review.sources });
+  if (quality.status !== 'passed' || quality.check_set.digest !== review.quality.check_set.digest) {
+    return blocked('MERGED_SCOPE_QUALITY_FAILED', review.scope, '/', '合并后的知识未通过同版本检查，请核对对象、模型及依赖');
+  }
+  const { body } = prepared;
+  const prior = base ? await currentCoverage(root, base) : undefined;
+  const records = keyed(body.records, 'id');
+  const candidateModels = pins(candidate);
+  const currentModels = [body.models.core, ...body.models.domains, ...(body.models.workflow ? [body.models.workflow] : [])];
+  const stillCovered = (prior?.reports ?? []).filter(report =>
+    report.scope !== review.scope && report.plan_id === review.plan_id && report.quality.check_set.digest === review.quality.check_set.digest &&
+    [report.models.core, ...report.models.domains, ...(report.models.workflow ? [report.models.workflow] : [])].every(model =>
+      currentModels.some(current => current.namespace === model.namespace && current.digest === model.digest)) &&
+    report.records.every(record => records.has(record.id) && digest(records.get(record.id)) === record.digest));
+  const kept = stillCovered.filter(report => Object.entries(report.requires).every(([scope, sha]) =>
+    (scope === review.scope ? review.quality.receipt === sha : stillCovered.some(item => item.scope === scope && item.quality.receipt === sha))));
+  const coverage_report = { ...review, models: candidateModels };
+  const coverage: Coverage = { version: 1, worktree: await worktreePin(root), checkout: await coverageCheckout(root),
+    reports: [...kept, coverage_report] };
+  const dependencies = base?.raw.dependencies ?? [];
+  const scopes = base?.raw.scopes ?? [];
+  const documents = base?.raw.documents;
+  if (Array.isArray(documents)) await readDocuments(root, documents as DocumentPin[]);
+  const result = await publishRevision(root, { ...body, coverage_digest: digest(coverage), dependencies, scopes,
+    ...(Array.isArray(documents) ? { documents } : {}) }, undefined, undefined, { coverage, verify });
+  return 'digest' in result ? { ...result, coverage_report } : result;
 }
 
 export async function saveKnowledge(root: string, candidate: unknown) {

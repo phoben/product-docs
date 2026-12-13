@@ -282,7 +282,11 @@ ontowick locate 'src/warehouse/receipt.ts' --impact-from $runId --json
 
 `knowledge check <范围>` 单列答题、建模和操作核验结果，并按问题编号列出失败变体。用 `knowledge investigation <范围>` 追查宿主提交的候选及各方依据。补查时向 `investigation.json` 写 `{base_digest, answers}`，`base_digest` 取上一次审核或补查输出的 `answer_digest`。执行 `knowledge retry <范围> <问题>`，只更新该题上次失败的变体。其他题及已通过的变体继续使用原回答。修改来源和独立清单需要重新固定输入，等待业务确认的线索由盘点方记录确认后升版。
 
-`knowledge publish-scope <范围>` 在检查通过后保存该范围收据。重复发布同一范围返回同一收据。`knowledge released <范围>` 读取本调查已经采纳的对象。收据包含固定版本与三项计数，开发视图保留候选及争议线索。现有正式知识修订、查询授权和成品制作继续走各自入口。
+使用独立双路盘点时，`knowledge check <范围>` 同时核对操作模板。写操作还需在盘点方保存的问题中用 `relation_check` 固定 `action`、`phase`、`conditions` 和独立的 `expected` 检查项。每个应检项填写 `{id, conditions}`。宿主可在候选顶层提交 `graph`，填写 `risks`、`phases`、`checks`、`relations`。边的依据须引用候选中的有效依据对象。
+
+缺少独立应检对象时，在 `investigation.json` 写 `{base_digest, record}`，执行 `knowledge retry <范围> <应检业务键>`。检查项缺少通向规则的关系时，可写 `{base_digest, relation}` 后执行 `knowledge retry <范围> <检查项编号>`，追加该项的 `checks_rule` 关系。两种补查都使用最近一次检查或补查的 `answer_digest`，保留原始候选。模板范围或原件变化时先更新独立盘点，再建立调查计划。
+
+`knowledge publish-scope <范围>` 通过后，独立双路审核的报告和对应知识一起生效。`knowledge read` 的 `coverage_reports` 展示仍适用于当前修订的报告。`knowledge released <范围>` 读取本调查已采纳的对象。发布中断后重跑原命令，已生效的结果可原样读回。来源、盘点、检查集或工作树版本变化后，重新核对相应范围。启用独立范围审核后，旧版 `knowledge save` 和普通 `knowledge submit` 会提示使用范围发布入口。旧式盘点仍可读回调查收据，供后续复核。
 
 ## 固定来源与恢复任务
 

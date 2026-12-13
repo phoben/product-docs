@@ -5,7 +5,7 @@ import { captureLocalSource } from '../../adapters/sources/local.ts';
 import { gitOutput } from '../../adapters/sources/git-objects.ts';
 import { digest, distinctStagedManifest, exclusionReason, fileManifest, sourceScanRules } from '../../adapters/sources/selection.ts';
 import { readSnapshotText } from '../../adapters/sources/text.ts';
-import { documentationDirectory, sourceSettings } from '../config.ts';
+import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from '../config.ts';
 import { acquireWatchWriter, clearWatchGap, openWatchJournal, recordWatchGap, watchDirectory, type WatchManifest } from './journal.ts';
 
 export const slash = (path: string) => path.split(sep).join('/');
@@ -14,7 +14,7 @@ export const isOutside = (path: string) => path === '..' || path.startsWith('../
 export async function watchSources(root: string) {
   const [output, settings] = await Promise.all([documentationDirectory(root), sourceSettings(root)]);
   const sources = [...new Map(settings.map(source => [source.path, source])).values()];
-  const generated = [output, ...['.product-docs', 'docs/knowledge/revisions', 'docs/knowledge/content'].map(path => resolve(root, path))];
+  const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs'), resolve(root, 'docs/knowledge/content')];
   return sources.map(({ path, includeDirectories }) => {
     const rules = sourceScanRules(path, { includeDirectories, excludeDirectories: generated });
     const generatedParents = new Set<string>();
