@@ -59,7 +59,7 @@ export async function run(args: string[]) {
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
-      '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
+      '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
       '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
