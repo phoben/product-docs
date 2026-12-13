@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Ajv } from 'ajv';
 import { digest, object } from '../../schema/knowledge.ts';
@@ -40,16 +40,22 @@ function validateCoveragePacket() {
 }
 
 export async function coverageCheckout(root: string) {
-  try { await lstat(join(root, '.git')); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
+  for (let directory = resolve(root); ; directory = dirname(directory)) {
+    try { await lstat(join(directory, '.git')); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (directory === dirname(directory)) return null;
+    }
   }
+  const pin = (args: string[]) => git('git', args, { cwd: root }).then(result => result.stdout.trim()).catch(error => {
+    if (error.code === 1) return null;
+    throw error;
+  });
   const [branch, commit] = await Promise.all([
-    git('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }),
-    git('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root }),
+    pin(['symbolic-ref', '--quiet', 'HEAD']),
+    pin(['rev-parse', '--verify', '--quiet', 'HEAD']),
   ]);
-  return digest([branch.stdout.trim(), commit.stdout.trim()]);
+  return digest([branch, commit]);
 }
 
 const packetPath = (knowledge: string) => 'docs/knowledge/scope-reports/' + knowledge + '.json';

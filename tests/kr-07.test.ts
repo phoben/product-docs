@@ -17,8 +17,9 @@ const checks = ['permission', 'filter', 'freshness', 'visible_result'];
 const manual = '人工编辑的正文\n';
 
 function project(t: TestContext, { omitConfirmation = false, relation = false, gitHistory = false, managedDraft = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'KR-07 发布 '));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = mkdtempSync(join(tmpdir(), 'KR-07 发布 '));
+  const root = gitHistory ? join(workspace, 'project') : workspace;
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
   mkdirSync(join(root, '.product-docs/inputs/investigation-results'), { recursive: true });
   const input = (path: string, value: unknown) => writeFileSync(join(root, path), JSON.stringify(value));
   const cli = (args: string[], code = 0) => {
@@ -30,7 +31,7 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
   const candidate = (records: object[], base_digest: string | null = null) =>
     ({ schema_version: '2.0', project_id: projectId, base_digest, domains: [], inventory: [], records });
   const git = (...args: string[]) => {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    const result = spawnSync('git', args, { cwd: workspace, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
@@ -69,7 +70,7 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
   }
   if (gitHistory) {
     git('init', '-b', 'main');
-    git('add', 'rules.txt', 'manual.md');
+    git('add', 'project/rules.txt', 'project/manual.md');
     git('-c', 'user.name=测试', '-c', 'user.email=test@example.invalid', 'commit', '-m', '固定材料');
   }
   const run = cli(['run', 'create']);

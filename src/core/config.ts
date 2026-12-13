@@ -14,6 +14,10 @@ export async function documentationDirectory(project: string) {
   return canonicalProjectPath(root, configured);
 }
 
+export function knowledgeRevisionDirectories(project: string) {
+  return ['docs/knowledge/revisions', 'docs/knowledge/scope-reports'].map(path => resolve(project, path));
+}
+
 /** 来源可以在项目外部，配置中的相对路径始终相对于项目根目录解析。 */
 export async function configuredSources(project: string): Promise<string[]> {
   return (await sourceSettings(project)).map(source => source.path);

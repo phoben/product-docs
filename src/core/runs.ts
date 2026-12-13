@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
 import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
-import { documentationDirectory, sourceSettings } from './config.ts';
+import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
 import { sameSources } from './state.ts';
 import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
@@ -203,7 +203,7 @@ export async function createRun(root: string, source: string | string[], options
     const sourcePath = await realpath(resolve(root, input));
     // 知识修订是调查输出。发布独立范围不应改变后续范围的源码输入。
     const snapshot = await captureLocalSource(sourcePath, undefined, {
-      excludeDirectories: [knownPackage, resolve(root, 'docs/knowledge/revisions'), resolve(root, 'docs/knowledge/scope-reports')],
+      excludeDirectories: [knownPackage, ...knowledgeRevisionDirectories(root)],
       includeDirectories: settings.find(item => item.path === sourcePath)?.includeDirectories });
     if (seen.has(snapshot.root)) throw new Error('相同代码来源不能在任务中重复登记');
     seen.add(snapshot.root);

@@ -6,7 +6,7 @@ import { changedManifestPaths, distinctStagedManifest } from '../adapters/source
 import { sourceContentStore } from './source-content.ts';
 import { readRun } from './runs.ts';
 import { validatePackage, type EntityRecord } from '../schema/index.ts';
-import { documentationDirectory, sourceSettings } from './config.ts';
+import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
 import { relative, sep, isAbsolute } from 'node:path';
 import { canonicalProjectPath } from './paths.ts';
 
@@ -200,7 +200,8 @@ export async function createImpact(root: string, options: { fromRun: string; toR
     targets = await Promise.all(before.map(source => {
       const path = options.source ? resolve(root, options.source) : source.root;
       return captureLocalSource(path, source.source_id, source.rules_version === '3'
-        ? { excludeDirectories: [currentPackage], includeDirectories: settings.find(item => item.path === path)?.includeDirectories }
+        ? { excludeDirectories: [currentPackage, ...knowledgeRevisionDirectories(root)],
+          includeDirectories: settings.find(item => item.path === path)?.includeDirectories }
         : source.scan_rules ? { scanRules: source.scan_rules } : { excludeDirectories: [baseline.task.known_package] });
     }));
   }
