@@ -59,8 +59,8 @@ export function completionRules(host: HostName) {
 export function knowledgeRules(host: HostName) {
   return { path: definition(host).rules, content: [
     '## 项目任务第一步：查询已有知识',
-    '收到新目标，在会话中保留原话，为每个独立问题编号，并从各题取一个短而连续的业务词。第一项工具调用在项目根目录先试本地 `node ./node_modules/product-docs-workspace/dist/index.js context "业务词" --read-only --json`；只有本地入口不存在才调用 `ontowick context "业务词" --read-only --json`，可在同一个 shell 调用中用文件存在性判断。后续沿用已找到的入口。先读查询结果，再列目录、打开源码或拟定方案。无需用户说出工具名，也无需 Hook 或 MCP。',
-    '先查完所有题，再按题关联回执和引用。空库也保留每题缺口。自动补查先续页和核对已确认别名，再按未决项核对入口、写入点、拒绝分支和测试。整项任务默认最多两轮：第一轮补页和别名，第二轮仅查有关原件。按固定版本和缺口去重，一题命中后继续其他题。游标条件变化就重新对账。到两轮、权限或预算上限，或用户叫停时，立即停在断点，保留题号、版本、仍缺依据及下一游标或原件位置。相同版本、范围和缺口接续时复用回执及剩余预算。',
+    '收到新目标，在会话中保留原话，为每个独立问题编号，并从各题取一个短而连续的业务词。第一项工具调用在项目根目录先试本地 `node ./node_modules/product-docs-workspace/dist/index.js context "业务词" --read-only --json`，仅在不存在时用 `ontowick context "业务词" --read-only --json`。有多题时，首条命令把全部短词一次交给本地入口，改用 `context "原始目标" "第一题短词" "第二题短词" --read-only --json`，按原问题顺序传入。先读查询结果，再列目录、打开源码或拟定方案。后续沿用此入口。无需用户说出工具名，也无需 Hook 或 MCP。',
+    '先查完所有题，再按题关联回执和引用。空库也保留每题缺口。自动补查先续页和核对已确认别名，再按未决项核对入口、写入点、拒绝分支和测试。整项任务默认最多两轮：第一轮处理所有题的游标和已确认别名，结束后才打开原件；第二轮仅查有关原件。按固定版本和缺口去重，一题命中后继续其他题。游标条件变化就重新对账。到两轮、权限或预算上限，或用户叫停时，立即停在断点，保留题号、版本、仍缺依据及下一游标或原件位置。相同版本、范围和缺口接续时复用回执及剩余预算。',
     '不能写任务文件时逐题使用 `context "业务词" --read-only --json` 并在会话按题号合并。看到 more_required 时用同一词传回 `--cursor`，预算不足时保留 next_cursor 或 minimum_tokens。只有明确获准写任务时才按固定输入格式保存原目标和 questions。只读回执、缺固定版本或结构化证据时禁止签发已核验收尾。读不到原件或只能验证源码时，逐题写明限制与仍待核实的运行情况。',
     '只需在原交接中提醒已登记作品且已获本地提醒授权时，首查后的下一步是 `ontowick flow status --json`，读回原清单编号后直接运行 `ontowick flow close <编号> --artifacts --json`。收尾会检查作品影响并生成提醒，不写提醒草稿。即使首查显示待复核，也只保留源码复核待办，不认领或提交它。只展示返回的 notifications，空数组静默。只读调查使用 `ontowick impact --artifacts --json`。',
     '产品资料由 Product Docs 管理。沿引用核对适用范围、时效和冲突，同一目标复用结果。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，修改后用 `ontowick finish <任务编号> --attempt <提交编号> --json` 收尾。Git 版本无法固定时，保留写任务和收尾待办。',

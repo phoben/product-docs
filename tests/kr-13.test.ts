@@ -46,6 +46,12 @@ test('空库且 Git 和任务路径不可用时，逐题查询保留缺口且没
     assert.deepEqual(result.questions.map(({ status, code }: { status: string; code: string }) => [status, code]),
       [['gap', 'EVIDENCE_REQUIRED']]);
   }
+  const batch = cli(root, 'context', '核对收货上架四件事', '剩余应收数量', '待上架数量', '原仓选位', 'U01', '--read-only');
+  assert.equal(batch.status, 'needs_agent');
+  assert.equal(batch.goal, '核对收货上架四件事');
+  assert.equal(batch.task_id, null);
+  assert.deepEqual(batch.questions.map(({ id, status }: { id: string; status: string }) => [id, status]),
+    [['q1', 'gap'], ['q2', 'gap'], ['q3', 'gap'], ['q4', 'gap']]);
   assert.equal(cli(root, 'finish', 'read-only', '--attempt', 'trial').status, 'blocked');
   assert.deepEqual(readdirSync(join(root, '.product-docs')).sort(), ['inputs', 'tasks']);
 });

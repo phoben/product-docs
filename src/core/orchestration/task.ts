@@ -452,15 +452,18 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
       return report({ status: pending ? 'blocked' : 'completed', project, task_id: null, scope: null, evidence: [],
         pending: pending ? [installationPending] : [], next: pending ? next('recover') : null });
     }
-    requireTask(args.length <= 1 && (command === 'context' || command === 'prepare' && !args.length || command === 'finish' && args.length),
+    const [goal, ...terms] = args;
+    requireTask((args.length <= 1 || preview && !requestedId && terms.length <= 32) &&
+      (command === 'context' || command === 'prepare' && !args.length || command === 'finish' && args.length),
       'TASK_ARGUMENT_INVALID', '请按帮助提供任务目标或编号');
     const id = (command === 'finish' ? args[0] : requestedId) ?? randomUUID();
     requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号须为非保留的小写字母、数字或连字符组合');
     if (budget || preview) {
-      requireTask(command === 'context' && (requestedId || preview) && args.length === 1,
-        'TASK_ARGUMENT_INVALID', '分题续查须使用同一任务编号及目标');
-      const raw = requestedId ? await readJson(root, requestPath(id) + '.json') : undefined;
-      const { scope } = scopeRequest(id, args[0], raw);
+      requireTask(command === 'context' && (requestedId || preview) && goal,
+        'TASK_ARGUMENT_INVALID', '分题续查须使用同一目标和分题短词或任务编号');
+      const inline = terms.map((text, index) => ({ id: `q${index + 1}`, text, purpose: 'development' }));
+      const raw = requestedId ? await readJson(root, requestPath(id) + '.json') : inline.length ? { questions: inline } : undefined;
+      const { scope } = scopeRequest(id, goal, raw);
       requireTask(scope.mode === 'read' && (scope.questions || preview && !requestedId), 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
       const questions = scope.questions ?? [{ id: 'q1', text: scope.goal, purpose: scope.purpose }];
       const checkout = preview ? { gitHead: await head(root, true) ?? null } : undefined;

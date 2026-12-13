@@ -55,7 +55,7 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
-      '只读分题续查：context <目标> --read-only [--task-id 编号] [--max-tokens 预算] [--cursor 游标]',
+      '只读分题续查：context <目标> [短词1 短词2 …] --read-only [--max-tokens 预算] [--cursor 游标]；已有分题文件可用 --task-id 编号',
       '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',

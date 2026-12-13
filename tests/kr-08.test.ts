@@ -109,6 +109,12 @@ test('V01 只读四题预算不足可恢复，确认别名和各题引用随页�
   assert.equal(alias.match, 'alias');
   assert.equal(alias.sources[0].path, 'selection.md');
   assert.equal(cli('context', '暂定仓位名', '--read-only').questions[0].status, 'gap');
+  const lookup = ['remaining', '待上架状态', '收货原仓选位', 'unit-target.md'];
+  const inline = cli('context', '收货上架', ...lookup, '--read-only', '--max-tokens', '10000');
+  assert.deepEqual(inline.questions.map(({ id, lookup }: { id: string; lookup: string }) => [id, lookup]),
+    lookup.map((term, index) => [`q${index + 1}`, term]));
+  assert.deepEqual(inline.results.filter((item: { record: { kind: string } }) => item.record.kind === 'claim')
+    .map((item: { basis: { path: string }[] }) => item.basis[0].path), ['remaining.md', 'pending.md', 'selection.md', 'unit-target.md']);
   assert.equal(existsSync(join(root, '.product-docs', 'tasks', 'four', 'context.json')), false);
 });
 

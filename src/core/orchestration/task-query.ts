@@ -235,7 +235,8 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
       const remainingRules = waiting.get(question.id);
       const notDelivered = Boolean(remainingRules && plan && [...plan.byRule.keys()].some(id => remainingRules.has(id)));
       const revised = confidenceInput && notDelivered && judgeConfidence({ ...confidenceInput, notDelivered });
-      return { ...question, coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
+      return { ...question, ...(preview && { lookup: input[i].lookup ?? input[i].text }),
+        coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
         ...(revised && question.confidence ? { confidence: { ...question.confidence, ...revised,
           ...reuseDecision(revised.level, question.confidence.assessment, question.purpose) } } : {}) };
     });
