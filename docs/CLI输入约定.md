@@ -12,6 +12,7 @@
 | prepare [--task-id 编号] | 无 | 查看当前项目能力或读回指定任务的最新检查点 |
 | context 目标 [--task-id 编号] | task-编号.json（可选） | 简短目标、任务模式和可选的固定文件范围 |
 | context --task-id 编号 | 无 | 按现有编号接续，读回原依据和最新检查点 |
+| context 目标 --task-id 编号 [--max-tokens 预算] [--cursor 游标] | task-编号.json（必需） | 按预算查阅只读任务的子问题及依据 |
 | finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
 | review status / review claim codex 或 claude | 无 | 对账并查询或认领本工作树的复核待办 |
 | review submit 复核编号 令牌 | review-令牌.json | 提交有依据的复核意见和适用的运行观察 |
@@ -124,6 +125,10 @@
 - 如果宿主限制启动 Git，新的只读 `context` 仍会核对原文和时效，返回引用及 `TASK_GIT_HEAD_UNAVAILABLE`。这时没有任务编号、检查点或任务收据。恢复 Git 后再固定写任务范围或提交收尾。
 - 用 `prepare --task-id inbound-review` 或 `finish inbound-review` 读回最新进度。需要推进时，使用新的提交编号和最新检查点，提交该检查点所需的完整结果。重试原提交可直接复用原编号，即使原输入文件已移除也能读回同一份收据。
 - 未声明的变更不会归入本任务。相关文件发生无法归属的变化时，报告会保留复核待办。Git HEAD、配置或已采纳知识版本变化后，原收据仍可回读，下一轮工作需用新编号重新固定输入。
+
+只读分题任务可以加 `--max-tokens 1500` 分页。响应的 `questions` 保留所有题号，`results` 用 `question_id` 标出本页依据归属。看到 `more_required` 时，使用同一目标和任务编号传回 `--cursor <next_cursor>`。预算很小时会给出 `minimum_tokens`，提高预算后可从原位置继续。权限、查询输入、工作树或知识修订变化时，从第一页重新查询。分页读取直接核对已采纳知识。
+
+开发题可在 `questions` 的对应条目中填写 `checks`，指定已登记的范围报告编号 `report`、起始动作编号 `action`、起始阶段编号 `phase` 和业务条件 `conditions`。有独立清单时，`coverage.not_built` 是尚无规则的检查项数，`coverage.not_fetched` 是已有规则但本轮证据不足的检查项数，`coverage.not_delivered` 是本轮已取到而仍需翻页读取的依据条数。前两项为 `null` 时，需要补查清单或适用范围。受限宿主须另行核发固定到关系包摘要的检查报告授权，规则、引用及原件仍须具有本次记录授权。
 
 自动化初始化示例（仅示范格式，不会自动创建执行请求）：
 
