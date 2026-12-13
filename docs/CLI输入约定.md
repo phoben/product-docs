@@ -290,6 +290,8 @@ ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 16
 
 开发视图显示当前授权范围内的条件、依据和冲突。读者视图使用 `--purpose delivery`，材料须经可信宿主批准。请求中的 `--role` 只能缩小宿主已授予的范围。直接运行 CLI 时，开发、维护和原始回放使用本机账号的文件访问权限。独立 CLI 没有读者授权时，读者视图返回空结果。
 
+`search` 和 `locate` 接受自然表达、已确认别名、业务键及来源位置。自然表达会按权限范围检索中文全文，候选须回看适用条件和依据。需要双时点回放特定名称时，使用该时点登记的名称或稳定编号。本地维护查询若实际走了模糊全文检索，`index.full_text` 显示 `fts5` 或 `scan`。旧查询缓存可自动重建，也可运行 `ontowick knowledge rebuild-index`；索引重建不修改已发布修订。若回退改变结果顺序，原查询游标失效，请重新开始。
+
 宿主接入时调用 `queryKnowledge(root, request, host)`（构建后位于 `dist/core/query/index.js`）。宿主在用户请求之外固定项目目录和调用者身份，按对象编号及修订提供 `records`、已审读者材料 `delivery` 和可选的 `roles`。完整正文、别名、来源路径和定位器都属于该修订的授权范围，须在授权前核对。游标使用宿主专用的至少 32 字节密钥 `cursorKey`。权限调整时更新 `permissionVersion`，并传入适用的 `sourceVersions` 和 `checkProfile`。受限调用者通过此查询入口检索和回放。
 
 `budget.estimated_tokens` 按完整紧凑 JSON 的 UTF-8 字节数除以 3 后向上取整。输出优先保留完整的适用条件、反例、冲突、时效和依据，可省略较长的描述和扩展关系。`total` 只统计可见命中。使用 `next_cursor` 继续读取，使用 `detail_cursor` 以更大的预算查看当前页详情。预算连一条完整摘要也放不下时，只返回精简状态和续查位置，此时状态本身可能超过预算。
