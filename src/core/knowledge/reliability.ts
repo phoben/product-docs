@@ -33,7 +33,7 @@ function index<T extends { id: string }>(records: T[]) {
 
 const active = (object: KnowledgeRecord | undefined) => object?.lifecycle === 'active';
 
-function validateBundle(bundle: ReliabilityBundle, knowledge: Knowledge, location: string) {
+export function validateBundle(bundle: ReliabilityBundle, knowledge: Knowledge, location: string) {
   const invalid = (code: string, path: string, message: string) => ({
     status: 'blocked' as const, diagnostics: [{ code, target: location, location: path, message }],
   });

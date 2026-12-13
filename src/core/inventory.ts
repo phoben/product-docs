@@ -53,7 +53,9 @@ type Candidates = Revision & {
 export type Target = { id: string; key: string; kind: string; clue_id: string };
 export type QuestionCheck = { judgment: Data; required_clues: string[] };
 export type ReviewQuestion = { id: string; target_keys: string[]; model_versions: Record<string, string>;
-  checks: Record<string, QuestionCheck> };
+  checks: Record<string, QuestionCheck>; relation_check?: {
+    action: string; phase: string; conditions: Data; expected: { id: string; conditions: Data }[];
+  } };
 type Expected = Revision & { candidates_revision: number; candidates_digest: string; targets: Target[] };
 type Questions = Revision & { expected_revision: number; expected_digest: string; questions: { id: string }[] };
 
@@ -398,6 +400,16 @@ async function questionsBody(root: string, scope: string, raw: Data) {
       strings(item.prerequisites) && strings(item.forbidden_inferences) && strings(item.variants) &&
       object(item.model_versions) && Object.keys(item.model_versions).length && Object.values(item.model_versions).every(text),
     '能力问题须填写业务条件、期望、所需原始线索、固定模型版本及禁止推断：' + item.id);
+    if (item.relation_check !== undefined) {
+      const path = item.relation_check;
+      verify(object(path) && text(path.action) && text(path.phase) && object(path.conditions) &&
+        expected.targets.some(target => target.kind === 'action' && target.id === path.action &&
+          (item.target_keys as string[]).includes(target.key)) &&
+        Array.isArray(path.expected) && path.expected.length > 0 && path.expected.every(check =>
+          object(check) && text(check.id) && object(check.conditions)) &&
+        new Set(path.expected.map(check => digest(check))).size === path.expected.length,
+      '必要关系检查须固定本题动作、起始阶段、条件和独立应检项：' + item.id);
+    }
     if (item.checks === undefined) continue;
     const variants = ['base', ...(item.variants as string[])];
     verify(object(item.checks) && new Set(variants).size === variants.length && Object.keys(item.checks).length === variants.length &&
@@ -445,7 +457,9 @@ function metric(numerator: number, denominator: number) {
   return { numerator, denominator, ratio: denominator ? numerator / denominator : null };
 }
 
-export async function auditInventory(root: string, scope: string, raw: unknown, revision?: string) {
+export async function auditInventory(root: string, scope: string, raw: unknown, revision?: string, selection?: {
+  targets: readonly string[]; pending: readonly string[];
+}) {
   const questions = await readInventory(root, 'questions', scope, revision) as unknown as Questions;
   const expected = await pinnedExpected(root, scope, questions.expected_revision, questions.expected_digest);
   const candidates = await pinnedCandidates(root, scope, expected.candidates_revision, expected.candidates_digest);
@@ -543,13 +557,30 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
     const unreachableViews = survey.filter(view => view.status === 'unreachable');
     const permissionLimited = survey.filter(view => view.status === 'permission_limited');
     const notApplicable = survey.filter(view => view.status === 'not_applicable' && view.evidence && originalAvailable(view.evidence));
-    const { submit_found, unpaired } = unpairedClues(candidates.clues as FrozenClue[]);
-    const template = candidates.operation_template && auditOperationTemplate(candidates.operation_template, missingOriginals, missing);
-    const status = !stale && expected.targets.length > 0 && (template ? template.status === 'complete' : submit_found) && !pending.length && !truncated.length &&
+    const operationKey = ({ goal, object, action }: Pick<RouteClue, 'goal' | 'object' | 'action'>) => JSON.stringify([goal, object, action]);
+    const operationClues = candidates.clues as FrozenClue[];
+    const allTargetClues = new Set([...expected.targets.map(target => target.clue_id), ...pending.map(clue => clue.id)]);
+    const selectedClues = new Set([...expected.targets.filter(target => selection?.targets.includes(target.key))
+      .map(target => target.clue_id), ...(selection?.pending ?? [])]);
+    const selectedOperations = new Set(operationClues.filter(clue => selectedClues.has(clue.id) || selectedClues.has(clue.into ?? ''))
+      .map(operationKey));
+    const assignedOperations = new Set(operationClues.filter(clue => allTargetClues.has(clue.id) || allTargetClues.has(clue.into ?? ''))
+      .map(operationKey));
+    const selected = (key: string) => !selection || selectedOperations.has(key) || !assignedOperations.has(key);
+    const relevant = operationClues.filter(clue => selected(operationKey(clue)));
+    const { submit_found, unpaired } = unpairedClues(relevant);
+    const sourceTemplate = candidates.operation_template;
+    const operations = sourceTemplate?.operations.filter(operation => selected(operationKey(operation)));
+    const template = sourceTemplate && operations && auditOperationTemplate({ ...sourceTemplate, operations }, missingOriginals, missing);
+    const relevantIds = new Set(relevant.map(clue => clue.id));
+    const unresolvedPending = selection ? pending.filter(clue => relevantIds.has(clue.id)) : pending;
+    const status = !stale && expected.targets.length > 0 && (template ? template.status === 'complete' : submit_found) && !truncated.length &&
       !sourceGaps.size && !omitted.length && !unreachableViews.length && !permissionLimited.length && !unpaired.length &&
-      !unavailable_clues.length && !survey.some(view => view.status === 'not_applicable' && !notApplicable.includes(view))
+      !unresolvedPending.length && !unavailable_clues.some(clue => relevantIds.has(clue.id)) &&
+      !survey.some(view => view.status === 'not_applicable' && !notApplicable.includes(view))
       ? 'surveyed' : 'unproven';
     return { status, routes: frozenRoutes, views: survey, truncated, unpaired, ...(template ? { template } : {}),
+      ...(selection ? { requires_relations: operations?.some(operation => operation.kind === 'write') ?? false } : {}),
       counts: { truncated: truncated.length, unreachable: sourceGaps.size, unreachable_views: unreachableViews.length,
         uninvestigated: omitted.length, permission_limited: permissionLimited.length, not_applicable: notApplicable.length } };
   })() : { status: 'unknown' };

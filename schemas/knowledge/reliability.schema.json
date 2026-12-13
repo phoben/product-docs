@@ -93,6 +93,16 @@
         "evidence": { "$ref": "#/$defs/nonempty_names" }
       }
     },
+    "graph": {
+      "type": "object", "additionalProperties": false,
+      "required": ["risks", "phases", "checks", "relations"],
+      "properties": {
+        "risks": { "type": "array", "items": { "$ref": "#/$defs/risk" } },
+        "phases": { "type": "array", "items": { "$ref": "#/$defs/phase" } },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+        "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } }
+      }
+    },
     "item": {
       "type": "object", "additionalProperties": false, "required": ["check", "status"],
       "properties": {

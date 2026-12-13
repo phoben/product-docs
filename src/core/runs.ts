@@ -201,7 +201,9 @@ export async function createRun(root: string, source: string | string[], options
   for (const input of inputs) {
     await assertNoSymbolicPath(resolve(root, input));
     const sourcePath = await realpath(resolve(root, input));
-    const snapshot = await captureLocalSource(sourcePath, undefined, { excludeDirectories: [knownPackage],
+    // 知识修订是调查输出。发布独立范围不应改变后续范围的源码输入。
+    const snapshot = await captureLocalSource(sourcePath, undefined, {
+      excludeDirectories: [knownPackage, resolve(root, 'docs/knowledge/revisions'), resolve(root, 'docs/knowledge/scope-reports')],
       includeDirectories: settings.find(item => item.path === sourcePath)?.includeDirectories });
     if (seen.has(snapshot.root)) throw new Error('相同代码来源不能在任务中重复登记');
     seen.add(snapshot.root);

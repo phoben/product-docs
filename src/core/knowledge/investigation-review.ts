@@ -1,14 +1,17 @@
-import { coreModel, digest, object } from '../../schema/knowledge.ts';
+import { coreModel, digest, object, validateKnowledge } from '../../schema/knowledge.ts';
+import { parseRelationGraph } from '../../schema/reliability.ts';
 import { auditInventory, readInventory, type Clue, type ReviewQuestion, type Target } from '../inventory.ts';
 import type { RunRecord } from '../runs.ts';
 import { parseObservationTarget, verifyObservation, type ObservationTarget } from '../observation.ts';
 import { validSubmissionId } from './transaction.ts';
+import { validateBundle } from './reliability.ts';
+import { expandRequiredRelations } from './relation-expansion.ts';
 
 type Data = Record<string, unknown>;
 export type ReviewScope = { target_keys: string[]; pending_clues: string[]; operations: Operation[] };
 type Operation = { id: string; target: ObservationTarget; required: boolean };
-export type ReviewBook = { revision: number; digest: string };
-export type ReviewInput = { knowledge: Data & { records: unknown[]; domains: unknown[] }; answers: Data[]; observations: Data };
+export type ReviewBook = { revision: number; digest: string; independent?: true };
+export type ReviewInput = { knowledge: Data & { records: unknown[]; domains: unknown[] }; answers: Data[]; observations: Data; graph?: Data };
 export type ReviewedRecord = { id: string; revision: number; digest: string };
 
 function requireValue(condition: unknown, message: string): asserts condition {
@@ -57,17 +60,47 @@ export async function pinReview(root: string, inventoryScope: string, revision: 
     scopes.every(scope => scope.operations.every(operation => book.targets.some(target =>
       target.id === operation.target.conclusion.id && scope.target_keys.includes(target.key)))),
   '每道问题及操作核验必须归入同一范围内的固定对象');
-  return { revision: book.questions.revision, digest: book.questions.digest };
+  return { revision: book.questions.revision, digest: book.questions.digest,
+    ...(book.candidates.routes ? { independent: true as const } : {}) };
+}
+
+export async function assertCurrentReviewRoutes(root: string, scope: string, pin: ReviewBook) {
+  if (!pin.independent) return;
+  const { candidates } = await books(root, scope, String(pin.revision));
+  const [entry, write] = await Promise.all(['entry', 'write'].map(route => readInventory(root, route, scope)));
+  requireValue(object(candidates.routes) && object(candidates.routes.entry) && object(candidates.routes.write) &&
+    entry.digest === candidates.routes.entry.digest && write.digest === candidates.routes.write.digest,
+  '独立调查路线修订已变化，请归并最新盘点后建立新计划');
 }
 
 export function reviewInput(raw: Data): ReviewInput {
-  const { knowledge, answers, observations = {} } = raw;
-  requireValue(Object.keys(raw).every(key => ['findings', 'knowledge', 'answers', 'observations'].includes(key)) &&
+  const { knowledge, answers, observations = {}, graph } = raw;
+  requireValue(Object.keys(raw).every(key => ['findings', 'knowledge', 'answers', 'observations', 'graph'].includes(key)) &&
     object(knowledge) && knowledge.schema_version === '2.0' && Array.isArray(knowledge.records) &&
     Array.isArray(knowledge.inventory) && Array.isArray(knowledge.domains) && Array.isArray(answers) && answers.every(object) &&
-    object(observations) && Object.values(observations).every(id => typeof id === 'string' && /^observation_[0-9a-f-]{36}$/.test(id)),
+    object(observations) && Object.values(observations).every(id => typeof id === 'string' && /^observation_[0-9a-f-]{36}$/.test(id)) &&
+    (graph === undefined || object(graph)),
   '审核候选须包含 2.0 知识、结构化回答和已登记的操作观察编号');
-  return { knowledge: { ...knowledge, records: knowledge.records, domains: knowledge.domains }, answers, observations };
+  return { knowledge: { ...knowledge, records: knowledge.records, domains: knowledge.domains }, answers, observations, ...(graph ? { graph } : {}) };
+}
+
+async function reviewRelations(root: string, input: ReviewInput, selected: ReviewQuestion[], required: boolean) {
+  const requests = selected.flatMap(question => question.relation_check ? [{ id: question.id, check: question.relation_check }] : []);
+  if (!input.graph) return { passed: !required && !requests.length, checks: [],
+    ...(required || requests.length ? { code: 'RELATION_GRAPH_MISSING' } : {}) };
+  if (!requests.length) return { passed: false, checks: [], code: 'RELATION_CHECK_UNPINNED' };
+  const graph = await parseRelationGraph(input.graph);
+  if (!graph) return { passed: false, checks: [], code: 'RELATION_GRAPH_INVALID' };
+  const baseline = { project_id: input.knowledge.project_id as string, revision: 1, digest: digest(input.knowledge) };
+  const body = { version: 1 as const, baseline, ...graph, scope_reports: [], evaluations: [] };
+  const validated = await validateKnowledge(root, input.knowledge);
+  const domainModels = input.knowledge.domains.filter(object).map(model =>
+    ({ namespace: model.namespace as string, version: model.version as string, digest: digest(model) }));
+  const invalid = validateBundle({ ...body, digest: digest(body) }, { ...validated, baseline, domainModels }, '/graph');
+  if (invalid) return { passed: false, checks: [], diagnostics: invalid.diagnostics };
+  const rules = [...validated.claims.values()];
+  const results = requests.map(({ id, check }) => ({ id, ...expandRequiredRelations({ ...graph, rules }, check) }));
+  return { passed: results.every(result => result.status === 'resolved'), checks: results, graph };
 }
 
 function checkAnswer(check: ReviewQuestion['checks'][string], rows: Data[], clueAvailable: (id: string) => boolean) {
@@ -104,7 +137,14 @@ export async function reviewCandidate(root: string, inventoryScope: string, pin:
     return { id: question.id, passed: !unexpected && checks.every(check => !check.code), checks,
       ...(unexpected ? { code: 'UNREGISTERED_VARIANT' } : {}) };
   });
-  const audit = await auditInventory(root, inventoryScope, input.knowledge, String(pin.revision));
+  const audit = await auditInventory(root, inventoryScope, input.knowledge, String(pin.revision),
+    pin.independent ? { targets: scope.target_keys, pending: scope.pending_clues } : undefined);
+  const relationReview = pin.independent ? await reviewRelations(root, input, selected,
+    'requires_relations' in audit.discovery && !!audit.discovery.requires_relations) : undefined;
+  const graph = relationReview?.graph;
+  const relationChecks = relationReview && { passed: relationReview.passed, checks: relationReview.checks,
+    ...('code' in relationReview ? { code: relationReview.code } : {}),
+    ...('diagnostics' in relationReview ? { diagnostics: relationReview.diagnostics } : {}) };
   const targets = book.targets.filter(target => scope.target_keys.includes(target.key));
   const missing = audit.uncovered.filter(target => scope.target_keys.includes(target.key));
   const supported = findings.filter(object).filter(finding => finding.state === 'supported').flatMap(finding => finding.sources as Data[]);
@@ -116,6 +156,9 @@ export async function reviewCandidate(root: string, inventoryScope: string, pin:
   const outside = book.targets.filter(target => !scope.target_keys.includes(target.key) &&
     input.knowledge.records.some(record => object(record) && record.id === target.id &&
       !dependencies.some(pinned => pinned.id === record.id && pinned.digest === digest(record))));
+  const unregistered_records = pin.independent ? input.knowledge.records.filter(object).filter(record =>
+    !targets.some(target => target.id === record.id) &&
+    !dependencies.some(pinned => pinned.id === record.id && pinned.digest === digest(record))).map(record => record.id) : [];
   const unregistered_answers = input.answers.filter(answer => !selected.some(question => question.id === answer.question_id)).length;
   const unregistered_observations = Object.keys(input.observations).filter(id => !scope.operations.some(operation => operation.id === id));
   const observations = await Promise.all(scope.operations.map(async ({ id, target, required }) => {
@@ -143,12 +186,18 @@ export async function reviewCandidate(root: string, inventoryScope: string, pin:
       ({ id, question: owner_question, reason, evidence: { source_id, path, locator } })),
     missing, missing_evidence, outside: outside.map(target => target.key), unregistered_answers,
     unregistered_observations, diagnostics: audit.knowledge_diagnostics,
+    ...(pin.independent ? { discovery: audit.discovery, unregistered_records } : {}),
+    ...(relationReview ? { relations: relationChecks } : {}),
   };
   const passed = report.questions.passed === report.questions.total && !pending_clues.length && !missing.length &&
     !missing_evidence.length && !outside.length && !unregistered_answers && !unregistered_observations.length && !audit.knowledge_diagnostics.length &&
-    observations.every(operation => !operation.required || operation.passed);
+    observations.every(operation => !operation.required || operation.passed) &&
+    (!pin.independent || audit.discovery.status === 'surveyed' && !unregistered_records.length && selected.length > 0 && relationReview?.passed);
   const records = input.knowledge.records.filter(object).flatMap(record =>
     typeof record.id === 'string' && typeof record.revision === 'number' && targets.some(target => target.id === record.id)
       ? [{ id: record.id, revision: record.revision, digest: digest(record) }] : []);
-  return { passed, report, records };
+  const inventory = { candidates: { revision: book.candidates.revision, digest: book.candidates.digest },
+    expected: { revision: book.expected.revision, digest: book.expected.digest },
+    questions: { revision: book.questions.revision, digest: book.questions.digest } };
+  return { passed: !!passed, report, records, inventory, graph };
 }

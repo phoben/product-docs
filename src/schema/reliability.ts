@@ -41,13 +41,21 @@ export type ReliabilityBundle = {
   version: 1; digest: string; baseline: ReliabilityBaseline; risks: Risk[]; phases: Phase[]; checks: CheckItem[];
   relations: CheckRelation[]; scope_reports: ScopeReport[]; evaluations: EvaluationReport[];
 };
+export type RelationGraph = Pick<ReliabilityBundle, 'risks' | 'phases' | 'checks' | 'relations'>;
 
+const schema = readFile(new URL('../../schemas/knowledge/reliability.schema.json', import.meta.url), 'utf8').then(JSON.parse);
 function loadValidator() {
-  return readFile(new URL('../../schemas/knowledge/reliability.schema.json', import.meta.url), 'utf8').then(schema =>
-    new Ajv({ allErrors: true, strictRequired: false, ownProperties: true }).compile<ReliabilityBundle>(JSON.parse(schema)));
+  return schema.then(value => new Ajv({ allErrors: true, strictRequired: false, ownProperties: true }).compile<ReliabilityBundle>(value));
 }
 
 let validator: ReturnType<typeof loadValidator> | undefined;
+let graphValidator: Promise<import('ajv').ValidateFunction<RelationGraph>> | undefined;
+
+export async function parseRelationGraph(raw: unknown) {
+  const validate = await (graphValidator ??= schema.then(value =>
+    new Ajv({ allErrors: true, ownProperties: true }).compile<RelationGraph>({ ...value, $ref: '#/$defs/graph' })));
+  return validate(raw) ? raw : undefined;
+}
 
 function sealed(value: { digest: string }) {
   const { digest: saved, ...body } = value;
