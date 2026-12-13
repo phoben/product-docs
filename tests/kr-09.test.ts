@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -179,9 +180,11 @@ test('预算连发出一条所需的空间也不足时保留起点，增加预�
 test('低预算优先交付必要规则的限制和反例，反例缺少授权时不泄露引用', async t => {
   const { root, write, cli, context, saved } = project(t);
   const [action, original, claim] = knowledge.records;
+  const counterSource = 'export const importedReceipt = { ordered: 100, accepted: 107, warehouse: "A" };\n';
   const counter = { ...original, id: 'evidence_103aac56-8303-4128-adca-d1c19861c865', name: '反例定位',
-    source_id: 'public-counterexample', path: 'counterexample.ts', supports: [], refutes: [rule] };
-  cpSync(join(root, 'receipt-rule.ts'), join(root, counter.path));
+    source_id: 'public-counterexample', path: 'counterexample.ts', locator: 'importedReceipt',
+    sha256: createHash('sha256').update(counterSource).digest('hex'), supports: [], refutes: [rule] };
+  writeFileSync(join(root, counter.path), counterSource);
   const records = [action, original, { ...claim, revision: 2, evidence_ids: [original.id, counter.id] }, counter];
   write('.product-docs/inputs/knowledge.json', { ...knowledge, records, base_digest: saved.digest });
   const revision = cli('knowledge', 'save');
@@ -202,6 +205,12 @@ test('低预算优先交付必要规则的限制和反例，反例缺少授权�
   assert.ok('results' in partial && partial.results.length);
   assert.equal(JSON.stringify(partial).includes(counter.path), false);
   assert.equal(JSON.stringify(partial).includes(counter.id), false);
+
+  rmSync(join(root, 'receipt-rule.ts'));
+  const onlyCounterexample = context('--max-tokens', '1450');
+  assert.equal(onlyCounterexample.results[0].question_id, 'Q1');
+  assert.deepEqual(onlyCounterexample.results[0].basis.map((item: { path: string }) => item.path), [counter.path]);
+  assert.equal(onlyCounterexample.questions.find((item: { id: string }) => item.id === 'Q1').status, 'ambiguous');
 });
 
 test('V06 同一已确认别名命中 14 项时明确歧义，索引重建后续完全部 14 项', async t => {

@@ -316,8 +316,10 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const best = hits.find(hit => hit.result.match !== 'required_relation')?.rank;
   const strongest = hits.filter(hit => hit.rank === best);
   const recalled = hits.filter(hit => hit.rank === best || task?.rules?.has(hit.result.record.id));
+  // 必查规则只剩反例时也要交还依据，由分题回执继续标出支持材料缺失。
   const eligible = taskEvidence ? recalled.filter(({ result }) => result.record.kind === 'claim'
-    ? result.basis?.some(item => item.relation === 'supports') : 'sources' in result && result.sources.length) : hits;
+    ? result.basis?.some(item => item.relation === 'supports') || task?.rules?.has(result.record.id) && result.basis?.length
+    : 'sources' in result && result.sources.length) : hits;
   const results = eligible.map(hit => hit.result);
   const judged = results.filter(hit => hit.decision?.status === 'allowed' || hit.decision?.status === 'rejected');
   const compared = judged.some(hit => judged.some(other => hit.record.subject === other.record.subject &&
