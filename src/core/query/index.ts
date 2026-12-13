@@ -7,8 +7,9 @@ import {
   inspectQueryRevision, queryRevisions, replayKnowledge, validateReplayRequest,
   type PublishedRevision, type ReplayRequest,
 } from '../knowledge/store.ts';
-import { openQueryIndex, QueryIndexReadError, replaceQueryIndex, withQueryIndexWriter } from './sqlite.ts';
-import { compareText, matchNames, matchProjection, normalizeQuery, projectKnowledge, traceProjection, type Match, type Projection } from './projection.ts';
+import { openQueryIndex, QueryIndexReadError, replaceQueryIndex, scopedFullText, withQueryIndexWriter } from './sqlite.ts';
+import { compareText, matchNames, normalizeQuery, projectKnowledge, traceProjection, type Match, type Projection } from './projection.ts';
+import { retrieve } from './retrieval.ts';
 import { accessView, authorizedProjection, authorizedTrace, type QueryHost, type QueryPurpose } from './access.ts';
 import { compactHit, describeClaims, sourceLocation } from './answer.ts';
 import { cursorBinding, paginate, validateBudget } from './budget.ts';
@@ -82,18 +83,6 @@ function historicalProjection(projection: Projection, time: ReplayRequest): Proj
     ids.has(edge.from) && ids.has(edge.to) && (!edge.valid_time || contains(edge.valid_time, valid))) };
 }
 
-function matchTaskEvidence(projection: Projection, query: string): Match[] {
-  const matches = new Map(matchProjection(projection, query).map(match => [match.id, match.rank]));
-  // 来源命中只反查在本次视图内可读且适用的对象。
-  for (const record of projection.records) {
-    if (record.kind !== 'evidence') continue;
-    const source = record as Evidence;
-    if (matches.get(source.id) !== 3 && normalizeQuery(source.source_id) !== query) continue;
-    for (const id of source.supports) matches.set(id, Math.min(3, matches.get(id) ?? 3));
-  }
-  return [...matches].map(([id, rank]) => ({ id, rank }));
-}
-
 async function searchSnapshots(root: string, request: QueryRequest, snapshots: PublishedRevision[],
   selected: PublishedRevision, access: { host?: QueryHost; view?: ReadonlySet<string>; now: number },
   index: QueryIndex | undefined, reason?: string, recovery?: { attempts: 1; status: 'recovered' | 'deferred'; reason: string },
@@ -105,6 +94,10 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const pin = (snapshot: PublishedRevision) => view ? { revision: snapshot.raw.revision } : readPin(snapshot);
   const projections = new Map<string, Projection>();
   const matches = new Map<string, Match[]>();
+  let fullTextMode: 'fts5' | 'scan' | undefined;
+  const matchesScope = (record: KnowledgeRecord) => (!request.domain || domainOf(record) === request.domain) &&
+    !task?.excludedRules?.has(record.id) && (!task?.facts || record.kind !== 'claim' ||
+      conditionMatch([(record as Claim).conditions ?? {}], task.facts) !== undefined);
   const indexStatus = { ...(index ? { status: 'ready' } : { status: 'degraded', source: 'published_knowledge', ...(!view ? { reason } : {}) }),
     ...(recovery ? { recovery } : {}) };
   const relevant = request.time ? snapshots : [selected];
@@ -116,7 +109,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       // 每份可见的正文独立核对。未授权正文的文件状态不能使其他查询失败。
       const available = await Promise.all((documents || []).map(pin => readDocuments(root, [pin]).catch(() => [])));
       projection = projectKnowledge(snapshot, available.flat());
-    } else if (index) projection = index.projection(snapshot, Boolean(view || request.time || taskEvidence));
+    } else if (index) projection = index.projection(snapshot, !request.overview);
     else {
       const checked = await inspectQueryRevision(root, snapshot);
       if (checked.failure) return view ? unavailable() : checked.failure;
@@ -127,8 +120,22 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       projection = historicalProjection(projection, request.time ?? { valid_at: instant, known_at: instant });
     }
     if (view) projection = authorizedProjection(projection, view, request.purpose ?? 'development');
-    matches.set(snapshot.digest, taskEvidence ? matchTaskEvidence(projection, query)
-      : index && !view && !request.time ? index.matches(snapshot, query) : matchProjection(projection, query));
+    if (!request.overview) {
+      const kind = request.time ? 'claim' : request.kind;
+      const ids = new Set(projection.records.filter(record => matchesScope(record) && (!kind || record.kind === kind) &&
+        (!taskEvidence || record.kind !== 'evidence')).map(record => record.id));
+      const scoped = view || request.time || taskEvidence || ids.size !== projection.records.length;
+      const indexed = !scoped ? index?.fullText(snapshot) : undefined;
+      const rankVisible = scoped && (view || index) ? await scopedFullText() : undefined;
+      const fullText = (tokens: string[]) => {
+        const ordered = scoped ? rankVisible?.(projection.fields.filter(field => ids.has(field.id)), tokens) : indexed?.(tokens);
+        if (!ordered) fullTextMode = 'scan';
+        else fullTextMode ??= 'fts5';
+        return ordered;
+      };
+      matches.set(snapshot.digest, retrieve(projection, query, ids,
+        { fullText, historicalLookup: Boolean(request.time && !taskEvidence) }));
+    }
     projections.set(snapshot.digest, projection);
   }
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
@@ -169,7 +176,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     ...(value.compensation === 'pending' || value.status === 'degraded' ? { freshness: 'unknown' } : {}),
     ...(value.code ? { code: value.code } : {}),
   });
-  const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus,
+  const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected),
+    index: { ...indexStatus, ...(!view && fullTextMode && { full_text: fullTextMode }) },
     ...(watched && !view && watched.status !== 'not_started' ? { source_check: sourceCheck(watched) } : {}),
     ...(reviewChanges?.length || scopeReview ? { reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED',
       ...(!budgeted ? { changes: reviewChanges ?? [] } : {}) } } : {}) };
@@ -194,7 +202,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
     snapshots.map(snapshot => snapshot.digest), selectedRecords, now, [current?.observed,
       watched && !view && watched.status !== 'not_started' ? watchKey(watched) : undefined,
-      visibleReview(covered)]) : undefined;
+      visibleReview(covered), [...matches].map(([digest, items]) => [digest, items.map(({ id, rank }) => [id, rank])])]) : undefined;
   if (request.overview) {
     const { records } = projections.get(selected.digest)!;
     const objectCounts: Record<string, number> = {};
@@ -305,9 +313,6 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       operation: { ...operation, verification: operation.decision === 'duplicate' ? 'recorded_observation' : 'unverified' } };
   };
   const hits = [];
-  const matchesScope = (record: KnowledgeRecord) => (!request.domain || domainOf(record) === request.domain) &&
-    !task?.excludedRules?.has(record.id) && (!task?.facts || record.kind !== 'claim' ||
-      conditionMatch([(record as Claim).conditions ?? {}], task.facts) !== undefined);
   if (request.time) {
     const candidates = new Map<string, Map<string, Match>>();
     for (const [key, entries] of matches) {
@@ -330,7 +335,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
         const key = String(replay.digest);
         const match = versions.get(key);
         const record = view ? graphs.get(key)?.records.get(id) : replay.record;
-        if (match && record && matchesScope(record)) hits.push({ rank: match.rank,
+        if (match && record && matchesScope(record)) hits.push({ rank: match.rank, score: match.score ?? 0,
           result: { ...makeHit(pins.get(key)!, match, record),
             evidence_trace: replay.evidence_trace } });
       }
@@ -343,19 +348,19 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       const record = graph.records.get(match.id);
       if (!record || request.kind && record.kind !== request.kind || !matchesScope(record)
           || taskEvidence && record.kind === 'evidence') continue;
-      hits.push({ rank: match.rank, result: makeHit(selected, match, record) });
+      hits.push({ rank: match.rank, score: match.score ?? 0, result: makeHit(selected, match, record) });
     }
     const matched = new Set(hits.map(({ result }) => result.record.id));
     for (const id of task?.rules ?? []) {
       const record = graph.records.get(id);
       if (record?.kind === 'claim' && !matched.has(id) && matchesScope(record)) {
-        hits.push({ rank: matchNames.length, result: makeHit(selected, { id, rank: matchNames.length }, record, true) });
+        hits.push({ rank: matchNames.length, score: -1, result: makeHit(selected, { id, rank: matchNames.length }, record, true) });
       }
     }
   }
-  hits.sort((a, b) => a.rank - b.rank || compareText(a.result.record.id, b.result.record.id));
-  const best = hits.find(hit => hit.result.match !== 'required_relation')?.rank;
-  const strongest = hits.filter(hit => hit.rank === best);
+  hits.sort((a, b) => b.score - a.score || compareText(a.result.record.id, b.result.record.id));
+  const best = hits.reduce<number>((rank, hit) => Math.min(rank, hit.rank), matchNames.length);
+  const strongest = hits.filter(hit => hit.rank === best && hit.rank < matchNames.length);
   const recalled = hits.filter(hit => hit.rank === best || task?.rules?.has(hit.result.record.id));
   const selectedGraph = graphs.get(selected.digest);
   const requiredReview = hits.some(hit => hit.result.review_required) || Boolean(task?.rules && [...task.rules].some(id => covered.get(id)));
