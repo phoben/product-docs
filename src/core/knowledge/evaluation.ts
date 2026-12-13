@@ -1,7 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { digest, knowledgeInstant, object } from '../../schema/knowledge.ts';
-import { reportPin, validateEvaluationReport, type ReliabilityBaseline, type ReliabilityScope, type Risk,
+import { reportPin, validateEvaluationReport, type EvaluationReport, type ReliabilityBaseline, type ReliabilityScope, type Risk,
   type ScopeReport } from '../../schema/reliability.ts';
 
 export type EvaluationAuthority = {
@@ -34,10 +34,11 @@ export async function readExternalAuthority(root: string, file?: string): Promis
 }
 
 type Assessment = { status: 'validated' | 'unverified' | 'suspended'; reason: string;
-  report?: ReturnType<typeof reportPin> };
+  report?: ReturnType<typeof reportPin>; calibration?: EvaluationReport['calibration'] };
 
 export async function assessEvaluation(authority: unknown, review: ScopeReport | undefined, risk: Risk | undefined,
-  at: number, declaredHost?: string, current?: EvaluationAuthority): Promise<Assessment> {
+  at: number, declaredHost?: string, current?: EvaluationAuthority,
+  activeModel = process.env.ONTOWICK_EVALUATION_ACTIVE_MODEL): Promise<Assessment> {
   const unverified = (reason: string): Assessment => ({ status: 'unverified', reason });
   if (!review || !risk) return unverified('EVALUATION_UNAVAILABLE');
   if (!object(authority) || authority.version !== 1 || !Array.isArray(authority.entries)) {
@@ -52,7 +53,8 @@ export async function assessEvaluation(authority: unknown, review: ScopeReport |
   if (current !== authority && (managed.length > 1 || managed.some(entry => entry.suspension !== undefined))) {
     return { status: 'suspended', reason: 'EVALUATION_SUSPENDED' };
   }
-  if (scope.host && (digest(scope.host) !== digest(authority.host ?? null) || declaredHost && scope.host.id !== declaredHost)) {
+  if (scope.host && (digest(scope.host) !== digest(authority.host ?? null) || declaredHost && scope.host.id !== declaredHost ||
+      activeModel && scope.host.model !== activeModel)) {
     return unverified('EVALUATION_HOST_MISMATCH');
   }
   const matching = authority.entries.filter(withinScope);
@@ -95,11 +97,15 @@ export async function assessEvaluation(authority: unknown, review: ScopeReport |
     adjudicated < 1 || adjudicated > samples || false_rejects > adjudicated) {
     return { ...unverified('EVALUATION_UNVERIFIED'), ...reference };
   }
-  return { status: 'validated', reason: 'EVALUATION_VALIDATED', ...reference };
+  const calibration = reference.report && report.calibration && report.summary_digest && matchesManagedReview &&
+    scope.host && activeModel === scope.host.model && digest(scope.host) === digest(current?.host ?? null) &&
+    report.calibration.holdout_direct <= adjudicated ? report.calibration : undefined;
+  return { status: 'validated', reason: 'EVALUATION_VALIDATED', ...reference, ...(calibration && { calibration }) };
 }
 
 export function reuseDecision(level: 'A' | 'B' | 'C' | 'D', assessment: Assessment, purpose: string) {
   const may_rely_on_scope = level === 'A' && assessment.status === 'validated';
+  const { calibration, ...status } = assessment;
   const next_action = assessment.status === 'suspended'
     ? level === 'D' ? '暂停直接采用。独立核对冲突或失效依据，登记裁定并重新评测。'
       : '暂停直接采用。独立核对当前范围的原件与必要检查，保留发现并等待重新评测。'
@@ -107,5 +113,6 @@ export function reuseDecision(level: 'A' | 'B' | 'C' | 'D', assessment: Assessme
     : !may_rely_on_scope ? '先独立核对本次操作所需的关键原件，缺证时继续补查。'
     : purpose === 'development' ? '可复用已验证范围的知识。修改代码后仍需执行必要回归并记录结果。'
     : '可复用已验证范围的结论及其适用条件。';
-  return { assessment, may_rely_on_scope, ...(next_action ? { next_action } : {}) };
+  return { assessment: may_rely_on_scope && calibration ? { ...status, calibration } : status,
+    may_rely_on_scope, ...(next_action ? { next_action } : {}) };
 }

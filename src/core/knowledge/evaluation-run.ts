@@ -4,6 +4,7 @@ import { digest, knowledgeInstant, object } from '../../schema/knowledge.ts';
 import { reportPin, validateEvaluationReport, type EvaluationReport, type ReliabilityBaseline, type Risk } from '../../schema/reliability.ts';
 import type { EvaluationAuthority } from './evaluation.ts';
 import { withEvaluationFiles } from './evaluation-files.ts';
+import { calibrationSummary, parseCalibration } from './calibration.ts';
 import { blindSample, criticalError, evalCases, evaluationSummary, fingerprint, isPrediction, isVerdict,
   keys, words, type Sample } from './evaluation-samples.ts';
 
@@ -12,6 +13,7 @@ type Authority = { version: 1; host?: EvaluationAuthority['host']; entries: Entr
 type Run = {
   report: EvaluationReport; baseline: ReliabilityBaseline; scope_digest: string; review_digest: string;
   adjudicator: string; input_digest: string; samples: Sample[]; publication?: EvaluationReport; publication_base?: string; published?: true;
+  calibration?: NonNullable<ReturnType<typeof parseCalibration>>;
 };
 type Ledger = { version: 1; id: string; trust: string; runs: Run[] };
 const blocked = (code: string) => ({ status: 'blocked', code });
@@ -24,7 +26,8 @@ const triggersSuspension = (sample: Sample) =>
 
 async function openRun(raw: Record<string, unknown>, actor: string): Promise<Run | undefined> {
   const risk = raw.risk;
-  if (!keys(raw, ['id', 'revision', 'baseline', 'scope', 'risk', 'review_digest', 'benchmark', 'policy', 'expires_at', 'adjudicator', 'cases']) ||
+  const required = ['id', 'revision', 'baseline', 'scope', 'risk', 'review_digest', 'benchmark', 'policy', 'expires_at', 'adjudicator', 'cases'];
+  if (!(keys(raw, required) || keys(raw, [...required, 'calibration'])) ||
       !words(raw.id) || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(raw.id) || actor !== raw.adjudicator || !fingerprint(raw.review_digest) ||
       !object(raw.baseline) || !keys(raw.baseline, ['project_id', 'revision', 'digest']) || !words(raw.baseline.project_id) ||
       typeof raw.baseline.revision !== 'number' || !Number.isSafeInteger(raw.baseline.revision) || raw.baseline.revision < 1 ||
@@ -34,6 +37,8 @@ async function openRun(raw: Record<string, unknown>, actor: string): Promise<Run
   const samples = evalCases(raw.cases);
   if (!samples) return;
   const now = new Date();
+  const calibration = Object.hasOwn(raw, 'calibration') ? parseCalibration(raw.calibration, samples, raw.baseline.project_id, +now) : undefined;
+  if (!calibration && (Object.hasOwn(raw, 'calibration') || samples.some(sample => sample.scenario.calibration))) return;
   const expires = typeof raw.expires_at === 'string' ? knowledgeInstant(raw.expires_at) : NaN;
   if (!(expires > +now)) return;
   const report = await validateEvaluationReport({
@@ -46,7 +51,7 @@ async function openRun(raw: Record<string, unknown>, actor: string): Promise<Run
   if (!report || risk.id !== report.scope.risk) return;
   const baseline = raw.baseline as ReliabilityBaseline;
   return { report, baseline, scope_digest: digest([report.scope, risk as Risk]), review_digest: raw.review_digest,
-    adjudicator: actor, input_digest: digest(raw), samples } satisfies Run;
+    adjudicator: actor, input_digest: digest(raw), samples, ...(calibration && { calibration }) } satisfies Run;
 }
 
 function updateSample(run: Run, command: string, sample: Sample, raw: Record<string, unknown>, actor: string) {
@@ -117,11 +122,24 @@ function publishable(run: Run, history: Run[], suspended: boolean) {
     samples.some(sample => heldOut(sample) && negative(sample));
 }
 
-function makeReport(run: Run, summary: ReturnType<typeof evaluationSummary>, prior?: EvaluationReport) {
+function summarizeRun(run: Run, history: Run[]) {
+  const summary = evaluationSummary(run.samples);
+  if (!run.calibration) return summary;
+  const { display, ...statistics } = calibrationSummary(run.calibration, run.samples, history.flatMap(previous => previous.samples));
+  const calibration = display && !run.report.scope.host
+    ? { ...statistics, reason: 'HOST_MODEL_NOT_PINNED' }
+    : { ...statistics, ...(display && { display }) };
+  return { ...summary, calibration };
+}
+
+function makeReport(run: Run, summary: ReturnType<typeof summarizeRun>, prior?: EvaluationReport) {
+  const calibration = 'calibration' in summary ? summary.calibration?.display : undefined;
   return seal({ ...run.report, published_at: new Date().toISOString(), status: 'validated',
     inputs: { version: '1', digest: digest([run.input_digest, run.samples]) },
     summary_digest: digest(summary), review_digest: run.review_digest,
     ...(prior && { supersedes: reportPin(prior) }),
+    ...(calibration && { calibration, limits: [...run.report.limits.slice(0, -1),
+      '概率只用于模型版本与当前范围一致的 A 级结果，且依赖已登记的抽样假设。'] }),
     statistics: { samples: summary.total.samples, adjudicated: summary.total.adjudicated,
       critical_false_accepts: summary.total.critical_false_accepts.numerator, false_rejects: summary.total.false_rejects.numerator },
   });
@@ -182,7 +200,8 @@ export async function evaluationCommand(root: string, command: string, confirmed
       if (!selected || command === 'report' && !(selected.published || selected.publication && selected.publication.digest === prior?.digest)) {
         return blocked('EVALUATION_REPORT_UNKNOWN');
       }
-      return { ...complete, ...(command === 'report' && { report: selected.publication }), summary: evaluationSummary(selected.samples) };
+      const history = ledger.runs.filter(item => item.report.revision < selected.report.revision);
+      return { ...complete, ...(command === 'report' && { report: selected.publication }), summary: summarizeRun(selected, history) };
     }
 
     if (command === 'publish' || command === 'revoke') {
@@ -192,7 +211,7 @@ export async function evaluationCommand(root: string, command: string, confirmed
         await suspend('EVALUATION_WITHDRAWN');
         return { ...complete, assessment: 'suspended' };
       }
-      const summary = evaluationSummary(run.samples);
+      const summary = summarizeRun(run, ledger.runs.slice(0, -1));
       if (run.publication && prior?.digest === run.publication.digest) {
         if (!run.published) {
           run.published = true;

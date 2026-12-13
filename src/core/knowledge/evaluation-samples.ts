@@ -17,6 +17,7 @@ type Level = typeof levels[number];
 export type Case = {
   id: string; unit: { scenario: string; phase: string; conditions: string; expected: string };
   question: string; origin: Origin; critical: boolean; evidence: string[];
+  calibration?: { project: string; observed_at: string; family: string };
 };
 type Prediction = {
   sample: string; level: Level; may_rely_on_scope: boolean; answer: string; gaps: string[]; citations: string[];
@@ -40,15 +41,18 @@ export function evalCases(raw: unknown): Sample[] | undefined {
     const earlier = unique.get(key);
     if (earlier) {
       // 同一业务单元只计一次，重复措辞不能改变其严重度和独立依据。
-      if (digest([earlier.scenario.origin, earlier.scenario.critical, earlier.scenario.evidence]) !==
-          digest([scenario.origin, scenario.critical, scenario.evidence])) return;
+      if (digest([earlier.scenario.origin, earlier.scenario.critical, earlier.scenario.evidence, earlier.scenario.calibration ?? null]) !==
+          digest([scenario.origin, scenario.critical, scenario.evidence, scenario.calibration ?? null])) return;
     } else unique.set(key, { key, scenario });
   }
   return [...unique.values()];
 }
 
 function isCase(raw: unknown): raw is Case {
-  return object(raw) && keys(raw, ['id', 'unit', 'question', 'origin', 'critical', 'evidence']) &&
+  const required = ['id', 'unit', 'question', 'origin', 'critical', 'evidence'];
+  return object(raw) && (keys(raw, required) || keys(raw, [...required, 'calibration']) &&
+    raw.origin === 'benchmark' && object(raw.calibration) && keys(raw.calibration, ['project', 'observed_at', 'family']) &&
+    words(raw.calibration.project) && words(raw.calibration.observed_at) && fingerprint(raw.calibration.family)) &&
     words(raw.id) && words(raw.question) && origins.some(origin => origin === raw.origin) && typeof raw.critical === 'boolean' &&
     object(raw.unit) && keys(raw.unit, ['scenario', 'phase', 'conditions', 'expected']) && Object.values(raw.unit).every(words) &&
     listOf(raw.evidence, fingerprint) && raw.evidence.length > 0 && new Set(raw.evidence).size === raw.evidence.length;

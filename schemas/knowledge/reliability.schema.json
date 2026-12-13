@@ -152,6 +152,15 @@
         "status": { "$ref": "#/$defs/name" }, "limits": { "$ref": "#/$defs/names" },
         "supersedes": { "$ref": "#/$defs/sealed_reference" }, "summary_digest": { "$ref": "#/$defs/digest" },
         "review_digest": { "$ref": "#/$defs/digest" },
+        "calibration": {
+          "type": "object", "additionalProperties": false,
+          "required": ["version", "probability", "holdout_direct"],
+          "properties": {
+            "version": { "const": 1 },
+            "probability": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+            "holdout_direct": { "type": "integer", "minimum": 299 }
+          }
+        },
         "statistics": {
           "type": "object", "additionalProperties": false, "required": ["samples", "adjudicated", "critical_false_accepts", "false_rejects"],
           "properties": {
