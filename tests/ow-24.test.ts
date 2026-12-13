@@ -47,8 +47,11 @@ test('KR-18 旧入口对未知知识格式拒绝写入并保留历史字节', as
   assert.equal(rejected.diagnostics[0].code, 'UNKNOWN_VERSION');
   assert.deepEqual(await fingerprint(root), before);
   if (process.env.OW25_LEGACY_ENTRY) {
-    const oldNegotiation = cliWith(legacyEntry, root, ['context', '旧客户端', '--require-evidence-mode', 'strict'], 1);
-    assert.match(oldNegotiation.message, /未知参数 --require-evidence-mode/);
+    const oldNegotiation = spawnSync(process.execPath, [legacyEntry, 'context', '旧客户端', '--require-evidence-mode', 'strict', '--json'],
+      { cwd: root, encoding: 'utf8' });
+    assert.ifError(oldNegotiation.error);
+    assert.equal(oldNegotiation.status, 1);
+    assert.match(oldNegotiation.stdout || oldNegotiation.stderr, /未知参数 --require-evidence-mode/);
   }
 });
 
@@ -284,14 +287,20 @@ test('回退先保全切换后新增修订，确认双宿主及锁可随知识�
   const written = cli(root, ['knowledge', 'save']);
   assert.equal(written.revision, 2);
   const pending = '.product-docs/inputs/task-stock.json';
+  const checkpoint = '.product-docs/tasks/stock/context.json';
   const manual = 'docs/knowledge/content/人工稿.md';
   const watch = '.product-docs/source-watch/gap.json';
-  await put(root, pending, { questions: [{ id: 'stock', text: newId, purpose: 'development' }] });
+  const goal = '补查尚未登记的月末盘点条件';
+  await put(root, pending, { questions: [{ id: 'stock', text: goal, purpose: 'development' }] });
+  const task = cli(root, ['context', goal, '--task-id', 'stock']);
+  assert.equal(task.status, 'needs_agent');
+  assert.ok(task.pending.some((item: { code: string }) => item.code === 'EVIDENCE_REQUIRED'));
   await put(root, manual, '# 人工补记\r\n\r\n尚待核对。\r\n');
   await put(root, watch, { code: 'TEST_ORIGINAL_WORKTREE' });
   const revisionFiles = ['0000000000000001.json', '0000000000000002.json'];
   const historicalBytes = await Promise.all(revisionFiles.map(file => readFile(join(root, 'docs/knowledge/revisions', file))));
   const pendingBytes = await readFile(join(root, pending));
+  const checkpointBytes = await readFile(join(root, checkpoint));
   const manualBytes = await readFile(join(root, manual));
   assert.equal(cli(root, ['knowledge', 'rebuild-index']).index.status, 'ready');
   const rollback = ['migrate', 'rollback', plan.plan_id, '--legacy-writers', 'paused'];
@@ -321,6 +330,7 @@ test('回退先保全切换后新增修订，确认双宿主及锁可随知识�
   const fresh = join(dirname(root), '干净的接手目录');
   await cp(join(root, result.handoff), fresh, { recursive: true });
   assert.deepEqual(await readFile(join(fresh, pending)), pendingBytes);
+  assert.deepEqual(await readFile(join(fresh, checkpoint)), checkpointBytes);
   assert.deepEqual(await readFile(join(fresh, manual)), manualBytes);
   assert.deepEqual(JSON.parse(await readFile(join(root, watch), 'utf8')), { code: 'TEST_ORIGINAL_WORKTREE' });
   await assert.rejects(readFile(join(fresh, watch)), { code: 'ENOENT' });

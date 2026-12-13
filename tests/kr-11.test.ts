@@ -76,6 +76,12 @@ test('KR-18 观察保留候选结论，严格检查明示缺少能力，回退�
   assert.deepEqual(run('strict', 'knowledge', 'evidence-mode'), { status: 'completed', protocol: 1, mode: 'strict' });
   const strict = ask('strict');
   assert.equal(strict.questions[0].confidence.may_rely_on_scope, true);
+  const stateful = (mode: string) => run(mode, 'context', goal, '--task-id', 'review');
+  assert.equal(stateful('strict').status, 'completed');
+  const resumed = stateful('observe');
+  assert.equal(resumed.status, 'needs_agent');
+  assert.equal(resumed.questions[0].confidence, undefined);
+  assert.deepEqual(stateful('observe').pending, resumed.pending);
   const observed = ask('observe');
   assert.deepEqual(observed.results.map((item: { record: { id: string } }) => item.record.id),
     strict.results.map((item: { record: { id: string } }) => item.record.id));

@@ -460,8 +460,11 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     if (decision && decision.pending && recovery !== 'deferred') {
       const latest = (await checkpoints(root, context)).at(-1)?.report;
       const current = context.scope.rule_verification ? await currentReport(root, context, latest) : { ...context, ...latest };
-      return report({ ...current, questions: decision.questions, status: 'blocked',
-        pending: [decision.pending, ...current.pending], next: next('context', context.scope.goal) });
+      const pending = decision.pending;
+      const manualReview = command === 'context' && pending.code === 'TASK_EVIDENCE_REVIEW';
+      return report({ ...current, questions: decision.questions, status: manualReview ? 'needs_agent' : 'blocked',
+        pending: [pending, ...current.pending.filter(item => item.code !== pending.code)],
+        next: next('context', context.scope.goal) });
     }
     const refresh = <T extends object>(value: T) => decision ? { ...value, questions: decision.questions } : value;
     if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt)));
