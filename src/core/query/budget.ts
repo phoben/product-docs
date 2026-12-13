@@ -28,8 +28,15 @@ export function validateBudget(request: QueryRequest, host?: QueryHost) {
 export async function cursorBinding(root: string, request: QueryRequest, host: QueryHost | undefined,
   view: ReadonlySet<string> | undefined, revisions: string[], records: Iterable<KnowledgeRecord>, now: number, observed?: unknown) {
   const directory = await realpath(root);
-  const checkout = await git('git', ['rev-parse', '--git-dir', 'HEAD', '--abbrev-ref', 'HEAD'],
-    { cwd: directory, encoding: 'utf8', timeout: 2500 }).then(result => result.stdout.trim(), error => error.stdout?.trim() ?? '');
+  let checkout: string;
+  try {
+    const result = await git('git', ['rev-parse', '--git-dir', 'HEAD', '--abbrev-ref', 'HEAD'],
+      { cwd: directory, encoding: 'utf8', timeout: 2500 });
+    checkout = result.stdout.trim();
+  } catch (error) {
+    // Windows 沙箱可能在返回 Promise 前拒绝启动 Git。
+    checkout = (error as { stdout?: string }).stdout?.trim() ?? '';
+  }
   const interval = { from: -Infinity, to: Infinity };
   const consider = (value: unknown) => {
     if (typeof value !== 'string') return;

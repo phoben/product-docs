@@ -199,7 +199,7 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
 }
 
 export async function pageQuestions(root: string, id: string, goal: string, input: Question[], pin: KnowledgePin,
-  options: TaskBudget, host?: QueryHost, declaredHost?: string) {
+  options: TaskBudget, host?: QueryHost, declaredHost?: string, preview?: { gitHead: string | null }) {
   const invalid = validateBudget(options, host);
   if (invalid) return invalid;
   const { questions, plans, index, source_check, at } = await queryQuestions(root, input, pin, host, declaredHost);
@@ -215,7 +215,7 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
     compensation: source_check.compensation, code: source_check.code,
   };
   const seal = await cursorBinding(root, {}, host, permission && new Set(permission), pin ? [pin.digest] : [], [], at, {
-    contract: 'task-questions-v1', id, goal, input, results,
+    contract: 'task-questions-v1', id, goal, input, results, ...(preview && { preview }),
     plans: plans.map((item, i) => [item.plan?.digest, item.coverage, questions[i].confidence]),
     permissions: host && input.map(item => [...accessView(host, accessPurpose(item.purpose))!].sort()),
     report_grants: host?.checkReports?.map(grant => JSON.stringify([grant.id, grant.bundleDigest])).sort(),
@@ -235,12 +235,13 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
       const remainingRules = waiting.get(question.id);
       const notDelivered = Boolean(remainingRules && plan && [...plan.byRule.keys()].some(id => remainingRules.has(id)));
       const revised = confidenceInput && notDelivered && judgeConfidence({ ...confidenceInput, notDelivered });
-      return { ...question, coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
+      return { ...question, ...(preview && { lookup: input[i].lookup ?? input[i].text }),
+        coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
         ...(revised && question.confidence ? { confidence: { ...question.confidence, ...revised,
           ...reuseDecision(revised.level, question.confidence.assessment, question.purpose) } } : {}) };
     });
     const more_required = next < results.length;
-    return { questions: summaries, more_required, status: more_required || watch && watch.status !== 'checked' ||
+    return { questions: summaries, more_required, status: more_required || preview?.gitHead === null || watch && watch.status !== 'checked' ||
       summaries.some(question => question.status !== 'hit' || question.confidence?.level === 'C' || question.confidence?.level === 'D' ||
       question.confidence?.assessment.status === 'suspended' || question.confidence?.level === 'A' && !question.confidence.may_rely_on_scope ||
       question.coverage.not_built !== 0 || question.coverage.not_fetched !== 0 || question.coverage.code) ? 'needs_agent' : 'completed',
@@ -248,6 +249,8 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
   };
   const summary = { status: 'needs_agent', ...(host ? {} : { revision: pin?.revision, index,
     ...(watch && watch.status !== 'checked' ? { source_check: watch, code: 'RECONCILE_REQUIRED' } : {}) }),
+    ...(preview && { goal, task_id: null, checkpoint: null, git_head: preview.gitHead,
+      ...(preview.gitHead === null && { git_head_status: 'unavailable', limitations: ['TASK_GIT_HEAD_UNAVAILABLE'] }) }),
     ...(host && index.status !== 'ready' ? { index: { status: index.status } } : {}) };
   if (options.cursor && !results.length) return cursorError();
   // 一条规则连同条件、反例和引用作为一个分页单元。过小的预算可用原游标加大后重试。

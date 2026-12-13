@@ -34,7 +34,10 @@ for (const platforms of [['codex'], ['claude'], ['codex', 'claude']]) {
         assert.equal(body.match(/product-docs:begin/g)?.length, 1);
         assert.match(body, /ontowick context .*--json/);
         assert.match(body, /第一项工具调用[^\n]*ontowick context[^\n]*先读查询结果，再列目录、打开源码/);
-        assert.match(body, /仅装在项目内[^\n]*`npm exec --offline --no -- ontowick context "业务词" --json`/);
+        assert.match(body, /第一项工具调用[^\n]*node \.\/node_modules\/product-docs-workspace\/dist\/index\.js context "业务词" --read-only --json/);
+        assert.match(body, /先续页和核对已确认别名[^\n]*入口、写入点、拒绝分支和测试/);
+        assert.match(body, /默认最多两轮[^\n]*断点/);
+        assert.match(body, /不能写任务文件[^\n]*逐题[^\n]*禁止签发已核验收尾/);
         assert.match(body, /ontowick finish/);
         assert.match(body, /RECONCILE_REQUIRED[^\n]*review status[^\n]*不重复执行同一查询/);
         assert.match(body, /flow interrupt[^\n]*flow take[^\n]*flow record[^\n]*flow take/);

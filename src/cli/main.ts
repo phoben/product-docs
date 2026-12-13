@@ -55,7 +55,7 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
-      '只读分题续查：context <目标> --task-id 编号 [--max-tokens 预算] [--cursor 游标]',
+      '只读分题续查：context <目标> [短词1 短词2 …] --read-only [--max-tokens 预算] [--cursor 游标]；已有分题文件可用 --task-id 编号',
       '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
@@ -104,7 +104,7 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
-      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor'], finish: ['--attempt'], review: [], flow: ['--attempt', '--artifacts'],
+      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only'], finish: ['--attempt'], review: [], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
@@ -124,7 +124,7 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
-      if (argument === '--yes' || argument === '--artifacts' || argument === '--workspace') continue;
+      if (argument === '--yes' || argument === '--artifacts' || argument === '--workspace' || argument === '--read-only') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
@@ -215,7 +215,8 @@ export async function run(args: string[]) {
         if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
         const budget = maxTokens !== undefined || cursor !== undefined
           ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor } : undefined;
-        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'), budget);
+        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'), budget,
+          used.has('--read-only'));
         break;
       }
       case 'review': {
