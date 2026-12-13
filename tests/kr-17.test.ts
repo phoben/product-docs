@@ -92,10 +92,10 @@ async function connect(t: TestContext, root: string, env: NodeJS.ProcessEnv, pol
     const line = await lines.next();
     assert.ok(!line.done, 'MCP 连接提前退出');
     const reply = JSON.parse(line.value);
-    assert.equal(reply.error, undefined, JSON.stringify(reply));
-    return reply.result;
+    return reply.result ?? { structuredContent: reply.error };
   };
-  await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: '验收', version: '1' } });
+  const initialized = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: '验收', version: '1' } });
+  assert.equal(initialized.protocolVersion, '2025-11-25');
   send('notifications/initialized', {});
   return async (args: object) => (await request('tools/call', { name: 'ontowick_context', arguments: args })).structuredContent;
 }
@@ -172,6 +172,10 @@ test('低预算可续查，换身份或撤权后旧游标失效且三个入口�
   assert.deepEqual(compare(await client.context(input)), compare(indexed));
   assert.equal(cli('knowledge', 'rebuild-index').status, 'completed');
   assert.deepEqual(compare(await mcp(input)), compare(indexed));
+  authorize({ ...restored, subject: 'another-reader' });
+  assert.equal((await mcp(input)).code, -32603, '既有 MCP 连接不能切换到另一个身份');
+  const reconnected = await connect(t, root, { ...env, ONTOWICK_QUERY_POLICY_FILE: policyFile });
+  assert.deepEqual(compare(await reconnected(input)), compare(indexed));
 });
 
 test('受控选集必须依当前交付用途判断，暂停后扣留成品，恢复后允许外部技能继续使用正文', { timeout: 90000 }, async t => {
@@ -275,4 +279,3 @@ test('受控选集必须依当前交付用途判断，暂停后扣留成品，�
   assert.match(partial.reader.text, /按订单累计数量/);
   assert.doesNotMatch(JSON.stringify(partial), /受限请求甲|受限请求乙/);
 });
-

@@ -17,7 +17,7 @@ export async function serveMcp(args: string[]) {
   const policyFile = process.env.ONTOWICK_QUERY_POLICY_FILE;
   const owner = mode === '--local-owner';
   const connectionKey = randomBytes(32);
-  let root, host, version, directory;
+  let root, host, version, directory, subject;
   try {
     if (flag !== '--project' || !project || !isAbsolute(project) || args.length !== (owner ? 3 : 2) ||
         [owner, policy !== undefined, policyFile !== undefined].filter(Boolean).length !== 1) throw new Error();
@@ -25,7 +25,7 @@ export async function serveMcp(args: string[]) {
     directory = await lstat(root, { bigint: true });
     if (!directory.isDirectory()) throw new Error();
     host = policy === undefined ? undefined : startupPolicy(policy);
-    if (policyFile !== undefined) await fileQueryPolicy(root, policyFile, connectionKey);
+    if (policyFile !== undefined) subject = (await fileQueryPolicy(root, policyFile, connectionKey)).subject;
     version = (await packageVersion()).version;
   } catch {
     process.stderr.write('启动 MCP 须指定有效的 --project 绝对路径，并选择本机所有者或一种宿主授权。\n');
@@ -77,6 +77,7 @@ export async function serveMcp(args: string[]) {
       const operation = (async () => {
         if (!await sameDirectory()) throw new Error();
         const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
+        if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
         const result = await tool(root, requestArgs, authorization);
         if (!await sameDirectory() || policyFile !== undefined &&
             digest(authorization) !== digest(await fileQueryPolicy(root, policyFile, connectionKey))) throw new Error();

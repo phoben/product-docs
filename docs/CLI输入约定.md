@@ -388,7 +388,7 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 
 - CLI 沿用 `ontowick context "目标" --task-id 编号 --max-tokens 预算 --json`。宿主可用 `ONTOWICK_QUERY_POLICY_FILE` 指定项目外的授权文件。启用授权文件后，这个 `context` 入口只读，不保存任务检查点。
 - SDK 先用 `openQuery` 固定项目和授权，再调用 `client.context({ taskId, goal, maxTokens, cursor })`。需要让长连接随撤权更新时，由宿主提供 `refreshAuthorization`，在同一个主体下返回当前授权。使用固定授权的会话通过关闭旧客户端并重开来应用撤权。
-- MCP 先用 `tools/list` 查找 `ontowick_context`，再传入与 SDK 相同的请求。原有 `ontowick_query` 仍用于普通知识查询。文件授权模式在同一连接内重新读取授权。启动时内联的 `ONTOWICK_MCP_POLICY` 仍可用，换授权时重新连接。两种授权方式各自独立，只配置一种。
+- MCP 先用 `tools/list` 查找 `ontowick_context`，再传入与 SDK 相同的请求。原有 `ontowick_query` 仍用于普通知识查询。文件授权模式在同一连接内重新读取原主体的授权，换主体须重新连接。启动时内联的 `ONTOWICK_MCP_POLICY` 仍可用，换授权时重新连接。两种授权方式各自独立，只配置一种。
 
 授权文件由宿主保管，通过原子替换更新。`subject` 和 `permissionVersion` 标识调用身份及授予版本。`records` 登记可见的对象和修订，`delivery` 进一步限定交付用途。`checkReports` 按 `id` 和 `bundleDigest` 登记可读的范围报告。`taskContexts` 按任务 `id` 和输入文件的 `sha256` 登记可读的分题任务。改写任务后需要更新文件摘要。`evaluationAuthority` 由独立评测发布方提供。CLI 文件中还需包含 `cursor_secret`，取值为宿主生成的 32 字节随机密钥的十六进制形式。MCP 文件模式用连接密钥。分页时使用原入口和授权，撤权后从第一页重查。只有本机文件维护者才使用所有者模式。CLI 授权变量只作用于上述 `context`，宿主负责约束受限角色可调用的命令和文件权限。
 
