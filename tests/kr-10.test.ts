@@ -132,7 +132,8 @@ test('可选旁证丢失判 B，低预算未交付必要规则仍判 C', t => {
   const questions = [development, { ...development, id: 'OTHER' }];
   const answer = context(questions, '--max-tokens', '10000');
   assert.deepEqual(answer.questions.map((item: { confidence: { level: string } }) => item.confidence.level), ['B', 'B']);
-  const first = context(questions, '--max-tokens', '1050');
+  // 预算包含新增的两层判断，仍只容纳一道题的证据。
+  const first = context(questions, '--max-tokens', '1075');
   assert.equal(first.results?.length, 1, JSON.stringify(first));
   assert.deepEqual(first.questions.map((item: { confidence: { level: string } }) => item.confidence.level), ['B', 'C']);
   assert.equal(first.questions[1].confidence.reason, 'CONTINUE_QUERY');

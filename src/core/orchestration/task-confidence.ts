@@ -65,7 +65,7 @@ export function judgeConfidence(input: { purpose: string; coverage: Coverage; pi
     retrieval: coverage.not_fetched || notDelivered ? 'failed' : coverage.not_fetched === 0 && scope ? 'met' : 'unknown',
   };
   const necessary = Object.values(dimensions).some(value => value === 'failed' || value === 'unknown');
-  const level = conflict || invalid ? 'D' : necessary ? 'C' : optional ? 'B' : 'A';
+  const level: 'A' | 'B' | 'C' | 'D' = conflict || invalid ? 'D' : necessary ? 'C' : optional ? 'B' : 'A';
   const reason = level === 'A' ? undefined : conflict ? 'RULE_CONFLICT' : invalid ? 'EVIDENCE_INVALID' : notDelivered ? 'CONTINUE_QUERY'
     : stale ? 'RECONCILE_REQUIRED' : !pinned || coverage.expected === null ? 'UNKNOWN_DENOMINATOR'
     : !scope || coverage.not_built ? 'CHECKS_INCOMPLETE' : !evidence || ambiguous ? 'EVIDENCE_REQUIRED'

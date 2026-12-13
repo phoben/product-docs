@@ -1,5 +1,6 @@
 import { knowledgeInstant, object } from '../../schema/knowledge.ts';
 import type { CheckItem } from '../../schema/reliability.ts';
+import { assessEvaluation, localEvaluationAuthority, reuseDecision } from '../knowledge/evaluation.ts';
 import { conditionMatch, expandRequiredRelations } from '../knowledge/relation-expansion.ts';
 import { queryRevisions, readQueryChecks } from '../knowledge/store.ts';
 import { accessView } from '../query/access.ts';
@@ -94,7 +95,9 @@ function planChecks(book: Awaited<ReturnType<typeof checkReports>>, question: Qu
   const known = independent && expanded.expected_count > 0 && !expanded.boundary;
   return { byRule, known, partial: Boolean(expanded.boundary || expanded.unresolved.some(issue => !excluded.has(issue.id))),
     boundary: expanded.boundary?.reason, checks: [...applicable].map(id => built.get(id)!), links: applicableLinks,
-    digest: book.report.digest, scope: picked.scope, exclusions, excludedRules };
+    digest: book.report.digest, scope: picked.scope, exclusions, excludedRules,
+    review: book.scopeReports?.find(report => report.id === picked.id),
+    risk: book.report.risks.find(risk => risk.id === picked.scope.risk) };
 }
 
 function coverage(plan: ReturnType<typeof planChecks>, hits: Hit[], unavailable: ReadonlySet<string>) {
@@ -139,10 +142,11 @@ async function verifyPurpose(root: string, question: Question, pin: KnowledgePin
   return results.includes('failed') ? 'failed' : results.every(item => item === 'met') ? 'met' : 'unknown';
 }
 
-export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost) {
+export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost, declaredHost?: string) {
   const at = (host?.now?.() ?? new Date()).getTime();
   const needsChecks = input.some(item => item.checks && (!host || host.checkReports?.some(grant => grant.id === item.checks?.report)));
   const book = needsChecks && pin ? await checkReports(root, pin) : undefined;
+  const authority = book && (host ? host.evaluationAuthority : await localEvaluationAuthority(root));
   const questions = [], changes = [], plans = [];
   let index: { status: string } = { status: 'unavailable' };
   let source_check: Extract<Answer, { ambiguous: boolean }>['source_check'];
@@ -181,7 +185,9 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
       invalid: Boolean(health?.invalid || health?.exclusion === 'failed'), stale: Boolean(health?.stale),
       optional: Boolean(health?.optional),
     } : undefined;
-    const confidence = confidenceInput && { ...judgeConfidence(confidenceInput),
+    const assessment = confidenceInput && await assessEvaluation(authority, plan?.review, plan?.risk, at, declaredHost);
+    const judged = confidenceInput && judgeConfidence(confidenceInput);
+    const confidence = judged && assessment && { ...judged, ...reuseDecision(judged.level, assessment, purpose),
       ...(exclusions?.length ? { exclusions } : {}) };
     questions.push({ id, purpose, status, evidence, ...(status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
       ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}) });
@@ -191,10 +197,10 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
 }
 
 export async function pageQuestions(root: string, id: string, goal: string, input: Question[], pin: KnowledgePin,
-  options: TaskBudget, host?: QueryHost) {
+  options: TaskBudget, host?: QueryHost, declaredHost?: string) {
   const invalid = validateBudget(options, host);
   if (invalid) return invalid;
-  const { questions, plans, index, source_check, at } = await queryQuestions(root, input, pin, host);
+  const { questions, plans, index, source_check, at } = await queryQuestions(root, input, pin, host, declaredHost);
   const ranked = questions.flatMap(({ id, evidence }, i) => evidence.map(hit => {
     const necessary = plans[i].plan?.byRule.get(hit.record.id);
     return { priority: priority(hit, Boolean(necessary), necessary?.priority === 0),
@@ -226,12 +232,15 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
       const { plan, confidenceInput, coverage } = plans[i];
       const remainingRules = waiting.get(question.id);
       const notDelivered = Boolean(remainingRules && plan && [...plan.byRule.keys()].some(id => remainingRules.has(id)));
+      const revised = confidenceInput && notDelivered && judgeConfidence({ ...confidenceInput, notDelivered });
       return { ...question, coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
-        ...(confidenceInput && notDelivered ? { confidence: { ...question.confidence, ...judgeConfidence({ ...confidenceInput, notDelivered }) } } : {}) };
+        ...(revised && question.confidence ? { confidence: { ...question.confidence, ...revised,
+          ...reuseDecision(revised.level, question.confidence.assessment, question.purpose) } } : {}) };
     });
     const more_required = next < results.length;
     return { questions: summaries, more_required, status: more_required || watch && watch.status !== 'checked' ||
       summaries.some(question => question.status !== 'hit' || question.confidence?.level === 'C' || question.confidence?.level === 'D' ||
+      question.confidence?.assessment.status === 'suspended' || question.confidence?.level === 'A' && !question.confidence.may_rely_on_scope ||
       question.coverage.not_built !== 0 || question.coverage.not_fetched !== 0 || question.coverage.code) ? 'needs_agent' : 'completed',
     ...(more_required ? { next_action: 'CONTINUE_QUERY' } : {}) };
   };

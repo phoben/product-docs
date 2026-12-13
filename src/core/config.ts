@@ -15,7 +15,7 @@ export async function documentationDirectory(project: string) {
 }
 
 export function knowledgeRevisionDirectories(project: string) {
-  return ['docs/knowledge/revisions', 'docs/knowledge/scope-reports'].map(path => resolve(project, path));
+  return ['docs/knowledge/revisions', 'docs/knowledge/scope-reports', 'docs/knowledge/reliability'].map(path => resolve(project, path));
 }
 
 /** 来源可以在项目外部，配置中的相对路径始终相对于项目根目录解析。 */
