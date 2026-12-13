@@ -166,7 +166,7 @@ test('登记准备后输入或修订被外部编辑时最后CAS撤销本次记�
     await mkdir(history, { recursive: true });
     const beforeInput = await readFile(join(root, 'README.md'), 'utf8');
     let changed = false;
-    const watcher = watch(history, (_event, filename) => {
+    const watcher = watch(await realpath(history), (_event, filename) => {
       if (!changed && filename?.toString().endsWith('.json')) {
         changed = true;
         if (mode === 'input') writeFileSync(join(root, 'README.md'), beforeInput.replace('预期提交后进入', '人工编辑后进入'));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm, symlink, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, symlink, mkdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -179,7 +179,7 @@ test('初始化计划形成后用户编辑规则，当前内容和恢复现场�
     await writeFile(join(root, 'AGENTS.md'), '# 用户原规则\n');
     await mkdir(join(root, '.product-docs'));
     let edited = false;
-    watcher = watch(join(root, '.product-docs'), (_event, filename) => {
+    watcher = watch(await realpath(join(root, '.product-docs')), (_event, filename) => {
       if (!edited && filename?.toString() === 'install-journal.json') {
         edited = true;
         writeFileSync(join(root, 'AGENTS.md'), '# 用户原规则\n用户在计划之后补充的内容\n');
@@ -199,7 +199,7 @@ test('卸载计划形成后接管技能不会被删除，恢复时明确报告�
     await initialize(root, { artifactSkills: true });
     const path = join(root, '.agents/skills/manual-video/SKILL.md');
     let edited = false;
-    watcher = watch(join(root, '.product-docs'), (_event, filename) => {
+    watcher = watch(await realpath(join(root, '.product-docs')), (_event, filename) => {
       if (!edited && filename?.toString() === 'install-journal.json') {
         edited = true;
         const original = readFileSync(path, 'utf8');
