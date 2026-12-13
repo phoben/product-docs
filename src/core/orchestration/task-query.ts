@@ -3,13 +3,21 @@ import type { CheckItem } from '../../schema/reliability.ts';
 import { assessEvaluation, localEvaluationAuthority, reuseDecision } from '../knowledge/evaluation.ts';
 import { conditionMatch, expandRequiredRelations } from '../knowledge/relation-expansion.ts';
 import { queryRevisions, readQueryChecks } from '../knowledge/store.ts';
-import { accessView } from '../query/access.ts';
+import { accessView, visibleForPurpose } from '../query/access.ts';
 import { compactHit } from '../query/answer.ts';
 import { cursorBinding, cursorError, paginate, validateBudget } from '../query/budget.ts';
 import { queryTaskEvidence, type QueryHost, type QueryRequest } from '../query/index.ts';
 import { judgeConfidence, runtimeVerification } from './task-confidence.ts';
 
-type CheckScope = { report: string; action: string; phase: string; conditions: Record<string, unknown> };
+export type CheckScope = { report: string; action: string; phase: string; conditions: Record<string, unknown> };
+
+export function validCheckScope(input: unknown): input is CheckScope {
+  const text = (value: unknown, max: number) => typeof value === 'string' && value.length <= max && Boolean(value.trim());
+  return object(input) && Object.keys(input).every(key => ['report', 'action', 'phase', 'conditions'].includes(key)) &&
+    [input.report, input.action, input.phase].every(value => text(value, 128)) &&
+    object(input.conditions) && Object.entries(input.conditions).every(([key, value]) =>
+      text(key, 128) && (text(value, 256) || typeof value === 'boolean' || Number.isFinite(value)));
+}
 export type Question = { id: string; text: string; lookup?: string; purpose: 'development' | 'delivery' | 'runtime';
   domain?: string; time?: QueryRequest['time']; checks?: CheckScope };
 export type KnowledgePin = { project_id: string; revision: number; digest: string } | null;
@@ -26,7 +34,7 @@ async function checkReports(root: string, pin: KnowledgePin) {
 
 function planChecks(book: Awaited<ReturnType<typeof checkReports>>, question: Question, at: number, host?: QueryHost) {
   const request = question.checks;
-  if (!book || !request || question.time || question.purpose === 'delivery') return;
+  if (!book || !request || question.time || question.purpose === 'delivery' && !host) return;
   if (host && !host.checkReports?.some(grant => grant.id === request.report && grant.bundleDigest === book.report.digest)) return;
   const picked = book.report.questions.find(item => item.id === request.report && item.purpose === question.purpose && knowledgeInstant(item.reviewed_at) <= at &&
     (!question.domain || item.scope.domain === question.domain));
@@ -48,7 +56,7 @@ function planChecks(book: Awaited<ReturnType<typeof checkReports>>, question: Qu
     const visible = accessView(host, accessPurpose(question.purpose))!;
     for (const id of required) {
       const item = book.records.get(id);
-      if (!item || !visible.has(JSON.stringify([item.id, item.revision]))) return;
+      if (!item || !visible.has(JSON.stringify([item.id, item.revision])) || !visibleForPurpose(item, accessPurpose(question.purpose))) return;
       if (item.kind === 'claim') for (const source of item.evidence_ids as string[]) required.add(source);
       if (Array.isArray(item.derived_from)) for (const source of item.derived_from as { id: string }[]) required.add(source.id);
     }
@@ -134,7 +142,9 @@ async function verifyPurpose(root: string, question: Question, pin: KnowledgePin
     const supporting = hit?.basis?.filter(item => item.relation === 'supports') ?? [];
     const original = supporting.flatMap(item => item.original ? [item] : item.roots ?? []);
     const implementation = original.filter(item => (item.perspective ?? hit?.record.perspective) === 'implemented');
-    if (question.purpose !== 'runtime') results.push(implementation.length ? 'met' : 'unknown');
+    if (question.purpose === 'delivery') results.push(original.some(item =>
+      (item.perspective ?? hit?.record.perspective) === 'required') ? 'met' : 'unknown');
+    else if (question.purpose !== 'runtime') results.push(implementation.length ? 'met' : 'unknown');
     else if (hit) results.push(await runtimeVerification(root, plan.scope, input, pin.revision, at, hit.record,
       original.filter(item => (item.perspective ?? hit.record.perspective) === 'observed'), implementation));
     else results.push('unknown');

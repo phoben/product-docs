@@ -381,3 +381,17 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 - `disposition` 可使用 `unchanged`（业务不变）、`changed`（结论变化）、`discovery`（新发现）、`retire_candidate`（建议停用）或 `decision_required`（需要业务决定）。在 `reason` 中说明版本依据及变化对谁有影响。
 - 仅做源码复核时，`runtime: null` 会产生 `unverified` 收据。需要验证业务操作时，填写 `runtime: { target, observation_id }`。目标沿用本页的结论核验格式，使用认领返回的完整 `source_versions`。尚未运行时可先省略观察编号，待办会保留。只有匹配目标和版本的实际运行观察才会通过。
 - 来源、分支或知识修订变化会要求重新认领，原稿可从返回的 `draft` 位置查阅。复核意见和收据保存在当前工作树的 `.product-docs/`，提交代码时保留在本地。需要采纳团队知识时，仍按知识候选与正式发布流程处理。
+
+## 受限分题查询与受控选集
+
+仓管员核对同一项收货要求时，终端、SDK 和 MCP 都从 `.product-docs/inputs/task-编号.json` 读取只读分题任务。每题保留自己的用途。源码能支持实现判断。要确认线上行为，还需要匹配部署版本、角色和配置的运行观察。
+
+- CLI 沿用 `ontowick context "目标" --task-id 编号 --max-tokens 预算 --json`。宿主可用 `ONTOWICK_QUERY_POLICY_FILE` 指定项目外的授权文件。启用授权文件后，这个 `context` 入口只读，不保存任务检查点。
+- SDK 先用 `openQuery` 固定项目和授权，再调用 `client.context({ taskId, goal, maxTokens, cursor })`。需要让长连接随撤权更新时，由宿主提供 `refreshAuthorization`，在同一个主体下返回当前授权。使用固定授权的会话通过关闭旧客户端并重开来应用撤权。
+- MCP 先用 `tools/list` 查找 `ontowick_context`，再传入与 SDK 相同的请求。原有 `ontowick_query` 仍用于普通知识查询。文件授权模式在同一连接内重新读取授权。启动时内联的 `ONTOWICK_MCP_POLICY` 仍可用，换授权时重新连接。两种授权方式各自独立，只配置一种。
+
+授权文件由宿主保管，通过原子替换更新。`subject` 和 `permissionVersion` 标识调用身份及授予版本。`records` 登记可见的对象和修订，`delivery` 进一步限定交付用途。`checkReports` 按 `id` 和 `bundleDigest` 登记可读的范围报告。`taskContexts` 按任务 `id` 和输入文件的 `sha256` 登记可读的分题任务。改写任务后需要更新文件摘要。`evaluationAuthority` 由独立评测发布方提供。CLI 文件中还需包含 `cursor_secret`，取值为宿主生成的 32 字节随机密钥的十六进制形式。MCP 文件模式用连接密钥。分页时使用原入口和授权，撤权后从第一页重查。只有本机文件维护者才使用所有者模式。CLI 授权变量只作用于上述 `context`，宿主负责约束受限角色可调用的命令和文件权限。
+
+受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
+
+旧授权格式适用于尚未启用范围审核或可信回执的老项目。回退时保留第二版授权、知识修订、评测和待办，旧版程序不会读取第二版授权。如果宿主没有发现分题能力，应显示能力缺失，并重新核对所需依据。恢复新版后重新检查当前授权、评测和材料，再继续交付。此前已经交出的离线副本由交付方管理，撤权在再次查询、预览或发布时生效。

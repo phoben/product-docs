@@ -36,7 +36,7 @@
       "required": ["id", "domain", "domain_model", "risk", "purpose", "template_version", "judge_version", "retrieval_version"],
       "properties": {
         "id": { "$ref": "#/$defs/name" }, "domain": { "$ref": "#/$defs/name" }, "domain_model": { "$ref": "#/$defs/pin" },
-        "risk": { "$ref": "#/$defs/name" }, "purpose": { "enum": ["development", "runtime"] },
+        "risk": { "$ref": "#/$defs/name" }, "purpose": { "enum": ["development", "runtime", "delivery"] },
         "template_version": { "$ref": "#/$defs/name" }, "judge_version": { "$ref": "#/$defs/name" },
         "retrieval_version": { "$ref": "#/$defs/name" },
         "host": {
@@ -195,7 +195,7 @@
       "required": ["id", "scope", "purpose", "level", "report", "inventory", "reviewed_at", "coverage", "dimensions", "items",
         "covered", "gaps", "necessary_rules", "evidence", "more_required", "assessment", "may_rely_on_scope"],
       "properties": {
-        "id": { "$ref": "#/$defs/name" }, "scope": { "$ref": "#/$defs/scope" }, "purpose": { "enum": ["development", "runtime"] },
+        "id": { "$ref": "#/$defs/name" }, "scope": { "$ref": "#/$defs/scope" }, "purpose": { "enum": ["development", "runtime", "delivery"] },
         "level": { "enum": ["A", "B", "C", "D"] }, "report": { "$ref": "#/$defs/sealed_reference" },
         "inventory": { "$ref": "#/$defs/inventory" }, "reviewed_at": { "$ref": "#/$defs/name" },
         "coverage": { "$ref": "#/$defs/coverage" },

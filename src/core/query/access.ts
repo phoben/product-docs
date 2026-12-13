@@ -20,6 +20,8 @@ export type QueryHost = {
   checkProfile?: string;
   // 宿主单独核发检查项和关系元数据的授权，固定到报告编号及整份关系包的摘要。
   checkReports?: readonly { id: string; bundleDigest: string }[];
+  // 分题输入本身也受授权，按文件摘要固定可交付的问题。
+  taskContexts?: readonly { id: string; sha256: string }[];
   evaluationAuthority?: EvaluationAuthority;
   now?: () => Date;
 };
@@ -69,12 +71,15 @@ function visibleRecord(record: KnowledgeRecord, records: ReadonlyMap<string, Kno
   }
 }
 
-export function authorizedProjection(projection: Projection, view: ReadonlySet<string>, purpose: QueryPurpose): Projection {
-  const records = new Map(projection.records.filter(record => view.has(pin(record)) && (
-    purpose !== 'delivery' || !['authorization', 'operation_event', 'model'].includes(record.kind) &&
+export function visibleForPurpose(record: KnowledgeRecord, purpose: QueryPurpose) {
+  return purpose !== 'delivery' || !['authorization', 'operation_event', 'model'].includes(record.kind) &&
       (record.kind !== 'claim' || record.perspective === 'required') &&
-      (record.kind !== 'evidence' || record.perspective === undefined || record.perspective === 'required')
-  )).map(record => [record.id, record]));
+      (record.kind !== 'evidence' || record.perspective === undefined || record.perspective === 'required');
+}
+
+export function authorizedProjection(projection: Projection, view: ReadonlySet<string>, purpose: QueryPurpose): Projection {
+  const records = new Map(projection.records.filter(record =>
+    view.has(pin(record)) && visibleForPurpose(record, purpose)).map(record => [record.id, record]));
   return {
     records: [...records.values()].map(record => visibleRecord(record, records)),
     fields: projection.fields.filter(field => records.has(field.id)),

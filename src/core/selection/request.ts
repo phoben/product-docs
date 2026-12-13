@@ -1,6 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { digest, knowledgeInstant, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
+import { validCheckScope, type CheckScope } from '../orchestration/task-query.ts';
 
 type Binding = {
   scope: string; role: string; purpose: string; language: string; product_version: string;
@@ -8,8 +9,10 @@ type Binding = {
 };
 type Pin = { id: string; revision: number };
 export type ImagePin = { id: string; path: string; sha256: string; label: string };
-export type Item = { target: string; questions?: string[]; document: string; sha256: string; images: ImagePin[] };
-type Grant = Binding & { digest: string; records: Pin[]; items: Item[] };
+type DeliveryDecision = CheckScope & { bundleDigest: string; domain: string };
+export type Item = { target: string; questions?: string[]; document: string; sha256: string; images: ImagePin[];
+  decision?: DeliveryDecision };
+export type Grant = Binding & { digest: string; records: Pin[]; items: Item[] };
 
 const keys = ['scope', 'role', 'purpose', 'language', 'product_version', 'revision', 'valid_at', 'known_at'] as const;
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim() === value &&
@@ -29,15 +32,22 @@ function mediaPath(path: unknown): path is string {
 }
 const image = (raw: unknown): raw is ImagePin => object(raw) && text(raw.id) && text(raw.label) &&
   !/[<>\[\]]/.test(raw.label) && sha(raw.sha256) && mediaPath(raw.path);
+const decision = (raw: unknown): raw is DeliveryDecision => {
+  if (!object(raw)) return false;
+  const { bundleDigest, domain, ...checks } = raw;
+  return sha(bundleDigest) && text(domain) && validCheckScope(checks);
+};
 const item = (raw: unknown): raw is Item => object(raw) && text(raw.target) && text(raw.document) &&
   sha(raw.sha256) && Array.isArray(raw.images) && raw.images.every(image) && unique(raw.images.map(entry => entry.id)) &&
-  (raw.questions === undefined || Array.isArray(raw.questions) && raw.questions.every(text));
+  (raw.questions === undefined || Array.isArray(raw.questions) && raw.questions.every(text)) &&
+  (raw.decision === undefined || decision(raw.decision));
 const grant = (raw: unknown): raw is Grant => object(raw) && binding(raw) && sha(raw.digest) &&
   Array.isArray(raw.records) && raw.records.every(pin) && unique(raw.records.map(entry => entry.id)) &&
   Array.isArray(raw.items) && raw.items.every(item) && unique(raw.items.map(entry => entry.target));
 
 export const selectInput = '.product-docs/inputs/select.json';
-export const grantFile = '.product-docs/selection-grants.json';
+const grantFile = '.product-docs/selection-grants.json';
+const controlledGrantFile = '.product-docs/selection-grants-v2.json';
 
 export async function readSelectionJson(root: string, file: string): Promise<unknown> {
   const path = await canonicalProjectPath(root, file);
@@ -53,9 +63,13 @@ export function selectionRequest(raw: unknown) {
   return { binding: fixed, targets: raw.targets as string[] };
 }
 
-export function findGrant(raw: unknown, request: Binding) {
+function matchingGrants(grants: unknown[], request: Binding) {
+  return grants.filter(value => object(value) && keys.every(key => value[key] === request[key]));
+}
+
+function findGrant(raw: unknown, request: Binding) {
   if (!object(raw) || !Array.isArray(raw.grants)) return;
-  const matching = raw.grants.filter(value => object(value) && keys.every(key => value[key] === request[key]));
+  const matching = matchingGrants(raw.grants, request);
   if (matching.length !== 1 || !grant(matching[0])) return;
   const found = matching[0];
   const targets = found.items.flatMap(item => [item.target, ...item.questions ?? []]);
@@ -67,4 +81,23 @@ export function findGrant(raw: unknown, request: Binding) {
     sets.set(image.id, seal);
   }
   return found;
+}
+
+export async function readSelectionGrant(root: string, request: Binding) {
+  const optional = async (file: string) => {
+    try { return await readSelectionJson(root, file); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  };
+  const current = await optional(controlledGrantFile);
+  const legacy = findGrant(await optional(grantFile), request);
+  const legacyGrant = legacy && !legacy.items.some(item => item.decision) ? { grant: legacy, controlled: false } : undefined;
+  if (current === undefined) return legacyGrant;
+  if (!object(current) || current.version !== 2 || !Array.isArray(current.grants)) return;
+  if (!matchingGrants(current.grants, request).length) return legacyGrant;
+  const grant = findGrant(current, request);
+  // 迁移同一绑定时先撤旧授权，防止旧程序仍按旧文件发放材料。
+  if (legacy || !grant) return;
+  return { grant, controlled: true };
 }

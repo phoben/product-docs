@@ -5,53 +5,28 @@ import { promisify } from 'node:util';
 import { digest, object } from '../../schema/knowledge.ts';
 import { documentationDirectory, sourceSettings } from '../config.ts';
 import { recoverInterruptedInstallation, registeredPlatforms } from '../install.ts';
-import { queryRevisions, validateReplayRequest } from '../knowledge/store.ts';
-import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
+import { validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
-import { queryLocalKnowledge, type QueryHost } from '../query/index.ts';
-import { pageQuestions, queryQuestions, type KnowledgePin, type Question, type TaskBudget } from './task-query.ts';
+import { queryLocalKnowledge } from '../query/index.ts';
+import { queryQuestions, type KnowledgePin, type TaskBudget } from './task-query.ts';
+import { area, requestPath, isText, windowsDevice, fail, TaskError, requireTask, readJson, knowledgePin, scopeRequest,
+  needsEvidenceReview, readTaskContext, type Scope } from './task-context.ts';
+
+export { readAuthorizedTaskContext } from './task-context.ts';
 
 const git = promisify(execFile);
-const area = (id: string) => '.product-docs/tasks/' + id;
-const requestPath = (id: string) => '.product-docs/inputs/task-' + id;
-const isText = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && value.length <= max && !!value.trim();
-const windowsDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
-
 type Status = 'completed' | 'needs_agent' | 'needs_user' | 'blocked';
 type Todo = { code: string; message: string };
 type Next = { action: 'locate' | 'context' | 'finish' | 'recover' | 'decision'; args: string[] };
 type FilePins = Record<string, string | null>;
-type Scope = { goal: string; mode: 'read' | 'change'; paths: string[]; purpose: 'development'; host?: 'codex' | 'claude';
-  questions?: Question[] };
 type Report = { status: Status; pending: Todo[]; next: Next | null; user_summary?: string };
 type Source = ReturnType<typeof sourceLocation>;
 type Basis = Source & { roots?: Source[] };
 type SourceReview = Source & { code: string; current_sha256?: string };
 
-const fail = (code: string, message: string) => ({ status: 'blocked', code, message });
 const next = (action: Next['action'], ...args: string[]): Next => ({ action, args });
 const seal = (body: unknown) => digest(JSON.parse(JSON.stringify(body)));
-
-class TaskError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-function requireTask(condition: unknown, code: string, message: string): asserts condition {
-  if (!condition) throw new TaskError(code, message);
-}
-
-async function readJson(root: string, path: string) {
-  const text = await readOptional(root, path);
-  if (text === undefined) return undefined;
-  try { return JSON.parse(text) as unknown; }
-  catch { throw new TaskError('TASK_JSON_INVALID', '任务输入或收据无法读取：' + path); }
-}
 
 async function filePin(root: string, location: string): Promise<string | null> {
   const file = await canonicalProjectPath(root, location);
@@ -92,19 +67,6 @@ async function branch(root: string) {
   }
 }
 
-async function knowledgePin(root: string): Promise<KnowledgePin> {
-  const history = await queryRevisions(root, false);
-  if (history.failure) {
-    const issue = history.failure.diagnostics[0];
-    if (issue?.code === 'KNOWLEDGE_NOT_FOUND') return null;
-    throw new TaskError(issue?.code ?? 'TASK_KNOWLEDGE_UNAVAILABLE', issue?.message ?? '知识修订不可读');
-  }
-  const { raw, digest: sha } = history.snapshots[0];
-  requireTask(typeof raw.project_id === 'string' && typeof raw.revision === 'number',
-    'TASK_KNOWLEDGE_UNAVAILABLE', '知识修订缺少项目身份或修订号');
-  return { project_id: raw.project_id, revision: raw.revision, digest: sha };
-}
-
 async function prepare(root: string, allowUnpinned = false) {
   const [worktree_id, commit, configuration, platforms, knowledge, journal] = await Promise.all([
     worktreePin(root), head(root, allowUnpinned), filePin(root, 'product-docs.config.json'), registeredPlatforms(root),
@@ -119,43 +81,6 @@ async function prepare(root: string, allowUnpinned = false) {
       knowledge: knowledge ? 'available' : 'unavailable', reconciliation: 'on_demand',
     },
   };
-}
-
-function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; summary?: string } {
-  requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请提供简短的任务目标或已有任务编号');
-  const value = raw === undefined ? {} : raw;
-  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions'].includes(key)),
-    'TASK_INPUT_INVALID', '任务输入仅接受模式、用途、宿主、文件范围、简短摘要和子问题');
-  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions } = value;
-  requireTask((mode === 'read' || mode === 'change') && purpose === 'development'
-    && (host === undefined || host === 'codex' || host === 'claude')
-    && (summary === undefined || isText(summary, 1000)) && Array.isArray(paths) && paths.length <= 32
-    && paths.every(path => isText(path, 240) && path.split('/').every(part => part
-      && !/[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part) && !windowsDevice.test(part))
-      && !/^\.git(?:\/|$)/i.test(path)
-      && (!/^\.product-docs(?:\/|$)/i.test(path) || path.startsWith(area(id) + '/evidence/')))
-    && new Set(paths.map(path => path.toLowerCase())).size === paths.length,
-  'TASK_INPUT_INVALID', '任务选项或项目内文件范围无效；本地任务只支持 development 用途');
-  requireTask(questions === undefined || Array.isArray(questions) && questions.length > 0 && questions.length <= 32
-    && questions.every((item): item is Question => object(item)
-      && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time', 'checks'].includes(key))
-      && typeof item.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) && isText(item.text, 512)
-      && (item.lookup === undefined || isText(item.lookup, 512))
-      && (item.purpose === 'development' || item.purpose === 'delivery' || item.purpose === 'runtime')
-      && (item.domain === undefined || isText(item.domain, 64))
-      && (item.checks === undefined || object(item.checks)
-        && Object.keys(item.checks).every(key => ['report', 'action', 'phase', 'conditions'].includes(key))
-        && [item.checks.report, item.checks.action, item.checks.phase].every(value => isText(value, 128))
-        && object(item.checks.conditions) && Object.entries(item.checks.conditions).every(([key, value]) =>
-          isText(key, 128) && (isText(value, 256) || typeof value === 'boolean' || Number.isFinite(value))))
-      && (item.time === undefined || object(item.time)
-        && Object.keys(item.time).every(key => ['valid_at', 'known_at', 'conditions'].includes(key))
-        && typeof item.time.valid_at === 'string' && typeof item.time.known_at === 'string'
-        && !validateReplayRequest('project', item.time as NonNullable<Question['time']>))),
-  'TASK_QUESTIONS_INVALID', '请提供 1 至 32 道包含稳定编号、查询词和用途的子问题');
-  requireTask(!questions || new Set(questions.map(item => item.id.toLowerCase())).size === questions.length,
-    'TASK_QUESTION_ID_DUPLICATE', '同一任务中的子问题编号不能重复（忽略大小写）');
-  return { scope: { goal: goal.trim(), mode, purpose, paths, ...(host ? { host } : {}), ...(questions ? { questions } : {}) }, summary };
 }
 
 async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
@@ -240,13 +165,6 @@ async function makeContext(root: string, id: string, goal: string) {
 }
 
 type Context = Awaited<ReturnType<typeof makeContext>>;
-type QuestionConfidence = NonNullable<Awaited<ReturnType<typeof queryQuestions>>['questions'][number]['confidence']>;
-
-function needsEvidenceReview(confidence?: QuestionConfidence) {
-  return confidence && (confidence.assessment?.status === 'suspended' || confidence.level === 'C' ||
-    confidence.level === 'D' || confidence.level === 'A' && !confidence.may_rely_on_scope);
-}
-
 async function currentQuestionDecision(root: string, context: Context) {
   if (!context.scope.questions?.some(question => question.checks)) return;
   const pin = await knowledgePin(root);
@@ -413,31 +331,6 @@ async function finish(root: string, context: Context, attempt: string) {
   return fail('TASK_CHECKPOINT_CONFLICT', '收尾期间检查点已更新，请读回当前任务后接续');
 }
 
-export async function readAuthorizedTaskContext(root: string, id: string, goal: string, authorization: QueryHost, budget?: TaskBudget) {
-  try {
-    // 授权由宿主核发。本次读取不接触本地任务收据或安装恢复逻辑。
-    requireTask(authorization?.subject && authorization.permissionVersion && Array.isArray(authorization.records),
-      'TASK_AUTHORIZATION_REQUIRED', '请由宿主提供已核验的任务授权');
-    requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '无效的任务编号');
-    const { now, ...grants } = authorization;
-    const host = { ...structuredClone(grants), now };
-    const { scope } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
-    requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
-    const pin = await knowledgePin(root).catch(() => null);
-    const result = budget ? await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, host, scope.host) : undefined;
-    const questions = result ? undefined : (await queryQuestions(root, scope.questions, pin, host, scope.host)).questions;
-    if (digest(await knowledgePin(root).catch(() => null)) !== digest(pin)) {
-      return fail('TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
-    }
-    return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
-      !needsEvidenceReview(question.confidence))
-      ? 'completed' : 'needs_agent', questions };
-  } catch (error) {
-    if (error instanceof TaskError && error.code !== 'TASK_JSON_INVALID') return fail(error.code, error.message);
-    return fail('TASK_ENVIRONMENT_BLOCKED', '当前无法读取任务依据，请重试');
-  }
-}
-
 export async function orchestrateTask(root: string, command: 'prepare' | 'context' | 'finish', args: string[],
   requestedId?: string, attempt?: string, budget?: TaskBudget) {
   let recovery: Awaited<ReturnType<typeof recoverInterruptedInstallation>>;
@@ -459,12 +352,7 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     if (budget) {
       requireTask(command === 'context' && requestedId && args.length === 1,
         'TASK_ARGUMENT_INVALID', '分题续查须使用同一任务编号及目标');
-      const { scope } = scopeRequest(id, args[0], await readJson(root, requestPath(id) + '.json'));
-      requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
-      const pin = await knowledgePin(root);
-      const result = await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, undefined, scope.host);
-      requireTask(digest(await knowledgePin(root)) === digest(pin), 'TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
-      return result;
+      return readTaskContext(root, { taskId: id, goal: args[0], ...budget });
     }
     let context = await readContext(root, id);
     const resumed = Boolean(context);

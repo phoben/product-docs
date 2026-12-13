@@ -16,8 +16,12 @@ export type EvaluationAuthority = {
 };
 
 // 本机独立评测入口通过项目目录之外的受控文件授予信任。请求输入和项目资料都不能授予信任。
-export async function localEvaluationAuthority(root: string): Promise<unknown> {
-  const file = process.env.ONTOWICK_EVALUATION_TRUST;
+export async function localEvaluationAuthority(root: string): Promise<EvaluationAuthority | undefined> {
+  const value = await readExternalAuthority(root, process.env.ONTOWICK_EVALUATION_TRUST);
+  return object(value) && value.version === 1 && Array.isArray(value.entries) ? value as EvaluationAuthority : undefined;
+}
+
+export async function readExternalAuthority(root: string, file?: string): Promise<unknown> {
   if (!file || !isAbsolute(file)) return;
   try {
     const target = await realpath(file);
