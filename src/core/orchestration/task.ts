@@ -507,7 +507,16 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
         pending: [installationPending, ...(latest?.pending ?? context.pending).filter(item => item.code !== installationPending.code)],
         next: next('recover') }));
     }
-    return report(refresh(await currentReport(root, context, latest)));
+    const current = await currentReport(root, context, latest);
+    if (decision && !latest && current.status === 'needs_agent' &&
+      decision.questions.every(question => question.status === 'hit' && !needsEvidenceReview(question.confidence))) {
+      const pending = current.pending.filter(item => item.code !== 'TASK_EVIDENCE_REVIEW' && item.code !== 'TASK_EVALUATION_SUSPENDED');
+      if (pending.length !== current.pending.length && pending.every(item => item.code === 'TASK_RESULT_REQUIRED')) {
+        return report(refresh({ ...current, pending, status: pending.length ? 'needs_agent' : 'completed',
+          next: pending.length ? next('finish', id) : null }));
+      }
+    }
+    return report(refresh(current));
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', (error as Error).message);

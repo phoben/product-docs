@@ -73,6 +73,7 @@ test('V13 单靠项目内自报的通过结果无法放行，有授权且当前�
   assert.equal(before.level, 'A');
   assert.equal(before.may_rely_on_scope, false);
   assert.equal(before.assessment.status, 'unverified');
+  assert.equal(context().status, 'needs_agent');
   authorize();
   const after = context('--max-tokens', '10000').questions[0].confidence;
   assert.equal(after.level, 'A');
@@ -81,6 +82,7 @@ test('V13 单靠项目内自报的通过结果无法放行，有授权且当前�
   assert.deepEqual(after.assessment.report, pin(evaluated));
   assert.match(after.next_action, /回归/);
   assert.doesNotMatch(JSON.stringify(after), /评测内部/);
+  assert.equal(context().status, 'completed');
 });
 
 test('等级和评测状态分别计算，覆盖 12 种组合', t => {
