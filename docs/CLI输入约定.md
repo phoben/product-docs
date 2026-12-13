@@ -181,7 +181,20 @@
 3. 用 `inventory save candidates` 归并。输入包含 `scope, base_digest, routes, reviewer, decisions`。`routes` 的 `entry` 和 `write` 分别填写对应的 `{revision, digest}`。每个决定用线索 `id` 引用已冻结的原件，填处置和理由。同源转述用 `merged`、`into` 和 `derived_from` 归入原件所在的候选。排除项须在决定里加 `recheck`，以该线索的直接原件作为依据。
 4. 随后保存 `expected` 和 `questions`。核对待审知识时，仍运行 `inventory audit`。缺项会回指目标、对象、动作和阶段。提交入口缺写入线索显示 `WRITE_PATH_MISSING`，反查到写入或拒绝却缺提交入口显示 `ENTRY_PATH_MISSING`。
 
-审计中的 `discovery` 保留两路各自的视角。截断按文件计并列出缺失字节区间，不可达按来源和视角分别计，未调查、权限受限及有据不适用按视角记录计数。固定正文丢失时保留应检分母。截断、证据缺失、两路未能对上、无已纳入提交入口或空应检清单都将范围标为 `unproven`；`surveyed` 表示两路调查记录已对齐，业务结论和运行核验另见审计缺项与对应回执。任一路产生新版后，最新审计提示原报告已过期。历史问题集仍可按原修订重放。
+审计中的 `discovery` 保留两路各自的视角。截断按文件计并列出缺失字节区间，不可达按来源和视角分别计，未调查、权限受限及有据不适用按视角记录计数。截断、证据缺失、两路未能对上或空应检清单都将范围标为 `unproven`。任一路产生新版后，最新审计提示报告已过期。历史问题集仍可按原修订重放。
+
+### 按操作类型补查阶段
+
+归并时按目标、对象和动作冻结操作模板。在线索中用 `operation_kind` 声明 `read` 或 `write`。提交入口和实际持久化线索可识别写操作。类型未知、线索互相矛盾或缺少可用的原件时，审计列出范围待查的操作。
+
+| 模板 | 核查阶段 |
+| --- | --- |
+| 读操作 | 权限 `permission`、筛选 `filter`、数据时效 `freshness`、可见结果 `visible_result` |
+| 写操作 | 权限 `permission`、输入和回显 `input`、前置状态 `state`、提交复核 `submit`、实际写入 `write`、副作用 `side_effect`、失败处理 `exception`、并发和幂等 `concurrency`、撤销 `undo`、例外 `special_case` |
+
+独立原件可用 `check` 指明对应阶段。原有 `submit` 和 `persistence` 维度也分别计入提交复核和实际写入。确有不适用的阶段时，用原件线索的 `check` 标明阶段，同时填 `applicability: "not_applicable"`，归并时用 `excluded` 登记理由及复核条件。排除依据失效时，该阶段重新标为待查，报告保留冻结时的分母。
+
+`discovery.template` 给出模板版本、适用分母、各阶段的核查状态以及可追溯的线索编号。已知写操作即使没有任何提交原件，也会列出提交复核待查项。模板中若有阶段待查，整个范围保留 `unproven`。操作类型未知或模板分母为空时返回 `scope_unknown`。补查时依次保存对应路线、候选、应有对象及问题集的新修订。按旧问题集编号审计时，仍使用原模板和应有对象分母。
 
 ### 三份清单与历史格式
 

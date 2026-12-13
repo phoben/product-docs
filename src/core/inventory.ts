@@ -4,6 +4,7 @@ import type { ByteRange, SnapshotFile } from '../adapters/sources/selection.ts';
 import { digest, object, validateKnowledge } from '../schema/knowledge.ts';
 import { workflowKinds } from '../schema/workflow.ts';
 import { documentationDirectory } from './config.ts';
+import { auditOperationTemplate, freezeOperationTemplate, validCheck, type CheckStage, type OperationKind } from './inventory-template.ts';
 import { canonicalProjectPath } from './paths.ts';
 import { readOptional, validSubmissionId, writeJsonOnce } from './knowledge/transaction.ts';
 import { readRun } from './runs.ts';
@@ -26,6 +27,7 @@ const dimensions = ['entry', 'submit', 'requirement', 'implementation', 'persist
 type RouteClue = Original & {
   id: string; view: string; note: string; goal: string; object: string; action: string; phase: string;
   dimension: typeof dimensions[number];
+  operation_kind?: OperationKind; check?: CheckStage; applicability?: 'not_applicable';
 };
 type Pin = { revision: number; digest: string };
 type Truncation = { source_id: string; path: string; ranges: ByteRange[] };
@@ -33,7 +35,7 @@ type RouteRevision = Revision & {
   run_id: string; sources: SourcePin[]; views: Survey[]; clues: RouteClue[];
   unavailable_sources: SourceGap[]; truncated: Truncation[];
 };
-type FrozenClue = Clue & RouteClue & { route: Route };
+type FrozenClue = Clue & RouteClue & { route: Route; recheck?: string };
 export type Clue = {
   id: string; view: string; source_id: string; path: string; locator: string; note: string; reason: string;
   disposition: 'included' | 'merged' | 'excluded' | 'pending';
@@ -46,6 +48,7 @@ type Candidates = Revision & {
   sources: SourcePin[];
   unavailable_sources: SourceGap[];
   routes?: Record<Route, Pin>;
+  operation_template?: ReturnType<typeof freezeOperationTemplate>;
 };
 export type Target = { id: string; key: string; kind: string; clue_id: string };
 export type QuestionCheck = { judgment: Data; required_clues: string[] };
@@ -140,13 +143,20 @@ async function routeBody(root: string, route: Route, raw: Data) {
   const clues = rows(raw.clues, '调查线索');
   unique(clues, 'id', '调查线索');
   const pinnedClues = clues.map(clue => {
-    onlyFields(clue, 'id view source_id path locator note goal object action phase dimension', '调查线索');
-    const { id, view, note, goal, object: subject, action, phase, dimension } = clue;
+    onlyFields(clue, 'id view source_id path locator note goal object action phase dimension operation_kind check applicability', '调查线索');
+    const { id, view, note, goal, object: subject, action, phase, dimension, operation_kind, check, applicability } = clue;
     verify(survey.some(row => row.view === view && row.status === 'inspected') &&
       [note, goal, subject, action, phase].every(text) && dimensions.some(value => value === dimension),
     '线索须来自已调查视角，并登记目标、对象、动作、阶段和维度：' + id);
     verify(route === 'entry' || !['entry', 'submit'].some(value => value === dimension), '入口线索须由入口路线冻结');
-    return { id, view, note, goal, object: subject, action, phase, dimension, ...pinOriginal(clue, files) } as RouteClue;
+    verify(operation_kind === undefined || operation_kind === 'write' || operation_kind === 'read' && !['submit', 'persistence'].includes(String(dimension)),
+      '提交或持久化线索属于写操作，操作类型须为 read 或 write');
+    verify(check === undefined || validCheck(check, operation_kind), '操作模板阶段与操作类型不符');
+    verify(applicability === undefined || applicability === 'not_applicable' && check !== undefined,
+      '不适用原件须指明核查阶段');
+    return { id, view, note, goal, object: subject, action, phase, dimension,
+      ...(operation_kind ? { operation_kind } : {}), ...(check ? { check } : {}), ...(applicability ? { applicability } : {}),
+      ...pinOriginal(clue, files) } as RouteClue;
   });
   const unavailable = rows(raw.unavailable_sources, '不可达来源');
   unique(unavailable, 'source_id', '不可达来源');
@@ -223,6 +233,7 @@ async function mergeRoutes(root: string, scope: string, raw: Data) {
       '转述须归入原件所在的候选，不能另立应检项');
     verify(row.disposition === 'excluded' ? text(row.recheck) && row.derived_from === undefined : row.recheck === undefined,
       '排除须有直接原件、理由及复核条件');
+    verify(clue.applicability !== 'not_applicable' || row.disposition === 'excluded', '不适用原件须按排除处置并登记复核条件');
   }
   const combinedViews = entry.views.map(view => view.status === 'inspected' ? view : write.views.find(item => item.view === view.view) ?? view);
   const decisionsById = new Map(decisions.map(row => [row.id, row]));
@@ -250,7 +261,7 @@ async function mergeRoutes(root: string, scope: string, raw: Data) {
     verify(!originalGroups.has(key) || originalGroups.get(key) === group, '同阶段同一原件不能重复登记应检候选：' + clue.id);
     originalGroups.set(key, group);
   }
-  return { ...data, routes: raw.routes, reviewer: raw.reviewer };
+  return { ...data, routes: raw.routes, reviewer: raw.reviewer, operation_template: freezeOperationTemplate(merged) };
 }
 
 function originClues(clues: Clue[]) {
@@ -533,11 +544,12 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
     const permissionLimited = survey.filter(view => view.status === 'permission_limited');
     const notApplicable = survey.filter(view => view.status === 'not_applicable' && view.evidence && originalAvailable(view.evidence));
     const { submit_found, unpaired } = unpairedClues(candidates.clues as FrozenClue[]);
-    const status = !stale && expected.targets.length > 0 && submit_found && !pending.length && !truncated.length &&
+    const template = candidates.operation_template && auditOperationTemplate(candidates.operation_template, missingOriginals, missing);
+    const status = !stale && expected.targets.length > 0 && (template ? template.status === 'complete' : submit_found) && !pending.length && !truncated.length &&
       !sourceGaps.size && !omitted.length && !unreachableViews.length && !permissionLimited.length && !unpaired.length &&
       !unavailable_clues.length && !survey.some(view => view.status === 'not_applicable' && !notApplicable.includes(view))
       ? 'surveyed' : 'unproven';
-    return { status, routes: frozenRoutes, views: survey, truncated, unpaired,
+    return { status, routes: frozenRoutes, views: survey, truncated, unpaired, ...(template ? { template } : {}),
       counts: { truncated: truncated.length, unreachable: sourceGaps.size, unreachable_views: unreachableViews.length,
         uninvestigated: omitted.length, permission_limited: permissionLimited.length, not_applicable: notApplicable.length } };
   })() : { status: 'unknown' };

@@ -20,10 +20,10 @@ function project(t: TestContext, gaps = true) {
   const inputs = join(root, '.product-docs', 'inputs');
   mkdirSync(inputs, { recursive: true });
   const originals = {
-    'page.txt': '库位候选\n整单确认',
+    'page.txt': '库位候选\n整单确认\n拣货区候选',
     'confirm.txt': '占用时拒绝\n有预占时拒绝\n写入上架结果\n事务失败时回滚',
     'handbook.txt': '手册引用：占用时拒绝',
-    'config.txt': '此操作无后台调度',
+    'config.txt': '此操作无后台调度\n查询无筛选项\n实时读取库位',
     'long.txt': 't'.repeat(1100000),
   };
   for (const [path, bytes] of Object.entries(originals)) if (gaps || path !== 'long.txt') writeFileSync(join(root, path), bytes);
@@ -92,21 +92,22 @@ test('两路先各自冻结，归并后保留八个视角、原件与同源派�
   assert.deepEqual(candidates.clues.find((item: { id: string }) => item.id === 'retelling').derived_from, ['stock']);
 });
 
-function auditSetup(p: ReturnType<typeof project>, initial: ReturnType<ReturnType<typeof project>['merge']>, candidates: { revision: number }) {
+function auditSetup(p: ReturnType<typeof project>, initial: ReturnType<ReturnType<typeof project>['merge']>, candidates: { revision: number },
+  base: { expected: string; questions: string } | null = null) {
   const ids = ['selection', 'submit', 'stock', 'reservation', 'write', 'rollback'];
   const targets = initial.decisions.filter(decision => decision.disposition === 'included').map(({ id: key }) => ({
     key, id: 'action_03dd3207-61ea-4af9-b21d-' + String(ids.indexOf(key) + 1).padStart(12, '0'), kind: 'action', clue_id: key,
   }));
-  const expected = p.save('expected', { candidates_revision: candidates.revision, targets });
-  p.save('questions', { expected_revision: expected.revision, questions: [] });
+  const expected = p.save('expected', { candidates_revision: candidates.revision, targets }, base?.expected);
+  const questions = p.save('questions', { expected_revision: expected.revision, questions: [] }, base?.questions);
   const records = targets.map(({ id, kind, key: name }) => ({ schema_version: '2.0', id, kind, name, revision: 1, lifecycle: 'active' }));
   return {
-    records, audit(kept = records) {
+    records, expected, questions, audit(kept = records, revision?: string) {
       p.input('knowledge', {
         schema_version: '2.0', project_id: 'project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9', base_digest: null,
         records: kept, domains: [], inventory: [],
       });
-      return p.run('inventory', 'audit', scope);
+      return p.run('inventory', 'audit', scope, ...(revision === undefined ? [] : [revision]));
     },
   };
 }
@@ -184,6 +185,74 @@ test('反查的拒绝分支找不到入口时保留缺口，两路都漏掉确�
   assert.equal(omitted.discovery.status, 'unproven');
   assert.deepEqual(omitted.discovery.unpaired, []);
   assert.deepEqual(omitted.coverage, { numerator: 1, denominator: 1, ratio: 1 });
+  assert.equal(omitted.discovery.template.status, 'scope_unknown');
+  assert.deepEqual(omitted.discovery.template.coverage, { numerator: 0, denominator: 0, ratio: null });
+});
+
+test('KR-04 写操作的清单与知识同时漏掉确认时，模板仍列出全部应查环节', t => {
+  const p = project(t, false);
+  const e = p.save('entry', { ...p.entryRoute, clues: [{ ...p.entryRoute.clues[0], operation_kind: 'write' }] });
+  const w = p.save('write', { ...p.writeRoute, clues: [] });
+  const pin = ({ revision, digest }: { revision: number; digest: string }) => ({ revision, digest });
+  const data = p.merge(pin(e), pin(w));
+  data.decisions = data.decisions.filter(({ id }) => id === 'selection');
+  const candidates = p.save('candidates', data);
+  const report = auditSetup(p, data, candidates).audit();
+  assert.deepEqual(report.coverage, { numerator: 1, denominator: 1, ratio: 1 });
+  assert.equal(report.discovery.status, 'unproven');
+  assert.deepEqual(report.discovery.template.coverage, { numerator: 0, denominator: 10, ratio: 0 });
+  assert.deepEqual(report.discovery.template.checks.map(({ stage }: { stage: string }) => stage),
+    ['permission', 'input', 'state', 'submit', 'write', 'side_effect', 'exception', 'concurrency', 'undo', 'special_case']);
+  const submit = report.discovery.template.checks.find(({ stage }: { stage: string }) => stage === 'submit');
+  assert.equal(submit.status, 'needs_followup');
+  assert.deepEqual(submit.anchor_clue_ids, ['selection']);
+  assert.deepEqual(submit.clue_ids, []);
+});
+
+test('KR-04 读模板按修订冻结，排除须有原件，恢复原件后可复验旧报告', t => {
+  const p = project(t, false);
+  const selection = { ...p.entryRoute.clues[0], action: '查看库位候选', operation_kind: 'read', check: 'visible_result' };
+  const pin = ({ revision, digest }: { revision: number; digest: string }) => ({ revision, digest });
+  const e = p.save('entry', { ...p.entryRoute, clues: [selection] });
+  const w = p.save('write', { ...p.writeRoute, clues: [] });
+  const data = p.merge(pin(e), pin(w));
+  data.decisions = data.decisions.filter(({ id }) => id === 'selection');
+  const first = p.save('candidates', data);
+  const old = auditSetup(p, data, first);
+  const oldReport = old.audit();
+  assert.deepEqual(oldReport.discovery.template.coverage, { numerator: 1, denominator: 4, ratio: 0.25 });
+  assert.deepEqual(oldReport.discovery.template.checks.map(({ stage }: { stage: string }) => stage),
+    ['permission', 'filter', 'freshness', 'visible_result']);
+
+  const noFilter = { ...p.clue('stock', 'configuration', 'config.txt', '查询无筛选项', '查询', 'requirement'),
+    action: selection.action, check: 'filter', applicability: 'not_applicable' };
+  const freshness = { ...p.clue('rollback', 'configuration', 'config.txt', '实时读取库位', '查询', 'requirement'),
+    action: selection.action, check: 'freshness' };
+  const picking = { ...selection, id: 'reservation', locator: '拣货区候选', note: '拣货区候选', action: '查看拣货区候选' };
+  const entry = p.save('entry', { ...p.entryRoute, clues: [selection, noFilter, freshness, picking] }, e.digest);
+  const updated = { ...data, routes: { entry: pin(entry), write: pin(w) }, decisions: [...data.decisions,
+    { id: 'stock', disposition: 'excluded', reason: '固定配置明确无筛选', recheck: '新增筛选时复核' },
+    { id: 'rollback', disposition: 'included', reason: '固定原件记录查询时效' },
+    { id: 'reservation', disposition: 'included', reason: '补查到独立查询入口' },
+  ] };
+  const noProof = structuredClone(updated);
+  Reflect.deleteProperty(noProof.decisions[1], 'recheck');
+  p.prep(noProof, first.digest);
+  assert.match(p.cli('inventory', 'save', 'candidates').stderr, /排除须有直接原件/);
+  const second = p.save('candidates', updated, first.digest);
+  const followup = auditSetup(p, updated, second, { expected: old.expected.digest, questions: old.questions.digest });
+  const latest = followup.audit();
+  assert.deepEqual(latest.revisions, { candidates: 2, expected: 2, questions: 2 });
+  assert.deepEqual(latest.discovery.template.coverage, { numerator: 3, denominator: 7, ratio: 3 / 7 });
+  assert.deepEqual(old.audit(old.records, '1'), oldReport);
+  const source = join(p.root, '.product-docs', 'source-content', createHash('sha256').update(p.originals['config.txt']).digest('hex'));
+  const bytes = readFileSync(source);
+  rmSync(source);
+  const degraded = followup.audit().discovery.template;
+  assert.deepEqual(degraded.coverage, { numerator: 2, denominator: 7, ratio: 2 / 7 });
+  assert.equal(degraded.checks.find(({ stage }: { stage: string }) => stage === 'filter').status, 'needs_followup');
+  writeFileSync(source, bytes);
+  assert.deepEqual(followup.audit(), latest);
 });
 
 test('删除最后一条确认规则关系会拦截可信回执，独立盘点及原回执可复验', t => {
@@ -196,7 +265,8 @@ test('删除最后一条确认规则关系会拦截可信回执，独立盘点�
   const inventory = p.save('candidates', merge);
   const { audit } = auditSetup(p, merge, inventory);
   const baseline = audit();
-  assert.equal(baseline.discovery.status, 'surveyed');
+  assert.equal(baseline.discovery.status, 'unproven');
+  assert.deepEqual(baseline.discovery.unpaired, []);
 
   cpSync(new URL('../examples/knowledge-reliability/receipt-rule.ts', import.meta.url), join(p.root, 'receipt-rule.ts'));
   p.input('knowledge', sampleKnowledge);
