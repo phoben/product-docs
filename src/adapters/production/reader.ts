@@ -95,15 +95,16 @@ export async function readExpanded(root: string, prefix = ''): Promise<ReaderFil
 export async function packReader(stage: string, files: ReaderFile[]) {
   const copy = join(stage, 'copy');
   const reader = join(stage, 'reader');
-  const archive = join(stage, 'reader.tar.gz');
+  // 通过进程工作目录传入 Unicode 路径，归档器参数只用 ASCII 相对名。
+  const archive = 'reader.tar.gz';
   await mkdir(copy);
   await mkdir(reader);
   await writeReader(copy, files);
-  await execute(tar, ['-czf', archive, '-C', copy, '--', ...files.map(file => file.path)], { timeout: 60_000 });
-  const { stdout } = await execute(tar, ['-tzf', archive], { timeout: 60_000 });
+  await execute(tar, ['-czf', '../' + archive, '--', ...files.map(file => file.path)], { cwd: copy, timeout: 60_000 });
+  const { stdout } = await execute(tar, ['-tzf', archive], { cwd: stage, timeout: 60_000 });
   if (JSON.stringify(stdout.trim().split(/\r?\n/).sort()) !== JSON.stringify(files.map(file => file.path).sort())) {
     throw new Error('读者归档与白名单不一致');
   }
-  await execute(tar, ['-xzf', archive, '-C', reader], { timeout: 60_000 });
-  return { copy, files: await readExpanded(reader), archiveHash: sha(await readRegular(stage, 'reader.tar.gz')) };
+  await execute(tar, ['-xzf', '../' + archive], { cwd: reader, timeout: 60_000 });
+  return { copy, files: await readExpanded(reader), archiveHash: sha(await readRegular(stage, archive)) };
 }

@@ -131,6 +131,6 @@ test('项目选集交付只用获得授权的截图和角色，发布前复核�
   assert.equal(published.status, 'completed', JSON.stringify(published));
   const receipt = command('artifact', 'decide', 'work', 'approve', 'work').items[0].receipt;
   assert.deepEqual(receipt.references.map(({ scene }: any) => scene), [1, 2, 3]);
-  const archive = execFileSync('tar', ['-tzf', join(project, published.archive)], { encoding: 'utf8' });
+  const archive = execFileSync('tar', ['-tzf', '-'], { encoding: 'utf8', input: readFileSync(join(project, published.archive)) });
   assert.deepEqual(archive.trim().split(/\r?\n/).sort(), ['captions.vtt', 'training.webm']);
 });

@@ -47,7 +47,7 @@ test('独立材料经过可选连接层生成并展开读者包，登记两端�
   assert.equal(result.status, 'completed', JSON.stringify(result));
   assert.match(read(result.entry), /收货示意/);
   assert.deepEqual(readdirSync(join(cwd, dirname(result.entry))).sort(), ['images', 'index.html']);
-  const files = execFileSync('tar', ['-tzf', join(cwd, result.archive)], { encoding: 'utf8' }).trim().split(/\r?\n/).sort();
+  const files = execFileSync('tar', ['-tzf', '-'], { encoding: 'utf8', input: readFileSync(join(cwd, result.archive)) }).trim().split(/\r?\n/).sort();
   assert.deepEqual(files, ['images/' + sha(png) + '.png', 'index.html']);
   assert.equal(result.registration.question.items[0], 'work');
   assert.equal(cli('artifact', 'plan', 'receiving').question, null);

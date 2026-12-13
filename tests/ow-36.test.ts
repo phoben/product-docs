@@ -72,11 +72,11 @@ test('选集按授权制作并发布网页，索引和归档仅含读者材料',
   const result = cli('produce', 'publish', 'guide');
   assert.equal(result.status, 'completed', JSON.stringify(result));
   const archive = join(project, result.archive);
-  const files = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/).sort();
+  const files = execFileSync('tar', ['-tzf', '-'], { encoding: 'utf8', input: readFileSync(archive) }).trim().split(/\r?\n/).sort();
   assert.deepEqual([files[0], ...files.slice(2)], ['favicon.png', 'index.html', 'search-index.json', 'search.js', 'site.css']);
   assert.match(files[1], /^images\/[a-f0-9]{64}\.png$/);
   const expanded = temp(t);
-  execFileSync('tar', ['-xzf', archive, '-C', expanded]);
+  execFileSync('tar', ['-xzf', '-'], { cwd: expanded, input: readFileSync(archive) });
   for (const file of files) {
     const bytes = readFileSync(join(expanded, file));
     assert.doesNotMatch(bytes.toString('utf8'), /仅主管可见|本轮实测|\.product-docs|agreement\.md|claim_|artifact_/);

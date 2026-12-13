@@ -100,7 +100,7 @@ test('项目选集 PDF 交付前复查授权，读者归档只包含 PDF', chine
   assert.match(pages.map((page: { text: string }) => page.text).join('\n'), /最多超收\s*5%/);
   assert.ok(pages.some((page: { images: number }) => page.images > 0));
   assert.doesNotMatch(pages.map((page: { text: string }) => page.text).join('\n'), /claim_|agreement\.md|\.product-docs/);
-  assert.equal(execFileSync('tar', ['-tzf', join(project, published.archive)], { encoding: 'utf8' }).trim(), 'manual.pdf');
+  assert.equal(execFileSync('tar', ['-tzf', '-'], { encoding: 'utf8', input: readFileSync(join(project, published.archive)) }).trim(), 'manual.pdf');
   assert.equal(cli('artifact', 'decide', 'print', 'approve', 'work').items[0].receipt.references[0].page, 1);
   retain(project, published.entry, 'selection');
 });
