@@ -450,11 +450,14 @@ async function finish(root: string, context: Context, attempt: string, decision?
   for (let pass = 0; pass < 2; pass++) {
     const entries = await checkpoints(root, context);
     const existing = entries.find(item => item.attempt === attempt);
+    const previous = existing ?? entries.at(-1);
     if (existing) {
       requireTask(raw === undefined || digest(raw) === existing.request_digest,
         'TASK_ATTEMPT_CONFLICT', '同一提交编号已有不同的输入，请使用新编号');
-      requireTask(!evaluationPinsChanged(existing.report.evaluation_pins ?? evaluationPins(context.questions), decision?.questions),
-        'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
+    }
+    requireTask(!evaluationPinsChanged(previous?.report.evaluation_pins ?? evaluationPins(context.questions), decision?.questions),
+      'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
+    if (existing) {
       return context.scope.rule_verification ? currentReport(root, context, existing.report) : { ...context, ...existing.report };
     }
     requireTask(context.scope.mode === 'change', 'TASK_READ_ONLY', '只读任务可直接结束');
@@ -564,8 +567,8 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
         pending: [installationPending, ...(latest?.pending ?? context.pending).filter(item => item.code !== installationPending.code)],
         next: next('recover') }));
     }
-    if (decision && latest?.status === 'completed') {
-      requireTask(!evaluationPinsChanged(latest.evaluation_pins ?? evaluationPins(context.questions), decision.questions),
+    if (decision && (context.scope.mode === 'change' || latest?.status === 'completed')) {
+      requireTask(!evaluationPinsChanged(latest?.evaluation_pins ?? evaluationPins(context.questions), decision.questions),
         'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
     }
     const current = await currentReport(root, context, latest);

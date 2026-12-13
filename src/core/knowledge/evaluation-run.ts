@@ -70,6 +70,7 @@ function updateSample(run: Run, command: string, sample: Sample, raw: Record<str
   const blind = blindSample(sample);
   if (command === 'blind') return { ...complete, ...blind };
   if (command === 'flag') {
+    if (sample.flagged) return complete;
     if (sample.verdict || !sample.scenario.critical || sample.first.prediction.level !== 'A') return blocked('EVALUATION_FLAG_INVALID');
     sample.flagged = true;
     return complete;
@@ -98,11 +99,20 @@ function publishable(run: Run, history: Run[], suspended: boolean) {
   const exposed = history.flatMap(item => item.samples);
   const families = new Set(exposed.map(({ scenario: { unit } }) => digest([unit.scenario, unit.phase, unit.conditions])));
   const oldEvidence = new Set(exposed.flatMap(sample => sample.scenario.evidence));
-  const heldOut = ({ scenario: { unit, evidence } }: Sample) => !families.has(digest([unit.scenario, unit.phase, unit.conditions])) &&
-    evidence.every(item => !oldEvidence.has(item));
+  const receipts = new Set(exposed.flatMap(sample => sample.first ? [sample.first.prediction.receipt_digest] : []));
+  const hasFreshReceipt = (sample: Sample) => {
+    const receipt = sample.first?.prediction.receipt_digest;
+    return receipt !== undefined && !receipts.has(receipt) &&
+      !samples.some(other => other !== sample && other.first?.prediction.receipt_digest === receipt);
+  };
+  const heldOut = (sample: Sample) => {
+    const { unit, evidence } = sample.scenario;
+    return hasFreshReceipt(sample) && !families.has(digest([unit.scenario, unit.phase, unit.conditions])) &&
+      evidence.every(item => !oldEvidence.has(item));
+  };
   const failures = exposed.filter(triggersSuspension);
   const replayed = failures.every(failed => samples.some(sample => sample.key === failed.key &&
-    sample.verdict && (sample.scenario.origin === 'injection' ? negative(sample) : sample.verdict.usable)));
+    hasFreshReceipt(sample) && sample.verdict && (sample.scenario.origin === 'injection' ? negative(sample) : sample.verdict.usable)));
   return replayed && samples.some(sample => heldOut(sample) && positive(sample)) &&
     samples.some(sample => heldOut(sample) && negative(sample));
 }
@@ -192,6 +202,9 @@ export async function evaluationCommand(root: string, command: string, confirmed
       }
       if (current?.suspension && current.suspension.digest ===
           digest([ledger.id, run.input_digest, current.suspension.reason])) return blocked('EVALUATION_REPLACEMENT_REQUIRED');
+      if (current?.suspension && ledger.runs.some(item => item.samples.some(sample => sample.flagged && !sample.verdict))) {
+        return blocked('EVALUATION_ADJUDICATION_PENDING');
+      }
       if (knowledgeInstant(run.report.expires_at) <= Date.now() ||
           !publishable(run, ledger.runs.slice(0, -1), Boolean(current?.suspension))) return blocked('EVALUATION_GATE_NOT_MET');
       if (run.report.scope.host && authority.host && digest(run.report.scope.host) !== digest(authority.host)) {
@@ -212,10 +225,19 @@ export async function evaluationCommand(root: string, command: string, confirmed
       return { ...complete, report: run.publication, summary };
     }
 
-    const sample = run.samples.find(item => item.scenario.id === raw.sample);
+    const { revision, ...input } = raw;
+    const historical = Object.hasOwn(raw, 'revision');
+    const selected = historical ? ledger.runs.find(item => item.report.revision === revision) : run;
+    if (!selected || historical && (!(command === 'blind' || command === 'judge') || !current?.suspension || selected === run)) {
+      return blocked('EVALUATION_REVISION_INVALID');
+    }
+    const sample = selected.samples.find(item => item.scenario.id === input.sample);
     if (!sample) return blocked('EVALUATION_SAMPLE_UNKNOWN');
-    if (run.publication) return blocked('EVALUATION_RUN_CLOSED');
-    const result = updateSample(run, command, sample, raw, actor);
+    if (selected.publication || historical && !sample.flagged) return blocked('EVALUATION_RUN_CLOSED');
+    if (command === 'freeze' && sample.scenario.origin === 'feedback' && isPrediction(input) &&
+        ledger.runs.some(item => item.samples.some(other => other !== sample && other.scenario.origin === 'feedback' &&
+          other.first?.prediction.receipt_digest === input.receipt_digest))) return blocked('EVALUATION_FEEDBACK_DUPLICATE');
+    const result = updateSample(selected, command, sample, input, actor);
     if (result.status !== 'completed' || command === 'blind') return result;
     if (triggersSuspension(sample)) {
       await suspend('CRITICAL_EVALUATION_FINDING', sample);

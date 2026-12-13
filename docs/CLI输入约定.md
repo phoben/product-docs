@@ -476,9 +476,9 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 | 动作 | 输入及结果 |
 | --- | --- |
 | `open` | 固定 `id`、递增的 `revision`、`baseline`、`scope`、`risk`、`review_digest`、`benchmark`、`policy`、`adjudicator`、`expires_at` 与 `cases`。基线、范围、风险和版本摘要沿用可信回执格式。范围审核没有旧式评测引用时，使用正式范围审核的摘要关联报告。 |
-| `freeze` | 提交 `sample`、`answer`、`citations`、`level`、`gaps`、`next_action`、`may_rely_on_scope` 和首次回执的 SHA-256 `receipt_digest`。先固定首次结果，重复提交同一份结果可安全重试。 |
-| `blind` | 提交 `{"sample":"用例编号"}`。独立裁定人看到题目、预期行为、独立依据摘要、待评答复和引用。提交答复时避免将等级或直接采用状态写进正文。 |
-| `judge` | 提交 `sample`、`blind_digest`、`usable`、`factual_error`、遗漏项数 `omissions` 和 `defect_detected`。只有注入样本可以登记故障识别。 |
+| `freeze` | 提交 `sample`、`answer`、`citations`、`level`、`gaps`、`next_action`、`may_rely_on_scope` 和单题首次回执的 SHA-256 `receipt_digest`。可以原样重试。更换用例编号或修订后再次提交同一反馈回执，返回 `EVALUATION_FEEDBACK_DUPLICATE`。 |
+| `blind` | 提交 `{"sample":"用例编号"}`。独立裁定人看到题目、预期行为、独立依据摘要、待评答复和引用。提交答复时避免将等级或直接采用状态写进正文。范围仍暂停时，可加 `revision` 读旧修订中已标记的疑似误放。 |
+| `judge` | 提交 `sample`、`blind_digest`、`usable`、`factual_error`、遗漏项数 `omissions` 和 `defect_detected`。只有注入样本可以登记故障识别。判为不可用时可另填 `failure_layers`，从 `knowledge`（建库）、`retrieval`（检索）、`judgment`（判定）、`host`（宿主执行）中选择已查明的原因，可以多选。裁定旧修订的疑似误放时，沿用 `blind` 中的 `revision`。 |
 | `follow-up` | 使用与 `freeze` 相同的输入记录补查后的结果。 |
 | `summary` / `report` | 用 `{}` 读取当前修订，或用 `{"revision":1}` 读取指定修订。`summary` 返回脱敏统计，`report` 另返回发布时的报告快照。采用权限以当前授权文件为准。 |
 | `flag --yes` | 用 `{"sample":"用例编号"}` 暂停疑似关键 A 级误判影响的范围。独立裁定发现关键 A 级误判时也会触发暂停。 |
@@ -486,4 +486,6 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 
 每个 `cases` 条目登记 `id`、`unit`、`question`、`origin`、`critical` 以及独立依据文件的 SHA-256 数组 `evidence`。`unit` 固定业务场景 `scenario`、阶段 `phase`、条件 `conditions` 和预期行为 `expected`。同一单元的改写只计一次。用 `benchmark`、`feedback` 和 `injection` 区分基准题、真实反馈与故障注入。公开汇总保留 A/B/C/D 分层、待裁定、误判、误拦、遗漏、直接采用覆盖和故障识别。比例分母为零时返回 `null`。样本结果适用于登记的试点范围。
 
-试点发布前须裁定全部关键样本，确认关键缺陷没有被放行，并至少有一个完整的 A 级正例和一个被识别的注入反例。暂停后使用新修订复验原题，并加入来自不同场景和独立依据的保留正反例。替代报告发布后，当前范围可重新采用，旧游标须从第一页查询，已完成的旧开发收据需要按当前报告重新核验。源码、运行和交付用途各自核对对应范围。
+试点发布前须裁定全部关键样本，确认关键缺陷没有被放行，并至少有一个完整的 A 级正例和一个被识别的注入反例。尚有疑似误放待裁定时，替代报告发布返回 `EVALUATION_ADJUDICATION_PENDING`。用原修订裁定首次回执，再从新修订提交复验结果。
+
+恢复时复验原题，并用来自不同场景和独立依据的保留正反例通过裁定。原题复验和保留题都须提交新执行产生的单题回执。发布替代报告后，重新查询第一页。若开发任务已固定旧报告，使用新任务编号重新核对当前范围并完成回归。交付材料须重新预览。源码、运行和交付用途各自核对对应范围。

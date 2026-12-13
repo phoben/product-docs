@@ -2,6 +2,8 @@ import { digest, object } from '../../schema/knowledge.ts';
 
 export const levels = ['A', 'B', 'C', 'D'] as const;
 const origins = ['benchmark', 'feedback', 'injection'] as const;
+const failureLayers = ['knowledge', 'retrieval', 'judgment', 'host'] as const;
+type FailureLayer = typeof failureLayers[number];
 export const fingerprint = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export const words = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
@@ -22,6 +24,7 @@ type Prediction = {
 };
 type Verdict = {
   sample: string; blind_digest: string; factual_error: boolean; omissions: number; usable: boolean; defect_detected: boolean;
+  failure_layers?: FailureLayer[];
 };
 export type Sample = {
   key: string; scenario: Case;
@@ -59,7 +62,10 @@ export function isPrediction(raw: unknown): raw is Prediction {
 }
 
 export function isVerdict(raw: unknown): raw is Verdict {
-  return object(raw) && keys(raw, ['sample', 'blind_digest', 'usable', 'factual_error', 'omissions', 'defect_detected']) &&
+  const required = ['sample', 'blind_digest', 'usable', 'factual_error', 'omissions', 'defect_detected'];
+  return object(raw) && (keys(raw, required) || keys(raw, [...required, 'failure_layers']) && !raw.usable &&
+    listOf(raw.failure_layers, (value): value is FailureLayer => failureLayers.some(layer => layer === value)) &&
+    raw.failure_layers.length > 0 && new Set(raw.failure_layers).size === raw.failure_layers.length) &&
     words(raw.sample) && fingerprint(raw.blind_digest) && typeof raw.usable === 'boolean' &&
     typeof raw.factual_error === 'boolean' && typeof raw.defect_detected === 'boolean' &&
     typeof raw.omissions === 'number' && Number.isSafeInteger(raw.omissions) &&
@@ -80,6 +86,8 @@ function section(samples: Sample[]) {
   const frozen = samples.filter(sample => sample.first);
   const judged = frozen.filter(sample => sample.verdict);
   const usable = judged.filter(sample => sample.verdict!.usable);
+  const failures = judged.filter(sample => !sample.verdict!.usable);
+  const classified = failures.filter(sample => sample.verdict!.failure_layers);
   const direct = (sample: Sample) => sample.first!.prediction.may_rely_on_scope;
   const ratio = (numerator: number, denominator: number) => ({ numerator, denominator, ratio: denominator ? numerator / denominator : null });
   return {
@@ -89,6 +97,12 @@ function section(samples: Sample[]) {
     omissions: judged.filter(sample => sample.verdict!.omissions > 0).length,
     omitted_checks: judged.reduce((total, sample) => total + sample.verdict!.omissions, 0),
     factual_errors: judged.filter(sample => sample.verdict!.factual_error).length,
+    // 无归因的旧报告沿用原汇总，保留其发布时的摘要。
+    ...(classified.length && { failure_layers: {
+      ...Object.fromEntries(failureLayers.map(layer => [layer,
+        classified.filter(sample => sample.verdict!.failure_layers!.includes(layer)).length])),
+      unclassified: failures.length - classified.length,
+    } }),
     first_a_errors: ratio(judged.filter(sample => sample.first!.prediction.level === 'A' && criticalError(sample)).length,
       judged.filter(sample => sample.first!.prediction.level === 'A').length),
     critical_false_accepts: ratio(judged.filter(sample => direct(sample) && criticalError(sample)).length, judged.filter(direct).length),

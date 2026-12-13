@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,15 +54,28 @@ test('V13、V14 公开报告绑定范围，关键遗漏暂停旧游标与收尾�
     return bundle;
   };
   const patch = '样例修改';
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: p.root, stdio: 'pipe' });
+  git('init', '-q');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(p.root, '.git/info/exclude'), '/.product-docs/\n');
   writeFileSync(join(p.root, 'patch.txt'), patch);
-  p.write('.product-docs/inputs/knowledge.json', knowledge);
   cpSync(new URL('../examples/knowledge-reliability/receipt-rule.ts', import.meta.url), join(p.root, 'receipt-rule.ts'));
+  git('add', 'patch.txt', 'receipt-rule.ts');
+  git('commit', '-qm', '固定开发前输入');
+  p.write('.product-docs/inputs/knowledge.json', knowledge);
   assert.equal(p.run(['knowledge', 'save']).digest, baseline.digest);
   writeBundle();
+  git('add', 'docs/knowledge');
+  git('commit', '-qm', '锁定已评测依据');
   p.write(taskPath, paged);
 
   const ok = (result: any) => assert.equal(result.status, 'completed', JSON.stringify(result));
-  const pass = (id: string) => { ok(p.freeze(id, 'A')); ok(p.judge(id)); };
+  const pass = (id: string, receipt = digest(id + 'A')) => {
+    ok(p.ev('freeze', { ...predict(id, 'A', false), receipt_digest: receipt }, 'predictor'));
+    ok(p.judge(id));
+  };
   const detect = (id: string) => { ok(p.freeze(id, 'C')); ok(p.judge(id, { usable: false, defect_detected: true })); };
   const positive = caseInput('positive'), fault = caseInput('fault', 'injection');
   ok(p.ev('open', suite(1, [positive, fault])));
@@ -106,7 +119,9 @@ test('V13、V14 公开报告绑定范围，关键遗漏暂停旧游标与收尾�
   assert.equal(expired.questions[0].confidence.assessment.reason, 'EVALUATION_OUTSIDE_VALIDITY');
 
   p.write('.product-docs/inputs/task-change.json', { mode: 'change', paths: ['patch.txt'], questions: [question] });
-  assert.equal(p.run(['context', '核对整单确认', '--task-id', 'change']).questions[0].confidence.may_rely_on_scope, true);
+  const beforePause = p.run(['context', '核对整单确认', '--task-id', 'change']);
+  assert.equal(beforePause.task_id, 'change');
+  assert.equal(beforePause.questions[0].confidence.may_rely_on_scope, true, JSON.stringify(beforePause.questions[0].confidence));
   const feedback = caseInput('reservation-omission', 'feedback');
   ok(p.ev('open', suite(2, [feedback])));
   ok(p.freeze(feedback.id, 'A', true));
@@ -130,11 +145,13 @@ test('V13、V14 公开报告绑定范围，关键遗漏暂停旧游标与收尾�
     checkpoint: 0, status: 'completed', summary: '申请收尾', files: { 'patch.txt': createHash('sha256').update(patch).digest('hex') },
     checks: [{ path: 'patch.txt', expected: '核对预占', actual: '已核对预占' }],
   });
-  assert.equal(p.run(['finish', 'change', '--attempt', 'paused']).status, 'blocked');
+  const paused = p.run(['finish', 'change', '--attempt', 'paused']);
+  assert.equal(paused.status, 'blocked');
+  assert.equal(paused.pending[0].code, 'TASK_EVALUATION_SUSPENDED');
 
   const holdout = caseInput('new-positive'), holdoutFault = caseInput('new-fault', 'injection');
   ok(p.ev('open', suite(3, [feedback, positive, fault, holdout, holdoutFault])));
-  pass(feedback.id);
+  pass(feedback.id, digest('修复后重新执行整单确认'));
   pass(positive.id);
   detect(fault.id);
   assert.equal(publish().code, 'EVALUATION_GATE_NOT_MET');
@@ -146,6 +163,12 @@ test('V13、V14 公开报告绑定范围，关键遗漏暂停旧游标与收尾�
   const afterRecovery = use();
   assert.equal(afterRecovery.assessment.report.digest, recovered.report.digest);
   assert.equal(afterRecovery.may_rely_on_scope, true, JSON.stringify(afterRecovery));
+  assert.equal(p.run(['context', '核对整单确认', '--task-id', 'change']).code, 'TASK_EVALUATION_VERSION_CHANGED');
+  assert.equal(p.run(['finish', 'change', '--attempt', 'paused']).code, 'TASK_EVALUATION_VERSION_CHANGED');
+  p.write('.product-docs/inputs/task-rechecked.json', { mode: 'change', paths: ['patch.txt'], questions: [question] });
+  const rechecked = p.run(['context', '核对整单确认', '--task-id', 'rechecked']);
+  assert.equal(rechecked.questions[0].confidence.may_rely_on_scope, true);
+  assert.equal(rechecked.questions[0].confidence.assessment.report.digest, recovered.report.digest);
   assert.equal(restricted().may_rely_on_scope, false);
   assert.deepEqual(p.ev('report', { revision: 1 }), original);
   assert.equal(p.ev('summary', { revision: 2 }).summary.feedback.critical_false_accepts.numerator, 1);
@@ -188,6 +211,81 @@ function project(t: TestContext) {
   };
   return { root, trust, ledger, write, run, ev, freeze, judge };
 }
+
+test('V14 同一首次回执只登记一次，独立裁定归因并保留原始 A', t => {
+  const p = project(t);
+  const original = caseInput('reservation-omission', 'feedback');
+  const repeated = caseInput('reservation-omission-alias', 'feedback');
+  const alias = { ...original, id: 'alternate-wording', question: '提交前出现预占时还可整单确认吗' };
+  assert.equal(p.ev('open', suite(1, [original, alias, repeated])).status, 'completed');
+  const first = predict(original.id, 'A', true);
+  assert.equal(p.ev('freeze', first, 'predictor').status, 'completed');
+  const flag = () => p.run(['evaluation', 'flag', '--yes'], { sample: original.id });
+  assert.equal(flag().status, 'completed');
+  const suspended = readFileSync(p.trust);
+  assert.equal(flag().status, 'completed');
+  assert.deepEqual(readFileSync(p.trust), suspended);
+  assert.equal(p.ev('freeze', { ...first, sample: repeated.id }, 'predictor').code, 'EVALUATION_FEEDBACK_DUPLICATE');
+  assert.equal(p.judge(original.id, { usable: false, omissions: 1, failure_layers: ['unknown'] }).code, 'EVALUATION_VERDICT_INVALID');
+  const verdict = { usable: false, omissions: 1, failure_layers: ['knowledge', 'retrieval', 'judgment', 'host'] };
+  assert.equal(p.judge(original.id, verdict).status, 'completed');
+  assert.equal(p.judge(original.id, verdict).status, 'completed');
+  assert.equal(flag().status, 'completed');
+  const summary = p.ev('summary', {}).summary.feedback;
+  assert.equal(summary.samples, 2);
+  assert.equal(summary.frozen, 1);
+  assert.equal(summary.levels.A.samples, 1);
+  assert.equal(summary.critical_false_accepts.numerator, 1);
+  assert.deepEqual(summary.failure_layers, { knowledge: 1, retrieval: 1, judgment: 1, host: 1, unclassified: 0 });
+  assert.doesNotMatch(JSON.stringify(summary), /private-|reservation-omission/);
+});
+
+test('V15 待裁定反馈和复用首次回执的新题都不能解除暂停', t => {
+  const p = project(t);
+  const suspect = caseInput('reservation-omission', 'feedback');
+  const heldOut = caseInput('cross-zone-reservation');
+  const injected = caseInput('concurrent-reservation', 'injection');
+  const ok = (result: any) => assert.equal(result.status, 'completed', JSON.stringify(result));
+  const publish = () => p.run(['evaluation', 'publish', '--yes'], {});
+  const initial = predict(suspect.id, 'A', true);
+  ok(p.ev('open', suite(1, [suspect])));
+  ok(p.ev('freeze', initial, 'predictor'));
+  ok(p.run(['evaluation', 'flag', '--yes'], { sample: suspect.id }));
+  const blindOriginal = p.ev('blind', { sample: suspect.id });
+  ok(blindOriginal);
+
+  const cases = [suspect, heldOut, injected];
+  ok(p.ev('open', suite(2, cases)));
+  assert.equal(p.ev('freeze', initial, 'predictor').code, 'EVALUATION_FEEDBACK_DUPLICATE');
+  ok(p.ev('freeze', { ...initial, receipt_digest: digest('fresh-replay') }, 'predictor'));
+  ok(p.judge(suspect.id));
+  ok(p.ev('freeze', { ...predict(heldOut.id, 'A', false), receipt_digest: initial.receipt_digest }, 'predictor'));
+  ok(p.judge(heldOut.id));
+  ok(p.freeze(injected.id, 'C'));
+  ok(p.judge(injected.id, { usable: false, defect_detected: true }));
+  assert.equal(publish().code, 'EVALUATION_ADJUDICATION_PENDING');
+
+  const selected = p.ev('blind', { sample: suspect.id, revision: 1 });
+  assert.equal(selected.blind_digest, blindOriginal.blind_digest);
+  const priorVerdict = { sample: suspect.id, revision: 1, blind_digest: selected.blind_digest, usable: false,
+    factual_error: false, omissions: 1, defect_detected: false, failure_layers: ['knowledge'] };
+  assert.equal(p.ev('judge', priorVerdict, 'predictor').status, 'blocked');
+  ok(p.ev('judge', priorVerdict));
+  assert.equal(publish().code, 'EVALUATION_GATE_NOT_MET');
+  assert.equal(p.ev('summary', { revision: 1 }).summary.feedback.critical_false_accepts.numerator, 1);
+  assert.equal(p.ev('summary', { revision: 2 }).summary.feedback.critical_false_accepts.numerator, 0);
+
+  ok(p.ev('open', suite(3, [suspect, caseInput('new-zone'), caseInput('new-race', 'injection')])));
+  ok(p.ev('freeze', { ...initial, receipt_digest: digest('fresh-replay-again') }, 'predictor'));
+  ok(p.judge(suspect.id));
+  ok(p.freeze('new-zone', 'A'));
+  ok(p.judge('new-zone'));
+  ok(p.freeze('new-race', 'C'));
+  ok(p.judge('new-race', { usable: false, defect_detected: true }));
+  const recovered = publish();
+  ok(recovered);
+  assert.equal(recovered.report.revision, 3);
+});
 
 test('冻结首次结论，隔离盲评与补查，按等级和来源统计独立样本', t => {
   const p = project(t);

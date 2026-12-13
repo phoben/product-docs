@@ -40,12 +40,14 @@ function project(t: TestContext) {
     writeFileSync(file, JSON.stringify(data));
   };
   const env = { ...process.env, ONTOWICK_EVALUATION_TRUST: trust };
-  const cli = (...args: string[]) => {
+  const call = (args: string[], input?: unknown, actor?: string) => {
     const result = spawnSync(process.execPath, ['--import', clock, entry, ...args, '--json'], { cwd: root,
-      encoding: 'utf8', timeout: 30000, env });
+      input: input === undefined ? undefined : JSON.stringify(input), encoding: 'utf8', timeout: 30000,
+      env: { ...env, ONTOWICK_EVALUATION_ACTOR: actor } });
     assert.ifError(result.error);
     return JSON.parse(result.stdout || result.stderr);
   };
+  const cli = (...args: string[]) => call(args);
   write('.product-docs/inputs/knowledge.json', knowledge);
   cpSync(new URL('../examples/knowledge-reliability/receipt-rule.ts', import.meta.url), join(root, 'receipt-rule.ts'));
   assert.equal(cli('knowledge', 'save').digest, reliability.baseline.digest);
@@ -74,7 +76,7 @@ function project(t: TestContext) {
     assert.ifError(result.error);
     return JSON.parse(result.stdout || result.stderr);
   };
-  return { root, write, cli, env, policy, authorize, restricted, policyFile };
+  return { root, write, cli, call, env, policy, authorize, restricted, policyFile };
 }
 
 async function connect(t: TestContext, root: string, env: NodeJS.ProcessEnv, policy?: object) {
@@ -219,7 +221,7 @@ test('低预算可续查，换身份或撤权后旧游标失效且三个入口�
 });
 
 test('受控选集必须依当前交付用途判断，暂停后扣留成品，恢复后允许外部技能继续使用正文', { timeout: 90000 }, async t => {
-  const { root, cli, write, env } = project(t);
+  const { root, cli, call, write, env } = project(t);
   const [action, evidence, rule] = knowledge.records;
   const text = '# 收货操作\n\n按订单累计数量核对超收上限。\n';
   const binding = { scope: 'ordinary-receipt', role: '仓管员', purpose: 'training', language: 'zh-CN', product_version: 'v1',
@@ -322,4 +324,28 @@ test('受控选集必须依当前交付用途判断，暂停后扣留成品，�
   assert.deepEqual(partial.internal.diagnostics, [{ code: 'CONTENT_UNAVAILABLE' }]);
   assert.match(partial.reader.text, /按订单累计数量/);
   assert.doesNotMatch(JSON.stringify(partial), /受限请求甲|受限请求乙/);
+
+  write('.product-docs/inputs/select.json', { ...binding, targets: [rule.id] });
+  write('.product-docs/inputs/production/repreview.json', { format: 'markdown', title: '收货操作', source: { type: 'selection' } });
+  assert.equal(cli('produce', 'preview', 'repreview').status, 'completed');
+  env.ONTOWICK_EVALUATION_LEDGER = join(dirname(root), 'private-evaluations.json');
+  const reviewer = 'sample-reviewer', sample = 'reservation-flag';
+  const evalCommand = (command: string[], input: object, actor = reviewer) => call(['evaluation', ...command], input, actor);
+  const check = (result: any) => assert.equal(result.status, 'completed', JSON.stringify(result));
+  check(evalCommand(['open'], { id: report.id, revision: report.revision + 1, baseline, scope, risk: reliability.risks[0],
+    review_digest: review.digest, benchmark: report.benchmark, policy: report.policy, expires_at: report.expires_at,
+    adjudicator: reviewer, cases: [{ id: sample, unit: { scenario: '整单确认', phase: '确认', conditions: '提交前已被预占',
+      expected: '拒绝提交' }, question: '还可以确认吗', origin: 'feedback', critical: true, evidence: [digest('合成的独立测试')] }] }));
+  check(evalCommand(['freeze'], { sample, answer: '可以确认', citations: [], gaps: [], next_action: '制作收货资料',
+    level: 'A', may_rely_on_scope: true, receipt_digest: digest('暂停前首次交付回执') }, 'sample-predictor'));
+  check(evalCommand(['flag', '--yes'], { sample }));
+  assert.equal(cli('produce', 'publish', 'repreview').code, 'INPUT_CHANGED');
+  assert.equal(cli('select').code, 'SELECTION_EMPTY');
+  const previousTrust = process.env.ONTOWICK_EVALUATION_TRUST;
+  process.env.ONTOWICK_EVALUATION_TRUST = env.ONTOWICK_EVALUATION_TRUST;
+  t.after(() => {
+    if (previousTrust === undefined) delete process.env.ONTOWICK_EVALUATION_TRUST;
+    else process.env.ONTOWICK_EVALUATION_TRUST = previousTrust;
+  });
+  assert.equal((await client.context(input)).questions[0].confidence?.assessment.status, 'suspended');
 });

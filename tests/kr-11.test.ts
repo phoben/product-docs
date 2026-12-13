@@ -250,9 +250,9 @@ test('V14 暂停使旧任务收据和游标失去采用权限，新报告恢复�
   assert.deepEqual(resumed.assessment.report, pin(pause));
   const after = '变更后的合成补丁';
   const sha256 = createHash('sha256').update(after).digest('hex');
-  const finish = (attempt: string) => cli('finish', 'review', '--attempt', attempt);
+  const finish = (attempt: string, taskId = 'review') => cli('finish', taskId, '--attempt', attempt);
   const checks = [{ path: 'patch.txt', expected: '样例断言通过', actual: '样例断言通过' }];
-  const submit = (attempt: string, evidence: object[]) => write(`.product-docs/inputs/task-review.${attempt}.json`, {
+  const submit = (attempt: string, evidence: object[], taskId = 'review') => write(`.product-docs/inputs/task-${taskId}.${attempt}.json`, {
     checkpoint: 0, status: 'completed', summary: '申请验收', files: { 'patch.txt': sha256 }, checks: evidence,
   });
   submit('paused', checks);
@@ -264,12 +264,16 @@ test('V14 暂停使旧任务收据和游标失去采用权限，新报告恢复�
     inputs: { ...evaluated.inputs, digest: digest('新增预占拒绝回归及保留题') } });
   authorize(replacement);
   publish(replacement);
-  write('.product-docs/inputs/task-review.json', { mode: 'change', paths: ['patch.txt'], questions: [question] });
-  const recovered = context();
+  const scope = { mode: 'change', paths: ['patch.txt'], questions: [question] };
+  write('.product-docs/inputs/task-review.json', scope);
+  assert.equal(context().code, 'TASK_EVALUATION_VERSION_CHANGED');
+  assert.equal(finish('paused').code, 'TASK_EVALUATION_VERSION_CHANGED');
+  write('.product-docs/inputs/task-fresh-review.json', scope);
+  const recovered = cli('context', goal, '--task-id', 'fresh-review');
   assert.equal(recovered.questions[0].confidence.may_rely_on_scope, true, JSON.stringify(recovered.questions[0].confidence));
   writeFileSync(join(root, 'patch.txt'), after);
-  submit('unchecked', []);
-  assert.equal(finish('unchecked').status, 'needs_agent');
+  submit('unchecked', [], 'fresh-review');
+  assert.equal(finish('unchecked', 'fresh-review').status, 'needs_agent');
 });
 
 test('V14 线上用途暂停优先，源码用途可继续采用有效结论', t => {
