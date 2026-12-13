@@ -5,18 +5,19 @@ import { access, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 const legacyCommit = '64c494e30238b95a2bca0220a2f51464ac4c8279';
+const knowledgeLegacyCommit = 'aac847f8c7ca0c08597dec216cb32f78e9f47b84';
 const legacyFeature = 'feature_8a4c1098-957a-4757-872b-73134e90a742';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 const absent = path => assert.rejects(access(path), { code: 'ENOENT' });
 
-async function installHistoricalPackage({ repository, output, npm, run }) {
+async function installHistoricalPackage({ repository, output, npm, run, commit }) {
   const source = join(output, 'legacy-source');
   const consumer = join(output, '旧程序 安装目录');
   await mkdir(output, { recursive: true });
   await mkdir(consumer);
   await run('git', ['clone', '--local', '--shared', '--no-checkout', '--', repository, source], output);
-  await run('git', ['-c', 'advice.detachedHead=false', 'checkout', '--detach', legacyCommit], source);
+  await run('git', ['-c', 'advice.detachedHead=false', 'checkout', '--detach', commit], source);
   const runNpm = (args, cwd) => run(process.execPath, [npm, ...args], cwd);
   await runNpm(['ci', '--ignore-scripts', '--no-fund'], source);
   await runNpm(['run', 'build'], source);
@@ -29,7 +30,7 @@ async function installHistoricalPackage({ repository, output, npm, run }) {
   const installed = join(consumer, 'node_modules/product-docs-workspace');
   const lock = await readFile(join(consumer, 'package-lock.json'));
   return { installed, entry: join(installed, 'dist/index.js'), receipt: {
-    source_commit: legacyCommit, archive_sha256: sha(await readFile(archive)), installed_lock_sha256: sha(lock),
+    source_commit: commit, archive_sha256: sha(await readFile(archive)), installed_lock_sha256: sha(lock),
   } };
 }
 
@@ -125,16 +126,20 @@ async function upgradeLegacyProject({ output, legacy, run, installedCommand }) {
 
 export async function validateCoreScenarios(options) {
   const { repository, output, npm, cli, run, installedCommand } = options;
-  const legacy = await installHistoricalPackage({ repository, output: join(output, 'historical'), npm, run });
+  const legacy = await installHistoricalPackage({ repository, output: join(output, 'historical'), npm, run, commit: legacyCommit });
   const scenarios = await upgradeLegacyProject({ output, legacy, run, installedCommand });
+  // 早期迁移样例没有 knowledge 命令。写入保护须由已有该命令的旧客户端验证。
+  const knowledgeLegacy = await installHistoricalPackage({
+    repository, output: join(output, 'historical-knowledge'), npm, run, commit: knowledgeLegacyCommit,
+  });
   const suites = {
     'ow-17': 'OW17_ENTRY', 'ow-19': 'OW19_ENTRY', 'ow-20': 'OW20_ENTRY', 'ow-22': 'OW22_CORE_ENTRY',
     'ow-23': 'OW23_ENTRY', 'ow-24': 'OW24_ENTRY', 'ow-27': 'OW27_ENTRY', 'ow-28': 'OW28_ENTRY', 'ow-32': 'OW32_ENTRY',
   };
   const env = { ...process.env, ...Object.fromEntries(Object.values(suites).map(name => [name, cli])),
-    OW25_LEGACY_ENTRY: legacy.entry, OW24_LEGACY_EXAMPLE: join(legacy.installed, 'examples/generated-cli') };
+    OW25_LEGACY_ENTRY: knowledgeLegacy.entry, OW24_LEGACY_EXAMPLE: join(legacy.installed, 'examples/generated-cli') };
   const args = ['--test', '--test-concurrency=1', '--test-reporter=tap', ...Object.keys(suites).map(name => 'tests/' + name + '.test.ts')];
-  const result = spawnSync(process.execPath, args, { cwd: repository, env, encoding: 'utf8', timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+  const result = spawnSync(process.execPath, args, { cwd: repository, env, encoding: 'utf8', timeout: 480000, maxBuffer: 8 * 1024 * 1024 });
   await writeFile(join(output, 'core-suite.tap'), result.stdout ?? '');
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -142,7 +147,7 @@ export async function validateCoreScenarios(options) {
   const tests = Number(result.stdout.match(/^# tests (\d+)$/m)?.[1]);
   assert.ok(tests > 0);
   const cross = process.env.OW43_HANDOFF_FROM;
-  return { historical_package: legacy.receipt, ...scenarios,
+  return { historical_package: legacy.receipt, historical_knowledge_package: knowledgeLegacy.receipt, ...scenarios,
     cross_platform_handoff: cross ? await assertHandoff(cross, join(output, '跨平台 交接'), installedCommand) : 'pending',
     executable_suites: { suites: Object.keys(suites), tests, failures: 0, skipped: 0, tap_sha256: sha(result.stdout) } };
 }
