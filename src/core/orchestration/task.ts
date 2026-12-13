@@ -12,6 +12,7 @@ import { captureWatchManifests, watchSources } from '../sync/reconcile.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
 import { queryLocalKnowledge } from '../query/index.ts';
 import { pageQuestions, queryQuestions, type KnowledgePin, type TaskBudget } from './task-query.ts';
+import { evidenceCapabilityRequired, evidenceMode } from './evidence-mode.ts';
 import { ruleSnapshotDigest, snapshotRuleFiles, verifyRules, type VerificationPlan } from './task-rule-verification.ts';
 import { area, requestPath, isText, windowsDevice, fail, TaskError, requireTask, readJson, knowledgePin, scopeRequest,
   needsEvidenceReview, type Scope } from './task-context.ts';
@@ -124,6 +125,8 @@ async function pinEvidence(root: string, evidence: object[], changes: SourceRevi
 
 async function makeContext(root: string, id: string, goal: string) {
   const { scope, summary } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
+  const mode = evidenceMode();
+  requireTask(mode && (mode !== 'strict' || scope.questions), evidenceCapabilityRequired.code, evidenceCapabilityRequired.message);
   const allowUnpinned = scope.mode === 'read';
   const project = await prepare(root, allowUnpinned);
   const files = await pinFiles(root, scope.paths);
@@ -133,11 +136,19 @@ async function makeContext(root: string, id: string, goal: string) {
     'TASK_RULE_BASELINE_REQUIRED', '请在 Git 工作树根目录准备规则核验');
   const rule_baseline = plan ? await snapshotRuleFiles(root, plan, pinFiles) : undefined;
   const { evidence, source_review, evidenceFiles, ambiguity, index, source_check, questions } = await queryContext(root, scope, project.knowledge);
+  requireTask(!questions?.every(question => question.code === evidenceCapabilityRequired.code),
+    evidenceCapabilityRequired.code, evidenceCapabilityRequired.message);
   requireTask(digest(await prepare(root, allowUnpinned)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
     'TASK_INPUT_CHANGED', '准备期间项目输入已变化，请重试');
   requireTask(!plan || rule_baseline && ruleSnapshotDigest(rule_baseline) === ruleSnapshotDigest(await snapshotRuleFiles(root, plan, pinFiles)),
     'TASK_INPUT_CHANGED', '准备期间规则基线已变化，请重试');
   const pending: Todo[] = [];
+  if (questions?.some(question => question.code === evidenceCapabilityRequired.code)) {
+    pending.push({ code: evidenceCapabilityRequired.code, message: evidenceCapabilityRequired.message });
+  }
+  if (questions && (mode === 'observe' || mode === 'rollback')) {
+    pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: '当前模式须由人工独立复核关键依据。' });
+  }
   if (!evidence.length && !questions?.every(question => question.confidence?.level === 'A' &&
       question.confidence.dimensions.verification === 'not_applicable')) {
     pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
@@ -179,9 +190,17 @@ type Context = Awaited<ReturnType<typeof makeContext>>;
 async function currentQuestionDecision(root: string, context: Pick<Context, 'scope' | 'questions'>, requireAssessment = false) {
   const declared = context.scope.questions;
   const checked = new Set(declared?.filter(question => question.checks).map(question => question.id));
-  if (!declared || !checked.size) return;
+  const mode = evidenceMode();
+  requireTask(mode && (mode !== 'strict' || context.scope.questions), evidenceCapabilityRequired.code, evidenceCapabilityRequired.message);
+  if (!declared || mode === 'compatible' && !checked.size) return;
   const pin = await knowledgePin(root);
   const { questions } = await queryQuestions(root, declared, pin, undefined, context.scope.host);
+  if (questions.some(question => question.code === evidenceCapabilityRequired.code)) {
+    return { questions, pending: { code: evidenceCapabilityRequired.code, message: evidenceCapabilityRequired.message } };
+  }
+  if (mode === 'observe' || mode === 'rollback') {
+    return { questions, pending: { code: 'TASK_EVIDENCE_REVIEW', message: '当前模式须由人工独立复核关键依据。' } };
+  }
   const suspended = questions.find(question => question.confidence?.assessment.status === 'suspended');
   const previous = new Map(context.questions?.map(question => [question.id, question.confidence]));
   const unavailable = questions.find(question => (previous.get(question.id)?.may_rely_on_scope || requireAssessment && checked.has(question.id)) &&
@@ -503,8 +522,11 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     if (decision && decision.pending && recovery !== 'deferred') {
       const latest = (await checkpoints(root, context)).at(-1)?.report;
       const current = context.scope.rule_verification ? await currentReport(root, context, latest) : { ...context, ...latest };
-      return report({ ...current, questions: decision.questions, status: 'blocked',
-        pending: [decision.pending, ...current.pending], next: next('context', context.scope.goal) });
+      const pending = decision.pending;
+      const manualReview = command === 'context' && pending.code === 'TASK_EVIDENCE_REVIEW';
+      return report({ ...current, questions: decision.questions, status: manualReview ? 'needs_agent' : 'blocked',
+        pending: [pending, ...current.pending.filter(item => item.code !== pending.code)],
+        next: next('context', context.scope.goal) });
     }
     const refresh = <T extends object>(value: T) => decision ? { ...value, questions: decision.questions } : value;
     if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt)));

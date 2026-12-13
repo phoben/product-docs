@@ -37,12 +37,13 @@ function project(t: TestContext) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(data));
   };
-  const cli = (...args: string[]) => {
+  const run = (mode: string | undefined, ...args: string[]) => {
     const result = spawnSync(process.execPath, ['--import', clock, entry, ...args, '--json'], { cwd: root,
-      encoding: 'utf8', timeout: 30000, env: { ...process.env, ONTOWICK_EVALUATION_TRUST: trust } });
+      encoding: 'utf8', timeout: 30000, env: { ...process.env, ONTOWICK_EVALUATION_TRUST: trust, ONTOWICK_EVIDENCE_MODE: mode } });
     assert.ifError(result.error);
     return JSON.parse(result.stdout || result.stderr);
   };
+  const cli = (...args: string[]) => run(undefined, ...args);
   const context = (...args: string[]) => cli('context', goal, '--task-id', 'review', ...args);
   const evaluated = seal({ ...reliability.evaluations[0], status: 'validated', adjudicator: '评测内部裁定人', limits: ['评测内部明细'] });
   const reportFile = 'docs/knowledge/reliability/0000000000000001.json';
@@ -64,8 +65,42 @@ function project(t: TestContext) {
   assert.equal(cli('knowledge', 'save').digest, baseline.digest);
   write('.product-docs/inputs/task-review.json', { questions: [question] });
   const bundle = publish();
-  return { root, write, cli, context, publish, authority, authorize, evaluated, pin, reportFile, bundle };
+  return { root, write, cli, run, context, publish, authority, authorize, evaluated, pin, reportFile, bundle };
 }
+
+test('KR-18 观察保留候选结论，严格检查明示缺少能力，回退后重新计算可信范围', t => {
+  const { run, write, authorize } = project(t);
+  authorize();
+  const ask = (mode: string, id = 'review') =>
+    run(mode, 'context', goal, '--task-id', id, '--max-tokens', '10000');
+  assert.deepEqual(run('strict', 'knowledge', 'evidence-mode'), { status: 'completed', protocol: 1, mode: 'strict' });
+  const strict = ask('strict');
+  assert.equal(strict.questions[0].confidence.may_rely_on_scope, true);
+  const stateful = (mode: string) => run(mode, 'context', goal, '--task-id', 'review');
+  assert.equal(stateful('strict').status, 'completed');
+  const resumed = stateful('observe');
+  assert.equal(resumed.status, 'needs_agent');
+  assert.equal(resumed.questions[0].confidence, undefined);
+  assert.deepEqual(stateful('observe').pending, resumed.pending);
+  const observed = ask('observe');
+  assert.deepEqual(observed.results.map((item: { record: { id: string } }) => item.record.id),
+    strict.results.map((item: { record: { id: string } }) => item.record.id));
+  assert.equal(observed.questions[0].observation.level, 'A');
+  assert.equal(observed.questions[0].observation.may_rely_on_scope, false);
+  assert.equal(observed.questions[0].confidence, undefined);
+  const rolledBack = ask('rollback');
+  assert.equal(rolledBack.questions[0].confidence, undefined);
+  assert.equal(rolledBack.questions[0].observation, undefined);
+  assert.equal(rolledBack.status, 'needs_agent');
+  write('.product-docs/inputs/task-legacy.json', { questions: [{ id: 'legacy', text: question.lookup, purpose: 'development' }] });
+  assert.equal(ask('observe', 'legacy').questions[0].observation.level, 'C');
+  assert.equal(ask('strict', 'legacy').code, 'EVIDENCE_CAPABILITY_REQUIRED');
+  assert.equal(ask('future').code, 'EVIDENCE_CAPABILITY_REQUIRED');
+  const restored = ask('strict');
+  assert.equal(restored.status, strict.status);
+  assert.deepEqual(restored.questions, strict.questions);
+  assert.deepEqual(restored.results, strict.results);
+});
 
 test('V13 单靠项目内自报的通过结果无法放行，有授权且当前报告有效才允许 A 直接复用', t => {
   const { context, authorize, evaluated, pin } = project(t);

@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { queryKnowledge, type QueryHost, type QueryRequest } from './core/query/index.ts';
 import { readTaskContext, type TaskContextRequest } from './core/orchestration/task-context.ts';
+export { evidenceCapabilities } from './core/orchestration/evidence-mode.ts';
 import { digest, object } from './schema/knowledge.ts';
 
 export type QueryAuthorization = QueryHost;
@@ -110,10 +111,10 @@ export async function openQuery(options: OpenQueryOptions): Promise<QueryClient>
     },
     async context(request: SdkContextRequest) {
       if (closing) return closed();
-      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor'].includes(key)) ||
+      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'requireEvidenceMode'].includes(key)) ||
           typeof request.taskId !== 'string' || typeof request.goal !== 'string') return invalidRequest();
-      const { taskId, goal, maxTokens, cursor } = request;
-      return tracked(current => readTaskContext(directory, { taskId, goal, maxTokens, cursor }, current));
+      const { taskId, goal, maxTokens, cursor, requireEvidenceMode } = request;
+      return tracked(current => readTaskContext(directory, { taskId, goal, maxTokens, cursor, requireEvidenceMode }, current));
     },
     close() {
       // 共享查询按次关闭索引。等待已接收的请求完成后再清除本会话的密钥副本。

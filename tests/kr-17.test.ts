@@ -103,6 +103,46 @@ async function connect(t: TestContext, root: string, env: NodeJS.ProcessEnv, pol
 const input = { taskId: 'review', goal, maxTokens: 20000 };
 const compare = ({ questions, results, total }: ReturnType<typeof JSON.parse>) => ({ questions, results, total });
 
+test('KR-18 三个入口协商严格模式，缺少能力的范围被扣留且其余范围仍可查询', async t => {
+  const { root, restricted, env, policy, authorize, policyFile, write } = project(t);
+  let current = { ...policy, cursorKey: Buffer.alloc(32), now: () => new Date(at) };
+  const client = await sdk.openQuery({ root, authorization: { ...policy, cursorKey: Buffer.alloc(32), now: () => new Date(at) },
+    refreshAuthorization: async () => current });
+  t.after(() => client.close());
+  const strict = { ...input, requireEvidenceMode: 'strict' as const };
+  assert.equal((await client.context(strict)).code, 'EVIDENCE_CAPABILITY_REQUIRED');
+  const previous = process.env.ONTOWICK_EVIDENCE_MODE;
+  process.env.ONTOWICK_EVIDENCE_MODE = env.ONTOWICK_EVIDENCE_MODE = 'strict';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ONTOWICK_EVIDENCE_MODE;
+    else process.env.ONTOWICK_EVIDENCE_MODE = previous;
+  });
+  const mcp = await connect(t, root, { ...env, ONTOWICK_QUERY_POLICY_FILE: policyFile });
+  const viaCli = () => restricted('--require-evidence-mode', 'strict', '--max-tokens', String(input.maxTokens));
+  const partial = viaCli();
+  assert.equal(partial.status, 'needs_agent');
+  assert.equal(partial.questions[0].confidence.may_rely_on_scope, true);
+  assert.deepEqual(partial.questions[1], { id: 'ONLINE', purpose: 'runtime', status: 'gap', code: 'EVIDENCE_CAPABILITY_REQUIRED' });
+  assert.deepEqual(compare(await client.context(strict)), compare(partial));
+  assert.deepEqual(compare(await mcp(strict)), compare(partial));
+  const denied = { ...policy, permissionVersion: '2', checkReports: [] };
+  current = { ...current, ...denied };
+  authorize(denied);
+  const unavailable = await client.context(strict);
+  assert.equal(unavailable.code, 'EVIDENCE_CAPABILITY_REQUIRED');
+  assert.deepEqual(await mcp(strict), unavailable);
+  assert.deepEqual(viaCli(), unavailable);
+  assert.deepEqual(Object.keys(unavailable).sort(), ['code', 'message', 'status']);
+  const missing = { questions: [{ ...question, checks: { ...question.checks, report: 'missing' } }] };
+  write('.product-docs/inputs/task-review.json', missing);
+  const allowsMissing = { ...policy, permissionVersion: '3', taskContexts: [taskPin(missing)] };
+  current = { ...current, ...allowsMissing };
+  authorize(allowsMissing);
+  assert.deepEqual(await client.context(strict), unavailable);
+  assert.deepEqual(await mcp(strict), unavailable);
+  assert.deepEqual(viaCli(), unavailable);
+});
+
 test('同一时点 CLI、SDK、MCP 的应检项、等级、引用及缺口一致', { timeout: 90000 }, async t => {
   const { root, restricted, env, policy } = project(t);
   const expected = restricted('--max-tokens', String(input.maxTokens));
@@ -235,6 +275,10 @@ test('受控选集必须依当前交付用途判断，暂停后扣留成品，�
   write('.product-docs/inputs/production/manual.json', { format: 'markdown', title: '收货操作', source: { type: 'selection' } });
   cli('produce', 'install');
   assert.equal(cli('produce', 'preview', 'manual').status, 'completed');
+  env.ONTOWICK_EVIDENCE_MODE = 'rollback';
+  assert.equal(cli('select').code, 'SELECTION_EMPTY');
+  assert.equal(cli('produce', 'publish', 'manual').code, 'INPUT_CHANGED');
+  delete env.ONTOWICK_EVIDENCE_MODE;
   allow(seal({ ...report, status: 'suspended' }));
   const blocked = cli('produce', 'publish', 'manual');
   assert.equal(blocked.code, 'INPUT_CHANGED');

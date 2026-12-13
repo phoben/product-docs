@@ -5,6 +5,7 @@ import { readOptional, validSubmissionId } from '../knowledge/transaction.ts';
 import type { QueryHost } from '../query/index.ts';
 import { pageQuestions, queryQuestions, validCheckScope, type KnowledgePin, type Question, type TaskBudget } from './task-query.ts';
 import { isVerificationPlan, type VerificationPlan } from './task-rule-verification.ts';
+import { evidenceCapabilityRequired, evidenceMode } from './evidence-mode.ts';
 
 export const area = (id: string) => '.product-docs/tasks/' + id;
 export const requestPath = (id: string) => '.product-docs/inputs/task-' + id;
@@ -96,9 +97,10 @@ export function needsEvidenceReview(confidence?: QuestionConfidence) {
     confidence.level === 'D' || confidence.level === 'A' && !confidence.may_rely_on_scope);
 }
 
-export type TaskContextRequest = TaskBudget & { taskId: string; goal: string };
+export type TaskContextRequest = TaskBudget & { taskId: string; goal: string; requireEvidenceMode?: 'strict' };
 
-export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor }: TaskContextRequest, host?: QueryHost) {
+export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor, requireEvidenceMode }: TaskContextRequest, host?: QueryHost) {
+  if (requireEvidenceMode !== undefined && (requireEvidenceMode !== 'strict' || evidenceMode() !== 'strict')) return evidenceCapabilityRequired;
   return readQuestionContext(root, taskId, goal, host, { maxTokens, cursor }, Boolean(host));
 }
 
@@ -142,7 +144,9 @@ async function readQuestionContext(root: string, id: string, goal: string, autho
       return fail('TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
     }
     if (requireInputGrant && await pinnedInput() === undefined) return unavailable();
-    return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
+    if (questions?.every(question => question.code === evidenceCapabilityRequired.code)) return evidenceCapabilityRequired;
+    const mode = evidenceMode();
+    return result ?? { status: mode !== 'observe' && mode !== 'rollback' && questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
       !needsEvidenceReview(question.confidence))
       ? 'completed' : 'needs_agent', questions };
   } catch (error) {

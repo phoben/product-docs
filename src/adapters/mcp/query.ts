@@ -34,7 +34,7 @@ export const contextTool = {
   name: 'ontowick_context',
   description: '只读查询当前项目已登记的子问题，按各自用途返回必要检查、引用、缺口、可信等级及续查游标。',
   annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string }, ['taskId', 'goal']),
+  inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string, requireEvidenceMode: { const: 'strict' } }, ['taskId', 'goal']),
 };
 const validContext = ajv.compile<TaskContextRequest>(contextTool.inputSchema);
 export async function queryToolResult(root: string, args: unknown, host?: QueryHost) {

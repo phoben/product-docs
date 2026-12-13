@@ -200,7 +200,9 @@ export async function planMigration(project: string) {
 }
 
 /** 复制原件时复用预检的物理位置，包括 Git 公共目录；位置不进入公开计划。 */
-export async function inspectMigration(project: string, options?: { lockingDependencies?: boolean; recovery?: boolean }) {
+export async function inspectMigration(project: string, options?: {
+  lockingDependencies?: boolean; recovery?: boolean; handoffPaths?: readonly string[];
+}) {
   const root = await canonicalPath(project);
   const findings: Finding[] = [];
   const report: Report = (code, path, message, blocking = true) => {
@@ -219,6 +221,7 @@ export async function inspectMigration(project: string, options?: { lockingDepen
   if (options?.recovery) {
     ignored.add('docs/knowledge/revisions');
     ignored.add('.product-docs/dependencies/project-recovery.lock');
+    for (const path of options.handoffPaths ?? []) ignored.add(path);
   }
   if (options?.lockingDependencies) ignored.add('.product-docs/dependencies/project-write.lock');
   const omitEmpty = ['.product-docs/inputs', '.product-docs/dependencies', '.product-docs'];

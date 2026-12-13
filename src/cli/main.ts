@@ -76,6 +76,7 @@ export async function run(args: string[]) {
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
+      '证据模式：knowledge evidence-mode 查看当前协议及模式。',
       '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
@@ -106,7 +107,7 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
-      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only'], finish: ['--attempt'],
+      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only', '--require-evidence-mode'], finish: ['--attempt'],
       'check-receipt': ['--commit'], review: ['--task-id', '--yes'], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
@@ -220,6 +221,14 @@ export async function run(args: string[]) {
           ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor } : undefined;
         const project = (await projectDirectory(root)).root;
         const taskId = option('--task-id');
+        const requiredMode = option('--require-evidence-mode');
+        if (requiredMode !== undefined) {
+          const { evidenceCapabilityRequired, evidenceMode } = await import('../core/orchestration/evidence-mode.ts');
+          if (requiredMode !== 'strict' || evidenceMode() !== 'strict') {
+            result = evidenceCapabilityRequired;
+            break;
+          }
+        }
         const policy = process.env.ONTOWICK_QUERY_POLICY_FILE;
         if (command === 'context' && policy !== undefined) {
           if (!taskId || rest.length !== 1) throw new Error('授权分题查询须提供任务编号及目标');
@@ -294,7 +303,10 @@ export async function run(args: string[]) {
       case 'knowledge': {
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags([]);
-        if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
+        if (rest[0] === 'evidence-mode' && rest.length === 1) {
+          const { evidenceCapabilities } = await import('../core/orchestration/evidence-mode.ts');
+          result = evidenceCapabilities();
+        } else if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
           const { investigate } = await import('../core/knowledge/investigation.ts');
           result = await investigate(root, rest, readInput);
         } else if (rest[0] === 'replay' && (rest.length === 2 || rest.length === 3)) {
