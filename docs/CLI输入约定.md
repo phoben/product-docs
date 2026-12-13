@@ -130,6 +130,37 @@
 
 开发题可在 `questions` 的对应条目中填写 `checks`，指定已登记的范围报告编号 `report`、起始动作编号 `action`、起始阶段编号 `phase` 和业务条件 `conditions`。有独立清单时，`coverage.not_built` 是尚无规则的检查项数，`coverage.not_fetched` 是已有规则但本轮证据不足的检查项数，`coverage.not_delivered` 是本轮已取到而仍需翻页读取的依据条数。前两项为 `null` 时，需要补查清单或适用范围。受限宿主须另行核发固定到关系包摘要的检查报告授权，规则、引用及原件仍须具有本次记录授权。
 
+### 开发后的业务规则核验
+
+在 Git 工作树根目录、修改代码前，为 `mode: "change"` 的任务填写 `rule_verification`。下面是假设的库位规则示例。准备时从已核对的规则和授权原件登记清单，`authorization` 记录实际授权依据，`required` 标记一定要核验的规则。核心把工作树、当前提交、分支、开发用途、文件摘要和规则清单固定到本次任务。
+
+```json
+{
+  "mode": "change",
+  "rule_verification": {
+    "version": 1,
+    "authorization": "DEMO-15 允许修改选位，保留整单确认约束",
+    "rules": [{
+      "id": "reservation",
+      "required": true,
+      "paths": ["warehouse.mjs"],
+      "intent": "preserve",
+      "risk": "high",
+      "tests": [
+        {"path": "warehouse.test.mjs", "name": "空闲库位允许提交", "kind": "positive"},
+        {"path": "warehouse.test.mjs", "name": "预占库位拒绝提交", "kind": "negative"}
+      ]
+    }]
+  }
+}
+```
+
+- 规则意图可填 `preserve`（保留）、`change`（获准改变）或 `review`（待裁定）。获准变化需要在 `approval.reference` 和 `approval.reason` 记录授权出处及理由，并用新预期做回归。核心核对这些声明与任务输入是否一致，授权原件及测试断言的业务含义仍需人工审查。
+- 收尾时，原必要项一直保留，实际改动命中的其他已登记规则也进入核验。未映射改动留待调查。当前核验使用 Git 可见的工作树文件和登记路径。若出现未登记的新入口，保留原收据，补齐影响范围后用新编号准备。
+- 收尾输入仍使用 `checkpoint`、`status`、`summary`。核心按登记的文件运行 Node.js 24 的原生测试，按文件和顶层用例名记录退出码、测试文件摘要及是否通过、失败、跳过或缺失。只在可信项目运行已审阅的测试。高风险规则要同时有通过的正例和拒绝例。手填 `checks` 可作为说明，逐项规则仍需执行证据。
+- `rule_verification.rules` 分别记录规则保留、获准改变、回归、证据不足和冲突。自动通过时，宿主与真实业务依旧可能待验。需要真实运行验证的规则可填 `runtime_required: true`，此版本保留待验并阻止完成，由独立业务验收保留运行证据。
+- 同一尝试可重复读取。被测代码、测试、分支或固定输入变化后，旧结果标记 `stale`，只能用于追溯。未完成任务使用当前检查点与新尝试编号补测。核验中断且没有正式收据时，可在恢复后重试原尝试。
+
 自动化初始化示例（仅示范格式，不会自动创建执行请求）：
 
 ```json

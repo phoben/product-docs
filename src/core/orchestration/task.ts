@@ -11,6 +11,7 @@ import { canonicalProjectPath } from '../paths.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
 import { queryLocalKnowledge, type QueryHost } from '../query/index.ts';
 import { pageQuestions, queryQuestions, type KnowledgePin, type Question, type TaskBudget } from './task-query.ts';
+import { isVerificationPlan, ruleSnapshotDigest, snapshotRuleFiles, verifyRules, type VerificationPlan } from './task-rule-verification.ts';
 
 const git = promisify(execFile);
 const area = (id: string) => '.product-docs/tasks/' + id;
@@ -24,7 +25,7 @@ type Todo = { code: string; message: string };
 type Next = { action: 'locate' | 'context' | 'finish' | 'recover' | 'decision'; args: string[] };
 type FilePins = Record<string, string | null>;
 type Scope = { goal: string; mode: 'read' | 'change'; paths: string[]; purpose: 'development'; host?: 'codex' | 'claude';
-  questions?: Question[] };
+  questions?: Question[]; rule_verification?: VerificationPlan };
 type Report = { status: Status; pending: Todo[]; next: Next | null; user_summary?: string };
 type Source = ReturnType<typeof sourceLocation>;
 type Basis = Source & { roots?: Source[] };
@@ -124,16 +125,17 @@ async function prepare(root: string, allowUnpinned = false) {
 function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; summary?: string } {
   requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请提供简短的任务目标或已有任务编号');
   const value = raw === undefined ? {} : raw;
-  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions'].includes(key)),
-    'TASK_INPUT_INVALID', '任务输入仅接受模式、用途、宿主、文件范围、简短摘要和子问题');
-  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions } = value;
+  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions', 'rule_verification'].includes(key)),
+    'TASK_INPUT_INVALID', '任务输入包含未支持的字段');
+  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions, rule_verification } = value;
+  const validPath = (path: unknown): path is string => isText(path, 240) && path.split('/').every(part => part
+    && !/[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part) && !windowsDevice.test(part))
+    && !/^\.git(?:\/|$)/i.test(path)
+    && (!/^\.product-docs(?:\/|$)/i.test(path) || path.startsWith(area(id) + '/evidence/'));
   requireTask((mode === 'read' || mode === 'change') && purpose === 'development'
     && (host === undefined || host === 'codex' || host === 'claude')
     && (summary === undefined || isText(summary, 1000)) && Array.isArray(paths) && paths.length <= 32
-    && paths.every(path => isText(path, 240) && path.split('/').every(part => part
-      && !/[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part) && !windowsDevice.test(part))
-      && !/^\.git(?:\/|$)/i.test(path)
-      && (!/^\.product-docs(?:\/|$)/i.test(path) || path.startsWith(area(id) + '/evidence/')))
+    && paths.every(validPath)
     && new Set(paths.map(path => path.toLowerCase())).size === paths.length,
   'TASK_INPUT_INVALID', '任务选项或项目内文件范围无效；本地任务只支持 development 用途');
   requireTask(questions === undefined || Array.isArray(questions) && questions.length > 0 && questions.length <= 32
@@ -155,7 +157,10 @@ function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; s
   'TASK_QUESTIONS_INVALID', '请提供 1 至 32 道包含稳定编号、查询词和用途的子问题');
   requireTask(!questions || new Set(questions.map(item => item.id.toLowerCase())).size === questions.length,
     'TASK_QUESTION_ID_DUPLICATE', '同一任务中的子问题编号不能重复（忽略大小写）');
-  return { scope: { goal: goal.trim(), mode, purpose, paths, ...(host ? { host } : {}), ...(questions ? { questions } : {}) }, summary };
+  requireTask(rule_verification === undefined || mode === 'change' && isVerificationPlan(rule_verification, validPath),
+    'TASK_RULE_PLAN_INVALID', '请在开发前固定授权、至少一条必要规则及其影响路径和测试用例');
+  return { scope: { goal: goal.trim(), mode, purpose, paths, ...(host ? { host } : {}), ...(questions ? { questions } : {}),
+    ...(rule_verification ? { rule_verification } : {}) }, summary };
 }
 
 async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
@@ -199,9 +204,16 @@ async function makeContext(root: string, id: string, goal: string) {
   const allowUnpinned = scope.mode === 'read';
   const project = await prepare(root, allowUnpinned);
   const files = await pinFiles(root, scope.paths);
+  const plan = scope.rule_verification;
+  requireTask(!plan || project.git_head, 'TASK_RULE_BASELINE_REQUIRED', '规则核验需要固定 Git 提交及当前工作树文件');
+  if (plan) requireTask(!(await git('git', ['rev-parse', '--show-prefix'], { cwd: root })).stdout.trim(),
+    'TASK_RULE_BASELINE_REQUIRED', '请在 Git 工作树根目录准备规则核验');
+  const rule_baseline = plan ? await snapshotRuleFiles(root, plan, pinFiles) : undefined;
   const { evidence, source_review, evidenceFiles, ambiguity, index, source_check, questions } = await queryContext(root, scope, project.knowledge);
   requireTask(digest(await prepare(root, allowUnpinned)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
     'TASK_INPUT_CHANGED', '准备期间项目输入已变化，请重试');
+  requireTask(!plan || rule_baseline && ruleSnapshotDigest(rule_baseline) === ruleSnapshotDigest(await snapshotRuleFiles(root, plan, pinFiles)),
+    'TASK_INPUT_CHANGED', '准备期间规则基线已变化，请重试');
   const pending: Todo[] = [];
   if (!evidence.length && !questions?.every(question => question.confidence?.level === 'A' &&
       question.confidence.dimensions.verification === 'not_applicable')) {
@@ -234,7 +246,8 @@ async function makeContext(root: string, id: string, goal: string) {
     ...(summary ? { user_summary: summary } : {}),
   };
   return {
-    ...report, task_id: id, scope, project, inputs: { knowledge: project.knowledge, files, evidence_files: evidenceFiles },
+    ...report, task_id: id, scope, project, inputs: { knowledge: project.knowledge, files, evidence_files: evidenceFiles,
+      ...(rule_baseline ? { rule_baseline } : {}) },
     evidence, source_review, index, ...(source_check ? { source_check } : {}), ...(questions ? { questions } : {}), checkpoint: 0,
   };
 }
@@ -265,13 +278,15 @@ type Submission = { checkpoint: number; status: Status; summary: string; files: 
 type Change = { path: string; before: string | null; after: string | null };
 type FinishReport = Report & {
   checkpoint: number; changes: Change[]; checks: Check[]; separate_pending: string[];
+  rule_verification?: Awaited<ReturnType<typeof verifyRules>>;
 };
 type Entry = { attempt: string; request_digest: string; context_digest: string; report: FinishReport };
 
 async function readContext(root: string, id: string): Promise<Context | undefined> {
   const saved = await readJson(root, area(id) + '/context.json');
   if (saved === undefined) return;
-  requireTask(object(saved) && saved.version === 1 && object(saved.body) && saved.digest === digest(saved.body)
+  requireTask(object(saved) && object(saved.body) && object(saved.body.scope) && saved.digest === digest(saved.body)
+    && saved.version === (saved.body.scope.rule_verification ? 2 : 1)
     && saved.body.task_id === id && object(saved.body.project) && saved.body.project.worktree_id === await worktreePin(root),
   'TASK_RECEIPT_INVALID', '任务收据损坏或不属于当前工作树');
   return saved.body as Context;
@@ -330,14 +345,22 @@ async function observedInputs(root: string, context: Context) {
 }
 
 function independentChanges(context: Context, observed: FilePins, attributed: FilePins) {
-  const baseline = { ...context.inputs.evidence_files, ...context.inputs.files, ...attributed };
-  return Object.keys(baseline).filter(path => baseline[path] !== observed[path]);
+  const baseline = { ...context.inputs.evidence_files, ...context.inputs.files };
+  return Object.keys(baseline).filter(path => (Object.hasOwn(attributed, path) ? attributed[path] : baseline[path]) !== observed[path]);
 }
 
 async function currentReport(root: string, context: Context, latest?: FinishReport) {
   const observed = await observedInputs(root, context);
+  const verification = latest?.rule_verification;
+  const plan = context.scope.rule_verification;
   const attributed = Object.fromEntries((latest?.changes ?? []).map(change => [change.path, change.after]));
   const independent = independentChanges(context, observed.files, attributed);
+  if (verification && plan && (observed.moved || observed.recover || independent.length || verification.node_version !== process.version ||
+    verification.snapshot_digest !== ruleSnapshotDigest(await snapshotRuleFiles(root, plan, pinFiles, context.inputs.rule_baseline)))) {
+    return { ...context, ...latest, status: 'blocked' as const, rule_verification: { ...verification, receipt_state: 'stale' as const },
+      pending: [{ code: 'TASK_RULE_EVIDENCE_STALE', message: '被测代码或固定输入已变化，请重新固定范围并运行核验' }, ...latest.pending],
+      next: observed.recover ? next('recover') : next('context', context.scope.goal) };
+  }
   if (!observed.moved && !observed.recover && !independent.length) return { ...context, ...latest };
   const status = observed.recover || observed.moved ? 'blocked' : 'needs_agent';
   const code = observed.recover ? 'INSTALL_RECOVERY_REQUIRED' : observed.moved ? 'TASK_INPUT_CHANGED' : 'TASK_UNATTRIBUTED_CHANGES';
@@ -354,6 +377,9 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
   const pending: Todo[] = [];
   const changes: Change[] = [];
   const verified: FilePins = Object.create(null);
+  const plan = context.scope.rule_verification;
+  const baseline = context.inputs.rule_baseline;
+  let rule_verification: FinishReport['rule_verification'];
   for (const [path, after] of Object.entries(request.files)) {
     const before = context.inputs.files[path];
     if (observed.files[path] !== after || before === after) {
@@ -361,6 +387,23 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
     } else {
       verified[path] = after;
       changes.push({ path, before, after });
+    }
+  }
+  if (plan && baseline && !observed.recover && !observed.moved) {
+    const snapshot = await snapshotRuleFiles(root, plan, pinFiles, baseline);
+    rule_verification = await verifyRules(root, plan, baseline, snapshot);
+    for (const change of rule_verification.changes) {
+      verified[change.path] = change.after;
+      if (!changes.some(item => item.path === change.path)) changes.push(change);
+    }
+    if (rule_verification.unmapped_paths.length) {
+      pending.push({ code: 'TASK_RULE_IMPACT_UNMAPPED', message: '存在无法归入规则清单的实际改动，请保留原收据并补查影响' });
+    }
+    if (rule_verification.unexpected_test_failures.length) {
+      pending.push({ code: 'TASK_RULE_TEST_RUN_FAILED', message: '有测试文件运行失败，需核对未归入规则的失败或执行环境' });
+    }
+    if (rule_verification.rules.some(rule => rule.outcome !== 'preserved' && rule.outcome !== 'approved_change')) {
+      pending.push({ code: 'TASK_RULE_VERIFICATION_REQUIRED', message: '请逐项处理规则回归、冲突或证据缺口' });
     }
   }
   const separate_pending = independentChanges(context, observed.files, verified);
@@ -374,7 +417,7 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
     action = observed.recover ? next('recover') : next('context', context.scope.goal);
   } else {
     if (separate_pending.length) pending.push({ code: 'TASK_UNATTRIBUTED_CHANGES', message: '存在未归属本任务的相关变化，需单独核对' });
-    if (status === 'completed' && (!checks.length || checks.some(check => check.actual !== check.expected))) {
+    if (status === 'completed' && ((!plan && !checks.length) || checks.some(check => check.actual !== check.expected))) {
       pending.push({ code: 'TASK_VERIFICATION_REQUIRED', message: '须提交可核对的文件摘要、预期和实际结果' });
     }
     if (status === 'completed' && pending.length) status = 'needs_agent';
@@ -383,7 +426,7 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
     if (status !== 'completed') pending.push({ code: 'TASK_' + status.toUpperCase(), message: request.summary });
   }
   return { status, checkpoint: request.checkpoint + 1, changes, checks, separate_pending, pending, next: action,
-    user_summary: request.summary };
+    user_summary: request.summary, ...(rule_verification ? { rule_verification } : {}) };
 }
 
 async function finish(root: string, context: Context, attempt: string) {
@@ -398,7 +441,7 @@ async function finish(root: string, context: Context, attempt: string) {
     if (existing) {
       requireTask(raw === undefined || digest(raw) === existing.request_digest,
         'TASK_ATTEMPT_CONFLICT', '同一提交编号已有不同的输入，请使用新编号');
-      return { ...context, ...existing.report };
+      return context.scope.rule_verification ? currentReport(root, context, existing.report) : { ...context, ...existing.report };
     }
     requireTask(context.scope.mode === 'change', 'TASK_READ_ONLY', '只读任务可直接结束');
     requireTask(raw !== undefined, 'TASK_RESULT_REQUIRED', '缺少任务收尾输入：' + inputPath);
@@ -408,7 +451,11 @@ async function finish(root: string, context: Context, attempt: string) {
     const report = await evaluate(root, context, request);
     const body: Entry = { attempt, request_digest: digest(raw), context_digest, report };
     if (await writeJsonOnce(root, checkpointsPath(id) + '/' + numberName(report.checkpoint),
-      { version: 1, digest: seal(body), body })) return { ...context, ...report };
+      { version: 1, digest: seal(body), body }, report.rule_verification ? async () => {
+        const current = await currentReport(root, context, report);
+        requireTask(current.rule_verification?.receipt_state === 'current' && current.status === report.status,
+          'TASK_RULE_EVIDENCE_STALE', '核验期间工作树已变化，恢复稳定后使用原检查点重试');
+      } : undefined)) return { ...context, ...report };
   }
   return fail('TASK_CHECKPOINT_CONFLICT', '收尾期间检查点已更新，请读回当前任务后接续');
 }
@@ -478,7 +525,8 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
           ? { ...unpinned, status: 'blocked', pending: [installationPending, ...body.pending], next: next('recover') }
           : unpinned);
       }
-      context = await writeJsonOnce(root, area(id) + '/context.json', { version: 1, digest: seal(body), body })
+      context = await writeJsonOnce(root, area(id) + '/context.json',
+        { version: body.scope.rule_verification ? 2 : 1, digest: seal(body), body })
         ? body : await readContext(root, id);
     }
     requireTask(context, 'TASK_NOT_FOUND', '当前工作树没有此任务收据');
@@ -495,8 +543,9 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
     const decision = resumed && await currentQuestionDecision(root, context);
     if (decision && decision.pending && recovery !== 'deferred') {
       const latest = (await checkpoints(root, context)).at(-1)?.report;
-      return report({ ...context, ...latest, questions: decision.questions, status: 'blocked',
-        pending: [decision.pending, ...(latest?.pending ?? context.pending)], next: next('context', context.scope.goal) });
+      const current = context.scope.rule_verification ? await currentReport(root, context, latest) : { ...context, ...latest };
+      return report({ ...current, questions: decision.questions, status: 'blocked',
+        pending: [decision.pending, ...current.pending], next: next('context', context.scope.goal) });
     }
     const refresh = <T extends object>(value: T) => decision ? { ...value, questions: decision.questions } : value;
     if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt)));
