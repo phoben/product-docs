@@ -172,12 +172,25 @@
 
 `inventory.json` 每次只提交一份清单。三份清单都填写范围编号 `scope`（小写字母、数字和连字符）和 `base_digest`（该清单上次的摘要，首次为 `null`）。保存后可从资料目录的 `inventory/` 或 `inventory read` 找回修订。基于过期摘要的写入会停止，现有修订可继续读回。
 
+### 从入口和写入分别调查
+
+用 `run create` 固定业务范围内的原始材料。把同一任务的授权来源分别交给两次调查，入口路线从菜单、动作向实现追踪，写入路线从实际写入、拒绝、事务和测试向调用方反查。两边分别记录原件，调查输入中排除本轮待审知识、评分答案和对方尚未冻结的结果。程序核验固定输入、来源摘要和引用关系。材料是否确实独立、线索归并是否符合业务含义，由审核者按原件抽查。
+
+1. 依次执行 `inventory save entry` 和 `inventory save write`。每次在固定输入填写 `scope, base_digest, run_id, views, clues, unavailable_sources`，可登记实际使用的 `model_versions`。两路都登记完整八个视角。遗留原因用状态 `unreachable`、`uninvestigated` 或 `permission_limited` 表达。确有依据的不适用用 `not_applicable`，同时填写 `reason, recheck, evidence`。其中 `evidence` 包含 `source_id, path, locator`，用固定原文定位。
+2. 每条路线线索填写 `id, view, source_id, path, locator, note, goal, object, action, phase, dimension`。两路编号全局唯一。目标、对象、动作和阶段采用相同的业务名称，归并按这四项核对。维度可填 `entry`（一般入口）、`submit`（提交入口）、`requirement`（需求）、`implementation`（实现）、`persistence`（实际写入）、`rejection`（拒绝）或 `transaction`（事务）。提交入口只在入口路线登记。保存时工具从固定快照获取文件摘要。
+3. 用 `inventory save candidates` 归并。输入包含 `scope, base_digest, routes, reviewer, decisions`。`routes` 的 `entry` 和 `write` 分别填写对应的 `{revision, digest}`。每个决定用线索 `id` 引用已冻结的原件，填处置和理由。同源转述用 `merged`、`into` 和 `derived_from` 归入原件所在的候选。排除项须在决定里加 `recheck`，以该线索的直接原件作为依据。
+4. 随后保存 `expected` 和 `questions`。核对待审知识时，仍运行 `inventory audit`。缺项会回指目标、对象、动作和阶段。提交入口缺写入线索显示 `WRITE_PATH_MISSING`，反查到写入或拒绝却缺提交入口显示 `ENTRY_PATH_MISSING`。
+
+审计中的 `discovery` 保留两路各自的视角。截断按文件计并列出缺失字节区间，不可达按来源和视角分别计，未调查、权限受限及有据不适用按视角记录计数。固定正文丢失时保留应检分母。截断、证据缺失、两路未能对上、无已纳入提交入口或空应检清单都将范围标为 `unproven`；`surveyed` 表示两路调查记录已对齐，业务结论和运行核验另见审计缺项与对应回执。任一路产生新版后，最新审计提示原报告已过期。历史问题集仍可按原修订重放。
+
+### 三份清单与历史格式
+
 - `candidates` 提供 `run_id`、`views`、`clues`、`unavailable_sources`。每项视角用 `{view, status, reason}` 登记，八项分别为 `menu`、`permission`、`interface`、`configuration`、`background`、`test`、`requirement`、`runtime`。状态可填 `inspected`、`not_applicable` 或 `unreachable`。不可达来源用 `{source_id, reason}` 登记，整份来源从未取得时也登记一个稳定的本地编号。
 - 每条 `clue` 填写 `id, view, source_id, path, locator, note, disposition, reason`。用来源内相对文件路径，`locator` 填固定正文内可查到的一段原文。纳入用 `included`，排除用 `excluded`。合并用 `merged` 并用 `into` 指向归并后的候选编号。待业务负责人决定用 `pending`，另填 `owner_question`。由需求、摘要等材料转述的线索可用 `derived_from` 数组链接原始线索编号。
 - `expected` 填写 `candidates_revision` 和 `targets`。每个对象写 `{id, key, kind, clue_id}`，分别是稳定对象编号、业务键、预期类型和纳入候选的编号。一项能力可登记多个应有对象。
 - `questions` 填写 `expected_revision` 和 `questions`。每题写 `id, revision, domain, target_keys, role, prompt, prerequisites, model_versions, expected, required_clues, forbidden_inferences, variants`。适用对象和所需线索分别用业务键及线索编号数组，前置数据、禁止推断及变体为字符串数组，版本为名称到版本号的对象。暂未制定问题时可保存空数组。问题集及其答案只用于验收。
 
-审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按所有登记来源计算，含完全不可达和正文只恢复了部分的来源。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
+审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按登记来源计算。使用旧格式时，正文只恢复了部分的来源延用原不可达统计，调查独立性显示为 `unknown`。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
 
 报告固定三份清单的修订、摘要及当次知识候选的摘要。默认读最新问题集。其引用落后于候选清单或应有对象时，返回 `stale: true`。重现历史报告可指定原问题集修订并提供同一知识候选。若固定任务的正文遗失，审计保留原分母并标出受影响的原件及其派生线索；恢复对应内容摘要后，可用相同输入重跑。
 

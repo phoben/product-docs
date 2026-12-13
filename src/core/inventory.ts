@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { SnapshotFile } from '../adapters/sources/selection.ts';
+import type { ByteRange, SnapshotFile } from '../adapters/sources/selection.ts';
 import { digest, object, validateKnowledge } from '../schema/knowledge.ts';
 import { workflowKinds } from '../schema/workflow.ts';
 import { documentationDirectory } from './config.ts';
@@ -8,13 +8,32 @@ import { canonicalProjectPath } from './paths.ts';
 import { readOptional, validSubmissionId, writeJsonOnce } from './knowledge/transaction.ts';
 import { readRun } from './runs.ts';
 
-const kinds = ['candidates', 'expected', 'questions'] as const;
+const routes = ['entry', 'write'] as const;
+type Route = typeof routes[number];
+const kinds = ['candidates', 'expected', 'questions', ...routes] as const;
 type Kind = typeof kinds[number];
 const views = ['menu', 'permission', 'interface', 'configuration', 'background', 'test', 'requirement', 'runtime'] as const;
 const objectKinds = new Set<string>(['action', 'claim', 'evidence', ...workflowKinds]);
 type Data = Record<string, unknown>;
 type Revision = { schema_version: '1.0'; kind: Kind; scope: string; revision: number; base_digest: string | null; digest: string };
-type Survey = { view: string; status: 'inspected' | 'unreachable' | 'not_applicable'; reason: string };
+type Original = { source_id: string; path: string; locator: string; file_sha256: string };
+const surveyStates = ['inspected', 'unreachable', 'uninvestigated', 'permission_limited', 'not_applicable'] as const;
+type Survey = {
+  view: string; status: typeof surveyStates[number]; reason: string;
+  evidence?: Original; recheck?: string;
+};
+const dimensions = ['entry', 'submit', 'requirement', 'implementation', 'persistence', 'rejection', 'transaction'] as const;
+type RouteClue = Original & {
+  id: string; view: string; note: string; goal: string; object: string; action: string; phase: string;
+  dimension: typeof dimensions[number];
+};
+type Pin = { revision: number; digest: string };
+type Truncation = { source_id: string; path: string; ranges: ByteRange[] };
+type RouteRevision = Revision & {
+  run_id: string; sources: SourcePin[]; views: Survey[]; clues: RouteClue[];
+  unavailable_sources: SourceGap[]; truncated: Truncation[];
+};
+type FrozenClue = Clue & RouteClue & { route: Route };
 export type Clue = {
   id: string; view: string; source_id: string; path: string; locator: string; note: string; reason: string;
   disposition: 'included' | 'merged' | 'excluded' | 'pending';
@@ -26,6 +45,7 @@ type Candidates = Revision & {
   run_id: string; views: Survey[]; clues: Clue[];
   sources: SourcePin[];
   unavailable_sources: SourceGap[];
+  routes?: Record<Route, Pin>;
 };
 export type Target = { id: string; key: string; kind: string; clue_id: string };
 export type QuestionCheck = { judgment: Data; required_clues: string[] };
@@ -56,6 +76,181 @@ function unique(items: Data[], field: string, label: string) {
 
 function hasLocator(file: SnapshotFile | undefined, locator: string) {
   return file?.content?.includes(locator) || file?.segments?.some(segment => segment.content?.includes(locator));
+}
+
+function isRoute(kind: Kind): kind is Route {
+  return kind === 'entry' || kind === 'write';
+}
+
+function onlyFields(value: Data, fields: string, label: string) {
+  const allowed = fields.split(' ');
+  verify(Object.keys(value).every(key => allowed.includes(key)), label + '含有未登记的字段');
+}
+
+function filesBySource(run: Awaited<ReturnType<typeof readRun>>) {
+  return new Map(run.sources.map(source => [source.source_id, new Map(source.files.map(file => [file.path, file]))]));
+}
+
+function sourcePins(run: Awaited<ReturnType<typeof readRun>>) {
+  return (run.task.source_vector ?? []).map(({ origin_uri: _location, ...pin }) => pin);
+}
+
+function knowledgeExport(file: SnapshotFile) {
+  if (!file.content?.trimStart().startsWith('{')) return false;
+  try {
+    const data: unknown = JSON.parse(file.content);
+    return object(data) && data.schema_version === '2.0' &&
+      (Array.isArray(data.records) && Array.isArray(data.inventory) || text(data.kind) && objectKinds.has(data.kind) && text(data.id));
+  } catch { return false; }
+}
+
+function pinOriginal(value: Data, files: ReturnType<typeof filesBySource>): Original {
+  const { source_id, path, locator } = value;
+  verify(text(source_id) && text(path) && text(locator), '须登记独立原件的来源、相对路径和定位文字');
+  const file = files.get(source_id)?.get(path);
+  verify(file && hasLocator(file, locator), '无法在固定文件中找到线索定位文字：' + path);
+  verify(!knowledgeExport(file), '待审知识结论不能作为应检清单的原件');
+  return { source_id, path, locator, file_sha256: file.hash };
+}
+
+async function routeBody(root: string, route: Route, raw: Data) {
+  onlyFields(raw, 'scope base_digest run_id views clues unavailable_sources model_versions', '调查输入');
+  verify(text(raw.run_id), '调查须指定固定来源的任务编号');
+  const models = raw.model_versions;
+  verify(models === undefined || object(models) && Object.values(models).every(text), '须填写调查所用模型的固定版本');
+  const run = await readRun(root, raw.run_id);
+  const files = filesBySource(run);
+  const survey = rows(raw.views, '调查视角');
+  unique(survey, 'view', '调查视角');
+  verify(survey.length === views.length && views.every(view => survey.some(row => row.view === view)),
+    '须逐项说明八个调查视角的结果和理由');
+  const reviewedViews = survey.map(row => {
+    const { view, status, reason, recheck, evidence } = row;
+    onlyFields(row, 'view status reason recheck evidence', '调查视角');
+    verify(text(reason) && surveyStates.some(value => value === status),
+      '视角须填写调查状态和理由');
+    if (status === 'not_applicable') {
+      verify(object(evidence) && text(recheck), '不适用须提供固定原件及复核条件');
+      onlyFields(evidence, 'source_id path locator', '不适用原件');
+      return { view, status, reason, recheck, evidence: pinOriginal(evidence, files) };
+    }
+    verify(evidence === undefined && recheck === undefined, '仅不适用视角填写排除原件和复核条件');
+    return { view, status, reason };
+  }) as Survey[];
+  const clues = rows(raw.clues, '调查线索');
+  unique(clues, 'id', '调查线索');
+  const pinnedClues = clues.map(clue => {
+    onlyFields(clue, 'id view source_id path locator note goal object action phase dimension', '调查线索');
+    const { id, view, note, goal, object: subject, action, phase, dimension } = clue;
+    verify(survey.some(row => row.view === view && row.status === 'inspected') &&
+      [note, goal, subject, action, phase].every(text) && dimensions.some(value => value === dimension),
+    '线索须来自已调查视角，并登记目标、对象、动作、阶段和维度：' + id);
+    verify(route === 'entry' || !['entry', 'submit'].some(value => value === dimension), '入口线索须由入口路线冻结');
+    return { id, view, note, goal, object: subject, action, phase, dimension, ...pinOriginal(clue, files) } as RouteClue;
+  });
+  const unavailable = rows(raw.unavailable_sources, '不可达来源');
+  unique(unavailable, 'source_id', '不可达来源');
+  for (const row of unavailable) {
+    onlyFields(row, 'source_id reason', '不可达来源');
+    verify(text(row.reason), '不可达来源须登记无法调查的理由');
+  }
+  const truncated = run.sources.flatMap(({ source_id, files }) => files.flatMap(({ path, uncovered }) =>
+    uncovered?.length ? [{ source_id, path, ranges: uncovered }] : []));
+  return { run_id: run.run_id, sources: sourcePins(run), views: reviewedViews, clues: pinnedClues,
+    unavailable_sources: unavailable, truncated, model_versions: models ?? {},
+    ...(run.impact_baseline?.checked_at ? { captured_at: run.impact_baseline.checked_at } : {}) };
+}
+
+async function pinnedRoute(root: string, scope: string, route: Route, pin: unknown) {
+  verify(object(pin) && number(pin.revision) && hash(pin.digest), '须固定两路调查的修订号和摘要');
+  onlyFields(pin, 'revision digest', '调查修订');
+  const saved = await readRevision(root, scope, route, pin.revision);
+  verify(saved && pin.digest === saved.digest, '调查修订不存在或摘要不一致：' + route);
+  return saved as RouteRevision;
+}
+
+function phaseKey(clue: RouteClue) {
+  return JSON.stringify([clue.goal, clue.object, clue.action, clue.phase]);
+}
+
+const writeDimensions = new Set(['persistence', 'rejection', 'transaction', 'implementation']);
+
+function unpairedClues(clues: FrozenClue[]) {
+  const dispositions = new Map(clues.map(clue => [clue.id, clue.disposition]));
+  const applicable = clues.filter(clue => dispositions.get(clue.into ?? clue.id) !== 'excluded');
+  const entries = applicable.filter(clue => clue.route === 'entry' && clue.dimension === 'submit');
+  const writes = applicable.filter(clue => clue.route === 'write' && writeDimensions.has(clue.dimension));
+  const direct = (clue: FrozenClue) => !clue.derived_from?.length && dispositions.get(clue.into ?? clue.id) === 'included';
+  const pairs = (items: FrozenClue[]) => {
+    const indexed = new Map<string, Set<string>>();
+    for (const clue of items.filter(direct)) {
+      const phase = phaseKey(clue);
+      const originals = indexed.get(phase) ?? new Set();
+      originals.add(JSON.stringify([clue.file_sha256, clue.locator]));
+      indexed.set(phase, originals);
+    }
+    return indexed;
+  };
+  const missing = (items: FrozenClue[], opposite: ReturnType<typeof pairs>, code: string) =>
+    items.flatMap(clue => {
+      const matches = opposite.get(phaseKey(clue));
+      return matches && matches.size > Number(matches.has(JSON.stringify([clue.file_sha256, clue.locator])))
+        ? [] : [{ clue_id: clue.id, code }];
+    });
+  return {
+    submit_found: entries.some(direct),
+    unpaired: [...missing(entries, pairs(writes), 'WRITE_PATH_MISSING'), ...missing(writes, pairs(entries), 'ENTRY_PATH_MISSING')],
+  };
+}
+
+async function mergeRoutes(root: string, scope: string, raw: Data) {
+  onlyFields(raw, 'scope base_digest routes reviewer decisions', '候选归并');
+  verify(object(raw.routes) && text(raw.reviewer), '须登记两路调查修订和审核者');
+  onlyFields(raw.routes, 'entry write', '调查路线');
+  const [entry, write] = await Promise.all(routes.map(route => pinnedRoute(root, scope, route, (raw.routes as Data)[route])));
+  verify(entry.run_id === write.run_id && digest(entry.sources) === digest(write.sources), '两路调查须使用同一固定任务和来源版本');
+  const indexed = new Map([...entry.clues, ...write.clues].map(clue => [clue.id, clue]));
+  verify(indexed.size === entry.clues.length + write.clues.length, '两路调查线索编号不能重复');
+  const decisions = rows(raw.decisions, '归并决定');
+  unique(decisions, 'id', '归并决定');
+  verify(decisions.length === indexed.size && decisions.every(row => text(row.id) && indexed.has(row.id)), '须逐一处置两路已冻结的线索');
+  for (const row of decisions) {
+    onlyFields(row, 'id reason disposition into owner_question derived_from recheck', '归并决定');
+    const clue = indexed.get(row.id as string)!;
+    const target = indexed.get(row.into as string);
+    verify(row.disposition !== 'merged' || target && phaseKey(target) === phaseKey(clue), '只可归并同一目标、对象、动作和阶段的线索');
+    verify(row.derived_from === undefined || row.disposition === 'merged' && strings(row.derived_from) && row.derived_from.length,
+      '转述须归入原件所在的候选，不能另立应检项');
+    verify(row.disposition === 'excluded' ? text(row.recheck) && row.derived_from === undefined : row.recheck === undefined,
+      '排除须有直接原件、理由及复核条件');
+  }
+  const combinedViews = entry.views.map(view => view.status === 'inspected' ? view : write.views.find(item => item.view === view.view) ?? view);
+  const decisionsById = new Map(decisions.map(row => [row.id, row]));
+  const merged = [...entry.clues.map(clue => ({ ...clue, route: 'entry' })), ...write.clues.map(clue => ({ ...clue, route: 'write' }))]
+    .map(clue => ({ ...clue, ...decisionsById.get(clue.id) })) as FrozenClue[];
+  const unavailable = new Map<string, Set<string>>();
+  for (const gap of [...entry.unavailable_sources, ...write.unavailable_sources]) {
+    const reasons = unavailable.get(gap.source_id) ?? new Set();
+    reasons.add(gap.reason);
+    unavailable.set(gap.source_id, reasons);
+  }
+  const data = await candidatesBody(root, {
+    run_id: entry.run_id, views: combinedViews, clues: merged,
+    unavailable_sources: [...unavailable].map(([source_id, reasons]) => ({ source_id, reason: [...reasons].join('；') })),
+  }, true);
+  verify(digest(data.sources) === digest(entry.sources), '归并任务的来源版本已变化');
+  const originals = originClues(merged);
+  const groups = new Map(merged.map(clue => [clue.id, clue.into ?? clue.id]));
+  const originalGroups = new Map<string, string>();
+  for (const clue of merged) {
+    const group = groups.get(clue.id)!;
+    verify([...originals.get(clue.id)!].every(id => groups.get(id) === group), '转述须归入原件所在的候选：' + clue.id);
+    if (clue.derived_from?.length || clue.disposition === 'excluded') continue;
+    const key = JSON.stringify([phaseKey(clue), clue.file_sha256, clue.locator]);
+    verify(!originalGroups.has(key) || originalGroups.get(key) === group, '同阶段同一原件不能重复登记应检候选：' + clue.id);
+    originalGroups.set(key, group);
+  }
+  return { ...data, routes: raw.routes, reviewer: raw.reviewer };
 }
 
 function originClues(clues: Clue[]) {
@@ -131,15 +326,16 @@ async function pinnedExpected(root: string, scope: string, revision: unknown, pi
   return saved;
 }
 
-async function candidatesBody(root: string, raw: Data) {
+async function candidatesBody(root: string, raw: Data, frozenRoutes = false) {
   verify(text(raw.run_id), '候选清单必须指定固定来源的任务编号');
   const run = await readRun(root, raw.run_id);
   // 盘点记录只携带可移交的固定版本，避免输出本机来源路径和远程地址。
-  const sources = (run.task.source_vector ?? []).map(({ origin_uri: _location, ...pin }) => pin);
+  const sources = sourcePins(run);
   const survey = rows(raw.views, '调查视角');
   unique(survey, 'view', '调查视角');
   verify(views.every(view => survey.some(row => row.view === view)) && survey.every(row =>
-    validSubmissionId(row.view) && text(row.status) && ['inspected', 'unreachable', 'not_applicable'].includes(row.status) && text(row.reason)),
+    validSubmissionId(row.view) && text(row.status) && (frozenRoutes ? surveyStates.some(status => status === row.status) :
+      ['inspected', 'unreachable', 'not_applicable'].includes(row.status)) && text(row.reason)),
   '须逐项说明八个调查视角的结果和理由');
   const unreachable = rows(raw.unavailable_sources, '不可达来源');
   unique(unreachable, 'source_id', '不可达来源');
@@ -147,20 +343,21 @@ async function candidatesBody(root: string, raw: Data) {
   const clues = rows(raw.clues, '候选线索');
   unique(clues, 'id', '候选线索');
   const byId = new Map(clues.map(clue => [clue.id, clue]));
-  const files = new Map(run.sources.map(source => [source.source_id, new Map(source.files.map(file => [file.path, file]))]));
+  const files = filesBySource(run);
   for (const clue of clues) {
     const { id, view, source_id, path, locator, note, reason, disposition, into, owner_question, derived_from } = clue;
     verify(survey.some(row => row.view === view && row.status === 'inspected') &&
       text(source_id) && text(path) && text(locator) && text(note) && text(reason), '线索须有已调查视角、固定来源、定位和处理理由：' + id);
     const info = files.get(source_id)?.get(path);
-    verify(hasLocator(info, locator), '无法在固定文件中找到线索定位文字：' + id);
+    verify(hasLocator(info, locator) && (!frozenRoutes || info?.hash === clue.file_sha256), '无法在固定文件中找到线索定位文字或摘要不一致：' + id);
+    verify(frozenRoutes || !info || !knowledgeExport(info), '待审知识结论不能作为应检清单的原件');
     verify(text(disposition) && ['included', 'merged', 'excluded', 'pending'].includes(disposition), '线索尚未登记处置：' + id);
     verify(disposition === 'merged' ? !!byId.get(into) && into !== id && byId.get(into)?.disposition !== 'merged' : into === undefined,
       '合并线索须指向明确处置的另一条候选：' + id);
     verify(disposition === 'pending' ? text(owner_question) : owner_question === undefined, '只为待确认线索登记业务问题：' + id);
     verify(derived_from === undefined || strings(derived_from) && derived_from.every(key => byId.has(key)), '派生线索须指向登记过的原始线索：' + id);
   }
-  originClues(clues as Clue[]);
+  if (!frozenRoutes) originClues(clues as Clue[]);
   return { run_id: run.run_id, sources, views: survey, clues, unavailable_sources: unreachable };
 }
 
@@ -209,7 +406,12 @@ export async function saveInventory(root: string, kind: string, raw: unknown) {
   const scope = raw.scope;
   const previous = await readRevision(root, scope, kind);
   verify(raw.base_digest === (previous?.digest ?? null), '基础修订已变化，请读回盘点清单后重新核对');
-  const data = kind === 'candidates' ? await candidatesBody(root, raw)
+  if (kind === 'candidates' && raw.routes === undefined) {
+    const frozen = await Promise.all(routes.map(route => readRevision(root, scope, route)));
+    verify(!previous?.routes && !frozen.some(Boolean), '已有调查修订，须归并两路固定线索');
+  }
+  const data = isRoute(kind) ? await routeBody(root, kind, raw)
+    : kind === 'candidates' ? await (raw.routes === undefined ? candidatesBody(root, raw) : mergeRoutes(root, scope, raw))
     : kind === 'expected' ? await expectedBody(root, scope, raw) : await questionsBody(root, scope, raw);
   const body = { schema_version: '1.0', kind, scope, revision: (previous?.revision ?? 0) + 1, base_digest: raw.base_digest, ...data };
   const saved = { ...body, digest: digest(body) };
@@ -222,7 +424,7 @@ export async function saveInventory(root: string, kind: string, raw: unknown) {
 }
 
 export async function readInventory(root: string, kind: string, scope: string, revision?: string) {
-  verify(kindName(kind), '盘点类别必须是 candidates、expected 或 questions');
+  verify(kindName(kind), '盘点类别必须是 entry、write、candidates、expected 或 questions');
   const saved = await readRevision(root, scope, kind, revisionNumber(revision));
   verify(saved, '尚未登记该范围的盘点修订');
   return saved;
@@ -236,12 +438,19 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
   const questions = await readInventory(root, 'questions', scope, revision) as unknown as Questions;
   const expected = await pinnedExpected(root, scope, questions.expected_revision, questions.expected_digest);
   const candidates = await pinnedCandidates(root, scope, expected.candidates_revision, expected.candidates_digest);
+  const frozenRoutes = candidates.routes;
+  const frozen = frozenRoutes && await Promise.all(routes.map(route => pinnedRoute(root, scope, route, frozenRoutes[route])));
+  const cluesById = new Map(candidates.clues.map(clue => [clue.id, clue as Clue & Partial<RouteClue>]));
   let stale = false;
   if (revision === undefined) {
     const [latestCandidates, latestExpected] = await Promise.all([
       readRevision(root, scope, 'candidates'), readRevision(root, scope, 'expected'),
     ]);
     stale = latestCandidates?.digest !== candidates.digest || latestExpected?.digest !== expected.digest;
+    if (frozenRoutes) {
+      const latestRoutes = await Promise.all(routes.map(route => readRevision(root, scope, route)));
+      stale ||= routes.some((route, index) => latestRoutes[index]?.digest !== frozenRoutes[route].digest);
+    }
   }
   verify(object(raw) && raw.schema_version === '2.0' && Array.isArray(raw.records) && Array.isArray(raw.inventory) && Array.isArray(raw.domains),
     '请提供要对账的 2.0 知识候选，空清单也须显式登记');
@@ -267,14 +476,18 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
     else if (!validation.records.has(target.id) || validation.diagnostics.some(issue =>
       issue.target === target.id || issue.target === target.key || issue.affected_claims?.includes(target.id) ||
       issue.location === first.location || issue.location.startsWith(first.location + '/'))) code = 'INVALID_TARGET';
-    return code ? [{ ...target, code }] : [];
+    if (!code) return [];
+    const clue = cluesById.get(target.clue_id);
+    return [{ ...target, code, ...(frozen && clue ? {
+      goal: clue.goal, object: clue.object, action: clue.action, phase: clue.phase,
+    } : {}) }];
   });
   const groups = candidates.clues.filter(clue => clue.disposition !== 'merged').map(clue => ({
     ...clue, merged: candidates.clues.filter(item => item.into === clue.id).map(item => item.id),
   }));
   const originals = originClues(candidates.clues);
   const originalLocations = new Map(candidates.clues.filter(clue => !clue.derived_from?.length)
-    .map(clue => [clue.id, JSON.stringify([clue.source_id, clue.path, clue.locator])]));
+    .map(clue => [clue.id, JSON.stringify([cluesById.get(clue.id)?.file_sha256 ?? [clue.source_id, clue.path], clue.locator])]));
   const pending = groups.filter(item => item.disposition === 'pending');
   const included = groups.filter(item => item.disposition === 'included');
   const missing = new Set(uncovered.map(target => target.clue_id));
@@ -295,18 +508,39 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
         for (const item of run.diagnostics.filter(item => item.code === 'source_content_unavailable' && item.location === source.source_id)) {
           gap(source.source_id, item.file + '：固定正文无法恢复');
         }
-        for (const file of source.files) if (file.uncovered?.length) gap(source.source_id, file.path + '：固定正文只覆盖部分区间');
+        if (!frozen) for (const file of source.files) if (file.uncovered?.length) gap(source.source_id, file.path + '：固定正文只覆盖部分区间');
       }
     }
   } catch {
     for (const source of candidates.sources) gap(source.source_id, '固定任务清单无法取回');
   }
-  const missingOriginals = new Set(candidates.clues.filter(clue => originalLocations.has(clue.id) &&
-    !hasLocator(recoveredFiles.get(clue.source_id)?.get(clue.path), clue.locator)).map(clue => clue.id));
+  function originalAvailable({ source_id, path, locator, file_sha256 }: Omit<Original, 'file_sha256'> & { file_sha256?: string }) {
+    const file = recoveredFiles.get(source_id)?.get(path);
+    return (!file_sha256 || file?.hash === file_sha256) && hasLocator(file, locator);
+  }
+  const missingOriginals = new Set([...cluesById.values()].filter(clue => (frozen || originalLocations.has(clue.id)) &&
+    !originalAvailable(clue)).map(clue => clue.id));
   const unavailable_clues = candidates.clues.flatMap(clue => {
     const missingIds = [...originals.get(clue.id)!].filter(id => missingOriginals.has(id));
+    if (missingOriginals.has(clue.id) && !missingIds.includes(clue.id)) missingIds.push(clue.id);
     return missingIds.length ? [{ id: clue.id, originals: missingIds }] : [];
   });
+  const discovery = frozen ? (() => {
+    const survey = frozen.flatMap(book => book.views.map(view => ({ ...view, route: book.kind })));
+    const truncated = frozen[0].truncated;
+    const omitted = survey.filter(view => view.status === 'uninvestigated');
+    const unreachableViews = survey.filter(view => view.status === 'unreachable');
+    const permissionLimited = survey.filter(view => view.status === 'permission_limited');
+    const notApplicable = survey.filter(view => view.status === 'not_applicable' && view.evidence && originalAvailable(view.evidence));
+    const { submit_found, unpaired } = unpairedClues(candidates.clues as FrozenClue[]);
+    const status = !stale && expected.targets.length > 0 && submit_found && !pending.length && !truncated.length &&
+      !sourceGaps.size && !omitted.length && !unreachableViews.length && !permissionLimited.length && !unpaired.length &&
+      !unavailable_clues.length && !survey.some(view => view.status === 'not_applicable' && !notApplicable.includes(view))
+      ? 'surveyed' : 'unproven';
+    return { status, routes: frozenRoutes, views: survey, truncated, unpaired,
+      counts: { truncated: truncated.length, unreachable: sourceGaps.size, unreachable_views: unreachableViews.length,
+        uninvestigated: omitted.length, permission_limited: permissionLimited.length, not_applicable: notApplicable.length } };
+  })() : { status: 'unknown' };
   return {
     status: 'completed', scope, stale,
     revisions: { candidates: candidates.revision, expected: expected.revision, questions: questions.revision },
@@ -323,6 +557,7 @@ export async function auditInventory(root: string, scope: string, raw: unknown, 
     })),
     unavailable: [...sourceGaps].map(([source_id, reasons]) => ({ source_id, reasons })),
     unavailable_clues,
+    discovery,
     views: candidates.views,
     uncovered,
     business_questions: pending.map(item => ({ id: item.id, question: item.owner_question, reason: item.reason, clues: [item.id, ...item.merged] })),
