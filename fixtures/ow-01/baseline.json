@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "fixture_version": "ow-01-v1",
+  "legacy_commit": "64c494e30238b95a2bca0220a2f51464ac4c8279",
+  "sources": {
+    "web": {
+      "path": "sources/网页 样例",
+      "kind": "git",
+      "original_tree": "64c494e30238b95a2bca0220a2f51464ac4c8279:fixtures/node-web",
+      "version": "a714e22a3e642a0f5b7cf699c0a7ead56458aaa4",
+      "roles": ["employee", "manager", "guest"],
+      "exceptions": ["空内容被拒绝", "员工不可审批", "重复审批被拒绝", "访客不可访问业务接口"]
+    },
+    "cli": {
+      "path": "sources/命令行 样例",
+      "kind": "directory",
+      "version": "64c494e30238b95a2bca0220a2f51464ac4c8279:fixtures/python-cli",
+      "roles": ["employee", "manager", "guest"],
+      "exceptions": ["空内容被拒绝", "员工不可审批", "重复审批被拒绝", "访客不可访问命令"]
+    },
+    "warehouse": {
+      "path": "sources/仓储 脱敏样例",
+      "kind": "directory",
+      "version": "仓储样例-v1",
+      "origin": "按公开规格重建的隔离副本，仓库、角色、订单及回执均为虚构",
+      "roles": ["收货员", "临时审核员"],
+      "exceptions": ["需求与实现上限不同", "累计口径缺失", "B 仓授权范围未核实", "调整上限时新增直送例外"]
+    }
+  },
+  "legacy_packages": {
+    "minimal": "draft-1",
+    "generated-web": "demo-1",
+    "generated-cli": "cli-demo-1",
+    "manual-web": "从 demo-1 保留机器基线，再追加人工核对说明"
+  },
+  "artifacts": {
+    "examples/minimal/media/illustration.svg": "8d2c6c989c9b2a6c40943bebb95fdcb655b19c9e16e4a79213c89eb71b1d9c51",
+    "examples/generated-web/media/asset_0679beae-96fb-435b-9916-6ee8ddf9491a.png": "10bf99c10ccc92f35b1acabe10749bcc63f3ae2b0d7a07aebf0fbb76a3df7095",
+    "docs/validation/remaining/employee-manual.pdf": "cc8ef26f8cf21759653efcdca3c8c35166baa81fed4460698c59a9675a31535d",
+    "docs/validation/remaining/employee-training.pptx": "3c4bbdc61905c4849513456d46a9c65510104090f1ba3754c7319b31561fa792",
+    "docs/validation/remaining/codex-training.webm": "9c2d815a148c2a604234a57b191310b79cb828f33ccbf29d81d16c2dc80bc46b",
+    "docs/validation/remaining/codex-captions.vtt": "c14fd505dee7c0bd1d6d38c2e23a9db8c01698cb5b88606ad50bdea42d5c3b95"
+  }
+}

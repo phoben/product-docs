@@ -25,6 +25,10 @@ test('远程来源固定Git对象可恢复，两次克隆保持来源身份并�
     const second = await createRemoteRun(root,repository,'HEAD');
     assert.equal(second.source.source_id,first.source.source_id);
     assert.notEqual(second.source.snapshot_id,first.source.snapshot_id);
+    await rm(first.source.root, { recursive: true, force: true });
+    const restored = await resumeRun(root, first.run_id);
+    assert.equal(restored.status, 'needs_agent');
+    assert.equal(restored.source.files[0].content, '旧业务条件');
     const impact = await createImpact(root,{fromRun:first.run_id,toRun:second.run_id});
     assert.equal(impact.diff.changes[0].kind,'modified');
     assert.equal(impact.diff.changes[0].path,'app.txt');

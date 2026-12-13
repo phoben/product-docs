@@ -11,8 +11,8 @@ export const SITE_VERSION = '1.6.1';
 const bundleLock = fileURLToPath(new URL('../../third-party/locks/site.txt', import.meta.url));
 export async function siteRecipeHash() { return createHash('sha256').update(await readFile(bundleLock)).digest('hex'); }
 export function sitePython(project: string) { return join(project, '.product-docs/tools/site', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'); }
-function execute(command: string, args: string[]) {
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 180000, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+function execute(command: string, args: string[], timeout = 180000) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
   if (result.error || result.status !== 0) throw new Error(`网页依赖操作失败：${result.error?.message ?? result.stderr}`);
   return result.stdout.trim();
 }
@@ -22,7 +22,7 @@ if os.name=='nt':
  sys.path=[prefix+p if len(p)>2 and p[1]==':' and not p.startswith(prefix) else p for p in sys.path]
 `;
 /** 深层中文项目目录可能超过 Win32 的传统路径长度，模块及包元数据都按扩展路径读取。 */
-export function runSitePython(project: string, args: string[]) {
+export function runSitePython(project: string, args: string[], timeout?: number) {
   // Jinja2 默认用正斜杠拼接文件名，Windows 扩展路径需要规范化；仅替换本进程的公开加载器入口。
   const source = pythonPaths + `if os.name=='nt':
  import jinja2
@@ -45,7 +45,7 @@ export function runSitePython(project: string, args: string[]) {
 import runpy
 sys.argv=['mkdocs',*sys.argv[1:]]
 runpy.run_module('mkdocs',run_name='__main__')`;
-  return execute(sitePython(project), ['-B', '-c', source, ...args]);
+  return execute(sitePython(project), ['-B', '-c', source, ...args], timeout);
 }
 export function siteFilesystemPath(path: string) { return process.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(path) ? '\\\\?\\' + path.replaceAll('/', '\\') : path; }
 /** 核对当前平台适用的全部锁定包，不修改复用的 Python 环境。 */
@@ -53,10 +53,10 @@ export async function probeSiteEnvironment(project: string): Promise<Environment
   return probeSite(project, true);
 }
 /** 历史代按自身封存的锁验证，仅支持经过构建验证的适配器版本。 */
-export async function probeInstalledSiteEnvironment(project: string): Promise<EnvironmentProbe> {
-  return probeSite(project, false);
+export async function probeInstalledSiteEnvironment(project: string, remaining?: () => number): Promise<EnvironmentProbe> {
+  return probeSite(project, false, remaining);
 }
-async function probeSite(project: string, current: boolean): Promise<EnvironmentProbe> {
+async function probeSite(project: string, current: boolean, remaining?: () => number): Promise<EnvironmentProbe> {
   const root = await canonicalProjectPath(project, '.product-docs/tools/site');
   const python = sitePython(project);
   const source = pythonPaths + `import json,sys,importlib.metadata as m
@@ -80,8 +80,8 @@ print(json.dumps({'version':packages.get('mkdocs','missing'),'python':sys.versio
     const lockText = await readFile(installedLock, 'utf8');
     if (current && lockText !== await readFile(bundleLock, 'utf8')) throw new Error('网页环境自身锁与当前配方不一致');
     if (!/^mkdocs==1\.6\.[01](?:\s|$)/m.test(lockText)) throw new Error('网页锁未登记受支持的固定 MkDocs 版本');
-    const details = JSON.parse(execute(python, ['-B', '-c', source, installedLock]));
-    const commandVersion = runSitePython(project, ['--version']).match(/version\s+(\d+\.\d+\.\d+)/)?.[1];
+    const details = JSON.parse(execute(python, ['-B', '-c', source, installedLock], remaining?.()));
+    const commandVersion = runSitePython(project, ['--version'], remaining?.()).match(/version\s+(\d+\.\d+\.\d+)/)?.[1];
     if (commandVersion !== details.version) details.errors.push('mkdocs executable version mismatch');
     details.lock_hash = createHash('sha256').update(lockText).digest('hex');
     return { status: details.errors.length === 0 && (current ? details.version === SITE_VERSION : ['1.6.0', '1.6.1'].includes(details.version)) ? 'ready' : 'blocked', version: details.version, details };

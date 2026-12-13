@@ -19,6 +19,10 @@ export const hosts: Record<HostName, HostDefinition> = {
       'https://code.claude.com/docs/en/skills', 'https://code.claude.com/docs/en/sub-agents', 'https://code.claude.com/docs/en/hooks',
     ] },
 };
+export function currentHost(): HostName | undefined {
+  if (process.env.CLAUDECODE === '1' && !process.env.CODEX_THREAD_ID) return 'claude';
+  if (process.env.CODEX_THREAD_ID && process.env.CLAUDECODE !== '1') return 'codex';
+}
 function definition(host: HostName): HostDefinition {
   if (!Object.hasOwn(hosts, host)) throw new Error('未知宿主');
   return hosts[host];
@@ -50,4 +54,21 @@ export function convertRole(host: HostName, role: StandardRole) {
 export function completionRules(host: HostName) {
   const entry = definition(host);
   return { path: entry.rules, content: '资料任务：使用 pdocs run create、resume、submit 维护真实任务；待处理和受阻任务自动记入检查点，提交校验通过后自动移除。启动或接续时执行 pdocs checkpoint show --json 查询。开发阶段完成且发现有依据的业务影响时，按 .product-docs/checkpoint-guide.md 保存维护建议；无相关变化无需生成建议。同步中断时先执行 pdocs checkpoint recover --json，再继续任务。Hook 只读取已有检查点，未启用时仍使用这些显式命令。\n', hooks_registered: false };
+}
+
+export function knowledgeRules(host: HostName) {
+  return { path: definition(host).rules, content: [
+    '## 项目任务第一步：查询已有知识',
+    '收到新的编码、规划、排障、咨询或制作目标后，第一项工具调用是在当前项目根目录运行 `ontowick context "业务词" --json`。仅装在项目内、命令不在 PATH 时，用 `npm exec --offline --no -- ontowick context "业务词" --json`；后续命令沿用这个入口。把引号内换成需求中一个简短、连续的业务词或对象名。先读查询结果，再列目录、打开源码或拟定方案。无命中时换一个短词补查，仍无结果就查已有授权的原始依据。只在授权内保存有依据的知识，无法核实的明确未知。',
+    '只需在原交接中提醒已登记作品且已获本地提醒授权时，首查后的下一步是 `ontowick flow status --json`，读回原清单编号后直接运行 `ontowick flow close <编号> --artifacts --json`。收尾会检查作品影响并生成提醒，不写提醒草稿。即使首查显示待复核，也只保留源码复核待办，不认领或提交它。只展示返回的 notifications，空数组静默。只读调查使用 `ontowick impact --artifacts --json`。',
+    '产品资料由 Product Docs 管理。沿引用核对适用范围、时效和冲突，同一目标复用结果。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，修改后用 `ontowick finish <任务编号> --attempt <提交编号> --json` 收尾。Git 版本无法固定时，保留写任务和收尾待办。',
+    '查询和构建会自动尝试安全恢复。恢复受阻时沿用已返回的依据和有效成品，继续不受影响的工作；需要用户核实接入冲突、补充权限或批准新增环境时，只说明受影响的操作及所需决定。',
+    '开发任务首查和改动后都查复核状态。首查出现 RECONCILE_REQUIRED 时直接运行 `ontowick review status --json`，不重复执行同一查询。只读会话停在状态查询。状态为 pending 且有授权时，Codex 用 `ontowick review claim codex --json`，Claude Code 用 `ontowick review claim claude --json`。只在返回本次认领的 token 时提交。核对新旧原件后，在回执指定的 input 写入 JSON（源码结论用 disposition、reason 和 runtime: null），运行 `ontowick review submit <复核编号> <令牌> --json`，复查状态一次。运行核验按 `.product-docs/inputs/README.md` 提交实际观察；环境或版本不可用时保留待办。复核收据不等同于正式采纳新知识；没有令牌、来源无法固定或恢复受阻时，继续能独立完成的工作，并保留待办。',
+    '交付正式作品或受托维护已有作品时，按 `.product-docs/inputs/README.md` 的「通用制品登记」准备同批请求，先用 `ontowick artifact plan <批次> --json` 查重。仅在返回 question 时一次询问，说明会保存什么、规则变化时能提醒复核到哪里，并允许部分同意。用户决定后用 `ontowick artifact decide` 记录。交付无需等待答复，沉默不登记，临时预览跳过，提示和收据留在会话里。查看哪些作品需复核用 `ontowick impact --artifacts --json`。',
+    '只有用户明确要求登记或补登某件作品，才能在计划里填 register: true。用户只说「接手维护」「正式交付」「直接处理交接」或确认业务关联时，先省略 register，让项目偏好决定。返回 manual 时继续交付，本轮不登记也不询问。',
+    '## 用自然语言分流任务',
+    '用户说切换模式、暂停、继续、看进度或查看变化时，沿用当前分流编号，按 `.product-docs/inputs/README.md` 的「Agent 任务分流」调用 flow。新会话先读 `ontowick flow status --json` 找回原清单。长任务启动时保存完整清单和本轮预算。默认自动模式只给结果、重要影响和必要决定；协作模式增加业务差异和可选审核；专业模式可展示命令、依据及检查记录。模式只调整沟通，宿主原授权、质量条件和项目偏好继续生效。技术参数由 Agent 填写。',
+    '用户插入急件时先查新目标，再在安全断点记录实际进展；已有同范围工作复用原检查点。在原分流执行 `flow interrupt <编号>` 后立即 `flow take <编号>`，完成领取项的核验后用 `flow record <编号>` 写回结果，再用 `flow take <编号>` 接回原清单。两次 take 都直接调用。interrupt 和 record 读取 `.product-docs/inputs/flow-<编号>.json`：登记急件写最新 revision、急件 id、goal、paths（只读为 []）；保存结果写最新 revision、活动项 id、checkpoint、done。已有急件直接领取，无需再次登记。回到原项先核对已有收据和当前依据。预算不足时保留原清单与断点，自动接续不重开预算。只读、费用、外传、安装、发布和业务写入均沿用已有授权。',
+    '常规保存、同步成功和无业务影响的变化静默处理。开发任务仍须执行已授权的源码复核，已登记作品的影响可用 `flow close <编号> --artifacts` 一次收尾。业务约定与实现冲突时，核对双方依据，仅把未决的业务事项放进 flow question，集中展示 flow ask 返回的问题、每个选项的实际后果和建议。用户明确答复后登记，等待期间继续独立工作。没有答复保持待定，旧答案只用于相同版本和决定范围。',
+  ].join('\n\n') + '\n' };
 }

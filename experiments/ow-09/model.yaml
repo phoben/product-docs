@@ -1,0 +1,136 @@
+id: https://example.invalid/ontowick/ow09
+name: OW09
+prefixes:
+  linkml: https://w3id.org/linkml/
+  trial: https://example.invalid/ontowick/ow09/
+imports:
+  - linkml:types
+default_prefix: trial
+default_range: string
+
+enums:
+  ClaimKind:
+    permissible_values:
+      claim:
+  Unit:
+    permissible_values:
+      percent:
+      ratio:
+  Lifecycle:
+    permissible_values:
+      active:
+      retired:
+
+classes:
+  Dataset:
+    tree_root: true
+    attributes:
+      source_version:
+        required: true
+      rules:
+        range: Claim
+        multivalued: true
+        inlined_as_list: true
+      evidence:
+        range: Evidence
+        multivalued: true
+        inlined_as_list: true
+      authorizations:
+        range: Authorization
+        multivalued: true
+        inlined_as_list: true
+  ScopedRecord:
+    abstract: true
+    attributes:
+      warehouse:
+        required: true
+        pattern: '^.+$'
+  Claim:
+    is_a: ScopedRecord
+    attributes:
+      key:
+        required: true
+      kind:
+        range: ClaimKind
+        required: true
+      perspective:
+        required: true
+      valid_from:
+        range: date
+        required: true
+      valid_until_exclusive:
+        range: date
+        required: true
+      value:
+        range: Ratio
+        required: true
+        inlined: true
+      evidence_ids:
+        multivalued: true
+        required: true
+        minimum_cardinality: 1
+  Ratio:
+    attributes:
+      amount:
+        required: true
+        pattern: '^[0-9]{1,64}(\.[0-9]{1,64})?$'
+      unit:
+        range: Unit
+        required: true
+      base:
+        required: true
+        pattern: '^.+$'
+  Evidence:
+    attributes:
+      id:
+        required: true
+      source_version:
+        required: true
+      locator:
+        required: true
+      excerpt:
+        required: true
+  Authorization:
+    is_a: ScopedRecord
+    attributes:
+      id:
+        required: true
+      kind:
+        equals_string: authorization
+        required: true
+      schema_version:
+        equals_string: '2.0'
+        required: true
+      lifecycle:
+        range: Lifecycle
+        required: true
+        ifabsent: string(active)
+      name:
+        required: true
+      revision:
+        range: integer
+        required: true
+        minimum_value: 1
+        maximum_value: 9007199254740991
+      role_id:
+        required: true
+      subject:
+        required: true
+      action_ids:
+        multivalued: true
+        required: true
+        minimum_cardinality: 1
+      valid_time:
+        range: Interval
+        required: true
+        inlined: true
+      revoked_at:
+        range: datetime
+  Interval:
+    attributes:
+      from:
+        range: datetime
+        required: true
+      to:
+        range: datetime
+        required: true

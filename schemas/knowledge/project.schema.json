@@ -1,0 +1,184 @@
+{
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$" },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "identity": { "type": "string", "pattern": "^[a-z][a-z0-9_]*_[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$" },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "name": { "type": "string", "minLength": 1 },
+    "versions": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/version" } },
+    "whole": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "names": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
+    "dimensions": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/identifier" },
+      "additionalProperties": { "$ref": "#/$defs/names" }
+    },
+    "predicate": {
+      "type": "object",
+      "required": ["id", "subject_kind", "range", "cardinality", "qualifiers"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$" },
+        "subject_kind": { "const": "action" },
+        "range": { "enum": ["ratio", "boolean"] },
+        "cardinality": {
+          "type": "object",
+          "required": ["min", "max"],
+          "additionalProperties": false,
+          "properties": { "min": { "const": 1 }, "max": { "const": 1 } }
+        },
+        "units": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["percent", "ratio"] } },
+        "bases": { "$ref": "#/$defs/names" },
+        "calculation": { "$ref": "#/$defs/dimensions" },
+        "qualifiers": { "$ref": "#/$defs/dimensions" }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "range": { "const": "ratio" } } },
+      "then": { "required": ["units", "bases", "calculation"] },
+      "else": { "not": { "anyOf": [{ "required": ["units"] }, { "required": ["bases"] }, { "required": ["calculation"] }] } }
+    },
+    "domain": {
+      "type": "object",
+      "required": ["namespace", "version", "requires", "predicates"],
+      "properties": {
+        "namespace": { "$ref": "#/$defs/identifier" },
+        "version": { "$ref": "#/$defs/version" },
+        "requires": { "$ref": "#/$defs/versions" },
+        "predicates": { "type": "array", "items": { "$ref": "#/$defs/predicate" } }
+      },
+      "additionalProperties": false
+    },
+    "instant": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,3})?(?:Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "interval": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": { "$ref": "#/$defs/instant" },
+        "to": { "anyOf": [{ "$ref": "#/$defs/instant" }, { "type": "null" }] }
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": ["schema_version", "kind", "id", "name", "revision", "lifecycle"],
+      "properties": {
+        "schema_version": { "const": "2.0" },
+        "kind": { "enum": ["action", "claim", "evidence", "role", "authorization", "operation_event", "workflow_state", "workflow", "feature", "term"] },
+        "id": { "$ref": "#/$defs/identity" },
+        "name": { "$ref": "#/$defs/name" },
+        "revision": { "$ref": "#/$defs/whole" },
+        "lifecycle": { "enum": ["active", "retired"] }
+      }
+    },
+    "navigation": {
+      "type": "object",
+      "required": ["domain"],
+      "properties": {
+        "domain": { "$ref": "#/$defs/identifier" },
+        "aliases": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["name", "confirmed"], "additionalProperties": false,
+            "properties": { "name": { "$ref": "#/$defs/name" }, "confirmed": { "type": "boolean" } }
+          }
+        },
+        "related_ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "references": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["relation", "target"], "additionalProperties": false,
+            "properties": {
+              "relation": { "enum": ["uses", "documents"] },
+              "target": { "$ref": "#/$defs/identity" }
+            }
+          }
+        },
+        "description": { "type": "string" }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "required": ["key", "subject", "predicate", "model_versions", "value", "conditions", "perspective", "valid_time", "record_time", "evidence_ids"],
+      "properties": {
+        "key": { "$ref": "#/$defs/name" },
+        "subject": { "$ref": "#/$defs/identity" },
+        "predicate": { "$ref": "#/$defs/name" },
+        "model_versions": { "$ref": "#/$defs/versions" },
+        "conditions": { "type": "object" },
+        "perspective": { "enum": ["required", "implemented", "observed"] },
+        "valid_time": {
+          "oneOf": [
+            { "$ref": "#/$defs/interval", "not": { "type": "object", "required": ["state"] } },
+            {
+              "type": "object",
+              "required": ["state"],
+              "properties": { "state": { "const": "unknown" } },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "record_time": { "$ref": "#/$defs/interval" },
+        "evidence_ids": { "$ref": "#/$defs/names" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["source_id", "source_version", "path", "locator", "sha256", "supports", "collected_at", "method"],
+      "properties": {
+        "source_id": { "$ref": "#/$defs/name" },
+        "source_version": { "$ref": "#/$defs/name" },
+        "path": { "type": "string", "pattern": "^(?!/|[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$" },
+        "locator": { "$ref": "#/$defs/name" },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "supports": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "refutes": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } },
+        "perspective": { "enum": ["required", "implemented", "observed"] },
+        "derived_from": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["id", "revision"], "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/identity" },
+              "revision": { "$ref": "#/$defs/whole" }
+            }
+          }
+        },
+        "collected_at": { "$ref": "#/$defs/instant" },
+        "method": { "$ref": "#/$defs/name" },
+        "collector": { "$ref": "#/$defs/name" }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["schema_version", "project_id", "domains", "inventory", "records"],
+      "properties": {
+        "schema_version": { "const": "2.0" },
+        "project_id": { "type": "string", "pattern": "^project_", "allOf": [{ "$ref": "#/$defs/identity" }] },
+        "domains": { "type": "array" },
+        "inventory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "key", "kind"],
+            "properties": {
+              "id": { "$ref": "#/$defs/identity" },
+              "key": { "$ref": "#/$defs/name" },
+              "kind": { "const": "claim" }
+            }
+          }
+        },
+        "records": { "type": "array" }
+      }
+    },
+    "ratio": {
+      "type": "object",
+      "required": ["amount", "unit", "base"],
+      "properties": {
+        "amount": { "type": "string", "pattern": "^[0-9]{1,64}(?:\\.[0-9]{1,64})?$" },
+        "unit": { "type": "string" },
+        "base": { "$ref": "#/$defs/name" }
+      }
+    }
+  }
+}

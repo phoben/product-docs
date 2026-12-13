@@ -1,0 +1,14 @@
+{
+  "name": "@ontowick/manual-slides",
+  "version": "1.0.0",
+  "description": "独立制作可编辑的岗位培训课件",
+  "license": "MIT",
+  "type": "module",
+  "files": ["SKILL.md", "制作检查.md", "make.mjs", "deck.mjs", "inspect.mjs"],
+  "engines": { "node": ">=24 <25" },
+  "dependencies": {
+    "@xmldom/xmldom": "0.9.12",
+    "jszip": "3.10.2",
+    "pptxgenjs": "4.0.1"
+  }
+}

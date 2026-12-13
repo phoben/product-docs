@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "title": "员工提交采购申请",
+  "role": "员工",
+  "scenes": [
+    { "step": "open", "phase": "入口", "kind": "screenshot", "media": "entry.png", "seconds": 2, "caption": "打开申请工作台，确认当前是员工角色。" },
+    { "step": "submit", "phase": "动作", "kind": "recording", "media": "submit.webm", "seconds": 5, "caption": "填写申请内容，点击「提交申请」。" },
+    { "step": "result", "phase": "结果", "kind": "screenshot", "media": "result.png", "seconds": 4, "caption": "看到「提交成功」和「待审批」，下一步交给主管。" }
+  ]
+}

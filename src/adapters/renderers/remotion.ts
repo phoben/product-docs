@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import { stat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePackage } from '../../schema/index.ts';
-import { remotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
+import { rawRemotionRuntimePath, resolveRemotionLicenseUse, probeInstalledRemotionEnvironment } from '../../dependencies/remotion.ts';
+import { resolveRuntimeProject } from '../../dependencies/runtime.ts';
 import { plainMarkdown, publicationDirectory, webVttText } from './common.ts';
 import { canonicalProjectPath } from '../../core/paths.ts';
 import type { Storyboard } from './video.ts';
@@ -41,13 +42,13 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   if (storyboard.schema_version !== '1.0' || !storyboard.title || !storyboard.audience?.length || !storyboard.scenes?.length || storyboard.scenes.length > 100) throw new Error('Remotion 分镜需要版本、标题、受众和1至100个场景');
   const checked = await validatePackage(packageDirectory);
   if (!checked.valid) throw new Error('资料校验失败，不能制作 Remotion 视频');
-  const runtime = await remotionRuntimePath(project);
+  const { root: runtimeProject, recovery } = await resolveRuntimeProject(project, 'remotion');
+  const runtime = await rawRemotionRuntimePath(runtimeProject);
   let prepared;
   try { prepared = JSON.parse(await readFile(join(runtime, 'prepared.json'), 'utf8')); }
   catch { throw new Error('Remotion 尚未准备，请先执行 pdocs deps prepare video'); }
   const licenseUse = resolveRemotionLicenseUse(undefined, prepared);
   if (licenseUse === 'unconfirmed') throw new Error('尚未声明 Remotion 使用情境，请执行 deps prepare video --license-use individual-research 或 commercial-licensed；程序不会代为确认商业许可');
-  const runtimeProject = join(runtime, '../../..');
   const selectedRuntime = await probeInstalledRemotionEnvironment(runtimeProject);
   if (selectedRuntime.status !== 'ready') throw new Error(`Remotion 运行时未通过组合探测：${JSON.stringify(selectedRuntime.details)}`);
   const browserExecutable = options.browserExecutable ?? prepared.browser?.executable;
@@ -101,5 +102,6 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
     runtime_lock_sha256: prepared.package_lock_sha256, official_skill_commit: prepared.official_skill.commit, scenes: storyboard.scenes, audience: storyboard.audience,
     fps: frameRate, duration_in_frames: totalFrames, mode: 'subtitles', license_use: licenseUse, browser: { executable: browserExecutable ?? 'remotion-managed', version: options.browserExecutable ? 'explicit_path' : prepared.browser?.version ?? null, compatibility: 'rendered' } };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
-  return { status: 'completed', output, publication, message: 'Remotion 按固定帧时间轴生成 MP4 和同步字幕，业务依据来自已核验资料。' };
+  return { status: 'completed', output, publication, ...(recovery ? { recovery } : {}),
+    message: 'Remotion 按固定帧时间轴生成 MP4 和同步字幕，业务依据来自已核验资料。' };
 }

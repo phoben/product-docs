@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises';
-import { resolve, join, isAbsolute, dirname } from 'node:path';
+import { resolve, join, isAbsolute, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { hosts, probeHost, convertRole, completionRules, type HostName } from '../adapters/hosts/index.ts';
+import { hosts, probeHost, convertRole, knowledgeRules, type HostName } from '../adapters/hosts/index.ts';
 import { assertCheckpointSettled } from './checkpoint.ts';
 import { inspectEnvironment } from '../dependencies/environments.ts';
 import { sitePython } from '../dependencies/site.ts';
@@ -14,9 +14,15 @@ import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
 const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
-const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
-  ...skillNames.map(name => `${host.skills_directory}/${name}/SKILL.md`),
-  `${host.roles_directory}/feature-discovery.${host.name === 'claude' ? 'md' : 'toml'}`,
+const skillPath = (host: HostName, skill: string, file = 'SKILL.md') => `${hosts[host].skills_directory}/${skill}/${file}`;
+const siteScriptPath = (host: HostName) => skillPath(host, 'manual-site', 'site.mjs');
+const videoSupport = ['make-video.mjs', 'storyboard.example.json', 'review.md'];
+const rolePath = (host: HostName) => `${hosts[host].roles_directory}/feature-discovery.${host === 'claude' ? 'md' : 'toml'}`;
+export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
+  ...skillNames.map(name => skillPath(host.name, name)),
+  siteScriptPath(host.name),
+  ...videoSupport.map(file => skillPath(host.name, 'manual-video', file)),
+  rolePath(host.name),
 ])];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
 const hookRecoveryFiles = ['codex', 'claude'].flatMap(name => [`.product-docs/${name}-hooks-journal.json`, `.product-docs/${name}-hooks.lock`]);
@@ -24,7 +30,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
 interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
-export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; sources?: string[]; hooks?: boolean; cliEntry?: string }
+export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; defaultLanguage?: 'zh-CN' | 'en'; sources?: string[]; hooks?: boolean; artifactSkills?: boolean; cliEntry?: string }
 function platformList(value: unknown): HostName[] {
   if (!Array.isArray(value) || !value.length || value.some(host => typeof host !== 'string' || !Object.hasOwn(hosts, host)) || new Set(value).size !== value.length) throw new Error('请选择至少一个有效平台，且不能重复');
   return value;
@@ -107,12 +113,14 @@ async function loadJournal(root: string): Promise<Journal | undefined> {
   return journal;
 }
 
-async function restoreJournal(root: string, journal: Journal) {
+async function restoreJournal(root: string, journal: Journal, checkBudget?: () => void) {
   // 先检查全部目标，发现用户修改时不执行部分回滚。
   for (const item of journal.changes) {
+    checkBudget?.();
     const current = await text(await safe(root, item.path)) ?? null;
     if (current !== item.original && current !== item.intended) throw new Error(`恢复冲突，文件已有用户修改 ${item.path}`);
   }
+  checkBudget?.();
   if (journal.status === 'committed') {
     for (const item of journal.changes) {
       if ((await text(await safe(root, item.path)) ?? null) !== item.intended) throw new Error(`已提交安装的文件不一致 ${item.path}`);
@@ -120,8 +128,11 @@ async function restoreJournal(root: string, journal: Journal) {
   } else {
     for (const item of [...journal.changes].reverse()) {
       const target = await safe(root, item.path);
-      if (item.original === null) await rm(target, { force: true });
-      else await atomicText(target, item.original);
+      const current = await text(target) ?? null;
+      if (current === item.original) continue;
+      if (current !== item.intended) throw new Error(`恢复冲突，文件已有用户修改 ${item.path}`);
+      if (item.original === null) await rm(target);
+      else await atomicText(target, item.original, current);
     }
   }
   await rm(await safe(root, '.product-docs/install-journal.json'));
@@ -144,7 +155,22 @@ async function commitAssetPlan(root: string, changes: Journal['changes']) {
   return backup;
 }
 
-async function recoverInstallationFiles(directory: string) {
+async function confirmInstallationBackup(root: string, journal: Journal) {
+  const backupName = typeof journal.backup === 'string' ? basename(journal.backup) : '';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(backupName)) {
+    throw new Error('安装事务缺少可核对的项目内备份');
+  }
+  const backup = await safe(root, `.product-docs/backups/${backupName}/originals.json`);
+  const file = await lstat(backup);
+  if (!file.isFile() || file.size > 4 * 1024 * 1024) throw new Error('安装备份无法在自动恢复预算内核对');
+  const originals = JSON.parse(await readFile(backup, 'utf8')) as Record<string, unknown>;
+  if (!originals || Object.keys(originals).length !== journal.changes.length ||
+      journal.changes.some(item => !Object.hasOwn(originals, item.path) || originals[item.path] !== item.original)) {
+    throw new Error('安装备份与事务记录不符');
+  }
+}
+
+async function recoverInstallationFiles(directory: string, checkBudget?: () => void) {
   const root = resolve(directory);
   const lock = await safe(root, '.product-docs/install.lock');
   const recoveryLock = await safe(root, '.product-docs/recovery.lock');
@@ -163,14 +189,17 @@ async function recoverInstallationFiles(directory: string) {
     }
     await writeFile(await safe(root, '.product-docs/install.lock/owner.json'), JSON.stringify({ pid: process.pid }));
     const journal = await loadJournal(root);
-    if (journal) await restoreJournal(root, journal);
+    if (journal) {
+      if (checkBudget) await confirmInstallationBackup(root, journal);
+      await restoreJournal(root, journal, checkBudget);
+    }
     return { status: 'completed', message: journal?.status === 'committed' ? '已确认安装提交并清理中断记录。' : '已恢复安装前状态。' };
   } finally {
     if (ownsLock) await rm(lock, { recursive: true });
     await rm(recoveryLock, { recursive: true });
   }
 }
-function block(value: string) {
+export function managedRuleBlock(value: string) {
   const first = value.indexOf(begin), last = value.indexOf(end);
   if (first < 0 && last < 0) return undefined;
   if (first < 0 || last < first || value.indexOf(begin, first + begin.length) >= 0 || value.indexOf(end, last + end.length) >= 0)
@@ -199,7 +228,7 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     if (options.docsDir !== undefined && (!options.docsDir.trim() || isAbsolute(options.docsDir) || options.docsDir.split(/[\\/]/).includes('..'))) throw new Error('资料目录必须是当前项目内的相对位置');
     if (options.sources !== undefined && (!Array.isArray(options.sources) || !options.sources.length || options.sources.some(path => typeof path !== 'string' || !path.trim()))) throw new Error('至少配置一个有效来源');
     if (options.language !== undefined && !['zh-CN', 'en'].includes(options.language)) throw new Error('语言支持 zh-CN 或 en');
-    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: 'zh-CN', ...configured,
+    const config = JSON.stringify({ schema_version: '1.0', sources: [{ path: '.' }], docs_dir: 'docs/product', language: options.defaultLanguage ?? 'zh-CN', ...configured,
       ...(options.docsDir !== undefined ? { docs_dir: options.docsDir } : {}), ...(options.language ? { language: options.language } : {}),
       ...(options.sources ? { sources: options.sources.map(path => ({ path })) } : {}), host: installedHosts[0], hosts: installedHosts }, null, 2) + '\n';
     const lockContent = JSON.stringify({ schema_version: '1.0', capabilities: [], dependencies: [] }, null, 2) + '\n';
@@ -214,16 +243,28 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
     const hookChanges: Journal['changes'] = [];
     const review: HostName[] = [];
     for (const name of selected) {
-      const host = hosts[name];
-      const originalAgents = await text(await safe(root, host.rules));
-      const agents = originalAgents ?? '', managed = block(agents);
-      if (managed && (!manifest || hash(managed.value) !== ruleHashes[host.rules])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
-      const entry = `${begin}\n产品资料由 Product Docs 管理。生成资料使用 manual-generate，维护使用 manual-update，网页使用 manual-site。实际加载状态通过宿主核验。\n${completionRules(name).content}${end}`;
-      changes.set(host.rules, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
-      originals.set(host.rules, originalAgents); ruleHashes[host.rules] = hash(entry);
-      for (const skill of skillNames) inputs.push([`${host.skills_directory}/${skill}/SKILL.md`, await readFile(fileURLToPath(new URL(`../../skills/${skill}/SKILL.md`, import.meta.url)), 'utf8')]);
-      const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(fileURLToPath(new URL('../../agents/feature-discovery.md', import.meta.url)), 'utf8') });
-      inputs.push([role.path, role.content]);
+      const rules = knowledgeRules(name);
+      const originalAgents = await text(await safe(root, rules.path));
+      const agents = originalAgents ?? '', managed = managedRuleBlock(agents);
+      if (managed && (!manifest || hash(managed.value) !== ruleHashes[rules.path])) throw new Error('受管规则已被修改或归属未知，请保留现有内容后处理冲突');
+      const entry = `${begin}\n${rules.content}${end}`;
+      changes.set(rules.path, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
+      originals.set(rules.path, originalAgents); ruleHashes[rules.path] = hash(entry);
+      for (const skill of skillNames) {
+        const path = skillPath(name, skill);
+        if (options.artifactSkills || owned.has(path)) {
+          for (const file of skill === 'manual-video' ? ['SKILL.md', ...videoSupport] : ['SKILL.md']) {
+            inputs.push([skillPath(name, skill, file), await readFile(new URL(`../../skills/${skill}/${file}`, import.meta.url), 'utf8')]);
+          }
+        }
+      }
+      if (options.artifactSkills || owned.has(skillPath(name, 'manual-site'))) {
+        inputs.push([siteScriptPath(name), await readFile(new URL('../../skills/manual-site/site.mjs', import.meta.url), 'utf8')]);
+      }
+      if (options.artifactSkills || owned.has(rolePath(name))) {
+        const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(new URL('../../agents/feature-discovery.md', import.meta.url), 'utf8') });
+        inputs.push([role.path, role.content]);
+      }
       if (options.hooks || await optionalDependencyFile(root, `.product-docs/${name}-hooks.json`) !== null) {
         const planned = await hookAssetPlans[name].install(root, { cli_entry: options.cliEntry ?? fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../index.ts' : '../index.js', import.meta.url)) });
         hookChanges.push(...planned);
@@ -274,6 +315,15 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
     const belongsTo = (file: string, name: HostName) => file.startsWith(hosts[name].skills_directory + '/') || file.startsWith(hosts[name].roles_directory + '/');
     const changes: Journal['changes'] = [], retained: string[] = [];
     const owned: Owned[] = [];
+    const retainedVideoSupport = new Set<string>();
+    for (const name of removing) {
+      const path = skillPath(name, 'manual-video');
+      const previous = manifest.files.find(file => file.path === path);
+      const current = previous && await text(await safe(root, path));
+      if (current !== undefined && previous && hash(current) !== previous.hash) {
+        for (const file of videoSupport) retainedVideoSupport.add(skillPath(name, 'manual-video', file));
+      }
+    }
     for (const name of removing) changes.push(...await hookAssetPlans[name].remove(root));
     for (const file of manifest.files) {
       if (!managedFiles.includes(file.path)) throw new Error('归属清单含未知文件，停止卸载');
@@ -282,7 +332,7 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
       if (remaining.length && (!platformAsset || remaining.includes(platformAsset))) { owned.push(file); continue; }
       const current = await text(await safe(root, file.path));
       if (current === undefined) continue;
-      if (hash(current) !== file.hash) { retained.push(file.path); continue; }
+      if (hash(current) !== file.hash || retainedVideoSupport.has(file.path)) { retained.push(file.path); continue; }
       changes.push({ path: file.path, original: current, intended: null });
     }
     for (const [path, expected] of Object.entries(manifest.rules_hashes ?? { 'AGENTS.md': manifest.block_hash })) {
@@ -290,7 +340,7 @@ async function uninstallFiles(directory: string, selected?: HostName[]) {
       if (!removing.some(name => hosts[name].rules === path)) continue;
       const current = await text(await safe(root, path));
       if (!current) continue;
-      const managed = block(current);
+      const managed = managedRuleBlock(current);
       if (!managed || hash(managed.value) !== expected) { retained.push(path); continue; }
       changes.push({ path, original: current, intended: current.slice(0, managed.start) + current.slice(managed.end) });
     }
@@ -327,6 +377,28 @@ export async function uninstall(directory: string, options: { hosts?: HostName[]
   });
 }
 export async function recoverInstallation(directory: string) { return installWithDependencyLock(directory, () => recoverInstallationFiles(directory), true); }
+
+export async function recoverInterruptedInstallation(directory: string) {
+  const deadline = performance.now() + 2_000;
+  const checkBudget = () => {
+    if (performance.now() >= deadline) throw new Error('项目接入恢复预算已耗尽');
+  };
+  try {
+    const file = await safe(directory, '.product-docs/install-journal.json');
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.size === 0 || stat.size > 4 * 1024 * 1024) return 'deferred' as const;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : 'deferred' as const;
+  }
+  try {
+    const journal = await loadJournal(directory);
+    if (!journal) return;
+    await confirmInstallationBackup(directory, journal);
+    checkBudget();
+    await installWithDependencyLock(directory, () => recoverInstallationFiles(directory, checkBudget), true);
+    return 'recovered' as const;
+  } catch { return 'deferred' as const; }
+}
 
 /** 独立 Hook 入口也先统一预检，再复用项目资产事务提交，不按平台逐个落盘。 */
 export async function manageProjectHooks(directory: string, operation: 'install' | 'remove' | 'recover', cliEntry?: string) {
@@ -375,6 +447,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
   const config = await text(await safe(root, 'product-docs.config.json'));
   const manifest = await text(await safe(root, '.product-docs/install-manifest.json'));
   const issues: string[] = [];
+  const skills: string[] = [];
   let selected: HostName = options.host ?? 'codex';
   if (!config) issues.push('尚未初始化项目'); else {
     try {
@@ -394,10 +467,14 @@ export async function doctor(directory: string, options: { host?: HostName } = {
         if (!managedFiles.includes(item.path)) throw new Error('归属路径未知');
         if (item.path === 'product-docs.lock.json') continue;
         if (hash(await text(await safe(root, item.path)) ?? '') !== item.hash) issues.push(`受管文件已变化 ${item.path}`);
+        else {
+          const skill = skillNames.find(name => skillPath(selected, name) === item.path);
+          if (skill) skills.push(skill);
+        }
       }
       for (const [file, expected] of Object.entries(ownership.rules_hashes ?? { 'AGENTS.md': ownership.block_hash })) {
         if (!['AGENTS.md', 'CLAUDE.md'].includes(file)) throw new Error('规则归属路径未知');
-        const managed = block(await text(await safe(root, file)) ?? '');
+        const managed = managedRuleBlock(await text(await safe(root, file)) ?? '');
         if (!managed || hash(managed.value) !== expected) issues.push(`受管规则已变化或缺失 ${file}`);
       }
     } catch { issues.push('安装归属记录无效'); }
@@ -439,7 +516,7 @@ export async function doctor(directory: string, options: { host?: HostName } = {
     }
   } catch (error) { issues.push(`共享依赖锁诊断失败：${(error as Error).message}`); }
   if (Number(process.versions.node.split('.')[0]) !== 24) issues.push('当前仅验证 Node.js 24');
-  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills: skillNames, dependencies, ego, shared_lock: sharedLock, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
+  return { status: issues.length ? 'blocked' : 'completed', node: process.version, host, skills, dependencies, ego, shared_lock: sharedLock, site_environment: siteEnvironment, remotion_environment: remotionEnvironment,
     capabilities: { generation: 'needs_agent', browser: 'probe_with_runner', site: 'prepare_with_deps' }, issues,
-    message: '已分项探测依赖。浏览器文件存在仍需启动核验，技能已安装仍需宿主加载。复用的外部环境不会因本项目卸载而删除。' };
+    message: '已分项探测依赖与当前宿主的受管技能文件。实际加载技能或启动浏览器须另行验证。' };
 }

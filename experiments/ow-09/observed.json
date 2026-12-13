@@ -1,0 +1,362 @@
+{
+  "cases": {
+    "V01": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 1,
+      "denominator": 1,
+      "business": [],
+      "verified_reference": {
+        "id": "agreement-A-2",
+        "source_version": "2",
+        "locator": "收货约定 v2 / A 仓",
+        "excerpt": "2026 年 12 月，A 仓可基于订单订购件数超收最多 5%。"
+      }
+    },
+    "V02": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.rules[0].value (required)"
+      ],
+      "generated_json": [
+        "$.rules[0].value (required)"
+      ],
+      "generated_shacl": [
+        "base (MinCountConstraintComponent)"
+      ],
+      "present": 1,
+      "denominator": 1,
+      "business": [
+        {
+          "code": "MISSING_BASIS",
+          "target": "warehouse-A-overage"
+        }
+      ]
+    },
+    "V03": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 1,
+      "denominator": 1,
+      "business": [
+        {
+          "code": "EVIDENCE_MISSING",
+          "target": "warehouse-A-overage",
+          "evidence": "agreement-A-2"
+        }
+      ]
+    },
+    "V04": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 2,
+      "denominator": 2,
+      "business": [
+        {
+          "code": "RULE_CONFLICT",
+          "targets": [
+            "warehouse-A-overage",
+            "warehouse-A-overage-alternative"
+          ],
+          "intersection": {
+            "warehouse": "A 仓",
+            "perspective": "业务约定",
+            "valid_from": "2026-12-12",
+            "valid_until_exclusive": "2027-01-01"
+          }
+        }
+      ]
+    },
+    "V05": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.rules[0] (required)",
+        "$.rules[0].value (required)"
+      ],
+      "generated_json": [
+        "$.rules[0] (required)",
+        "$.rules[0].value (required)"
+      ],
+      "generated_shacl": [
+        "base (MinCountConstraintComponent)",
+        "kind (MinCountConstraintComponent)"
+      ],
+      "present": 1,
+      "denominator": 1,
+      "business": [
+        {
+          "code": "MISSING_TYPE",
+          "target": "warehouse-A-overage"
+        }
+      ]
+    },
+    "V06": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 1,
+      "denominator": 1,
+      "business": [
+        {
+          "code": "STALE_EVIDENCE",
+          "target": "warehouse-A-overage",
+          "evidence": "agreement-A-1",
+          "required_version": "2",
+          "evidence_version": "1"
+        }
+      ]
+    },
+    "V07": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 2,
+      "denominator": 2,
+      "business": [],
+      "verified_queries": [
+        {
+          "warehouse": "A 仓",
+          "date": "2026-12-15",
+          "matches": [
+            "warehouse-A-overage"
+          ],
+          "percent": 5
+        },
+        {
+          "warehouse": "B 仓",
+          "date": "2026-12-15",
+          "matches": [
+            "warehouse-B-overage"
+          ],
+          "percent": 10
+        }
+      ]
+    },
+    "V08": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": [],
+      "present": 0,
+      "denominator": 1,
+      "business": [
+        {
+          "code": "MISSING_TARGET",
+          "target": "warehouse-A-overage"
+        }
+      ]
+    },
+    "缺省撤销时间": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": []
+    },
+    "省略必填生命周期": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0] (required)"
+      ],
+      "generated_json": [
+        "$.authorizations[0] (required)"
+      ],
+      "generated_shacl": [
+        "lifecycle (MinCountConstraintComponent)"
+      ]
+    },
+    "可空区间结束时间": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [
+        "$.authorizations[0].valid_time.to (type)"
+      ],
+      "generated_shacl": [
+        "to (MinCountConstraintComponent)"
+      ],
+      "root_closed_no_optional_null_json": [
+        "$.authorizations[0].valid_time.to (type)"
+      ],
+      "open_shacl": [
+        "to (MinCountConstraintComponent)"
+      ]
+    },
+    "可空字段缺省": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].valid_time (required)"
+      ],
+      "generated_json": [
+        "$.authorizations[0].valid_time (required)"
+      ],
+      "generated_shacl": [
+        "to (MinCountConstraintComponent)"
+      ]
+    },
+    "可选但不可空的撤销时间": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].revoked_at (type)"
+      ],
+      "generated_json": [],
+      "generated_shacl": [],
+      "root_closed_no_optional_null_json": [
+        "$.authorizations[0].revoked_at (type)"
+      ],
+      "open_shacl": []
+    },
+    "非法比例单位": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.rules[0].value.unit (enum)"
+      ],
+      "generated_json": [
+        "$.rules[0].value.unit (enum)"
+      ],
+      "generated_shacl": [
+        "unit (InConstraintComponent)"
+      ]
+    },
+    "合法比例单位": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": []
+    },
+    "子类缺继承仓库": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0] (required)"
+      ],
+      "generated_json": [
+        "$.authorizations[0] (required)"
+      ],
+      "generated_shacl": [
+        "warehouse (MinCountConstraintComponent)"
+      ]
+    },
+    "子类空仓库": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].warehouse (minLength)"
+      ],
+      "generated_json": [
+        "$.authorizations[0].warehouse (pattern)"
+      ],
+      "generated_shacl": [
+        "warehouse (PatternConstraintComponent)"
+      ]
+    },
+    "合法单动作": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": []
+    },
+    "多值空列表": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].action_ids (minItems)"
+      ],
+      "generated_json": [
+        "$.authorizations[0].action_ids (minItems)"
+      ],
+      "generated_shacl": [
+        "action_ids (MinCountConstraintComponent)"
+      ]
+    },
+    "多值重复": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].action_ids (uniqueItems)"
+      ],
+      "generated_json": [],
+      "generated_shacl": []
+    },
+    "多值错传标量": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].action_ids (type)"
+      ],
+      "generated_json": [
+        "$.authorizations[0].action_ids (type)"
+      ],
+      "generated_shacl": []
+    },
+    "单值错传两值": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.rules[0].warehouse (type)"
+      ],
+      "generated_json": [
+        "$.rules[0].warehouse (type)"
+      ],
+      "generated_shacl": [
+        "warehouse (MaxCountConstraintComponent)"
+      ]
+    },
+    "允许附加字段": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [
+        "$.authorizations[0] (additionalProperties)"
+      ],
+      "generated_shacl": [
+        "review_note (ClosedConstraintComponent)"
+      ],
+      "root_closed_no_optional_null_json": [
+        "$.authorizations[0] (additionalProperties)"
+      ],
+      "open_shacl": []
+    },
+    "授权引用编号格式错误": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.authorizations[0].role_id (pattern)"
+      ],
+      "generated_json": [],
+      "generated_shacl": []
+    },
+    "旧验收格式直接送检": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$ (required)"
+      ],
+      "generated_json": [],
+      "generated_shacl": [
+        "targets (ClosedConstraintComponent)"
+      ],
+      "root_closed_no_optional_null_json": [
+        "$ (additionalProperties)"
+      ],
+      "open_shacl": []
+    }
+  },
+  "maintenance": {
+    "单依据": {
+      "expected_shape": false,
+      "handwritten_json": [
+        "$.rules[0].evidence_ids (minItems)"
+      ],
+      "generated_json": [
+        "$.rules[0].evidence_ids (minItems)"
+      ],
+      "generated_shacl": [
+        "evidence_ids (MinCountConstraintComponent)"
+      ]
+    },
+    "双依据": {
+      "expected_shape": true,
+      "handwritten_json": [],
+      "generated_json": [],
+      "generated_shacl": []
+    }
+  }
+}

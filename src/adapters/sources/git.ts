@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { exclusionReason, type LocalSnapshot, type SnapshotFile } from './local.ts';
+import type { LocalSnapshot } from './local.ts';
+import { gitWorkingScope, readGitText } from './git-objects.ts';
+import { digest, exclusionReason, normalizedDirectories, snapshotId, sourceScanRules, type SnapshotFile, type SourceScanOptions } from './selection.ts';
 
 const execute = promisify(execFile);
-const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const reference = (value: string) => {
   if (!value || value.startsWith('-') || /[\x00-\x20\x7f]/.test(value) || value.length > 1024) throw new Error('Git 版本引用无效');
   return value;
@@ -19,6 +20,7 @@ async function commit(root: string, ref: string) {
 }
 export type GitRangeRequest = { commit: string } | { from: string; to: string } | { releaseFrom: string; releaseTo: string };
 export interface GitRange { from: string | null; to: string; strategy: 'first_parent' | 'explicit_range' | 'release_range' | 'pull_request'; pr?: { url: string; base: string; head: string; merge_base: string } }
+
 
 export async function resolveGitRange(root: string, request: GitRangeRequest): Promise<GitRange> {
   if ('commit' in request) {
@@ -33,33 +35,52 @@ export async function resolveGitRange(root: string, request: GitRangeRequest): P
 }
 
 /** 从固定 Git 对象读取源码，不运行工作区脚本、过滤器或检出 Hook。 */
-export async function readGitSnapshot(repository: string, revision: string | null, sourceId = `source_${randomUUID()}`): Promise<LocalSnapshot> {
+export async function readGitSnapshot(repository: string, revision: string | null, sourceId = `source_${randomUUID()}`, options: SourceScanOptions & { legacy?: boolean } = {}): Promise<LocalSnapshot> {
   const root = await realpath(repository);
+  const source_scope = await gitWorkingScope(root) ?? '.';
+  const scan_rules = sourceScanRules(root, options);
   const fixed = revision === null ? null : await commit(root, revision);
   const files: SnapshotFile[] = [];
   const excluded: LocalSnapshot['excluded'] = [];
+  const unavailable: NonNullable<LocalSnapshot['unavailable']> = [];
   if (fixed) {
-    const tree = await execute('git', ['-C', root, 'ls-tree', '-r', '-z', '--full-tree', fixed], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const tree = await execute('git', ['-C', root, 'ls-tree', '-r', '-z', ...(options.legacy ? ['-l'] : []), '--full-tree', fixed, '--',
+      ...(source_scope === '.' ? [] : [':(top,literal)' + source_scope])],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120000 });
     for (const entry of tree.stdout.split('\0').filter(Boolean)) {
       const tab = entry.indexOf('\t');
-      const path = entry.slice(tab + 1);
-      const [mode, type, object] = entry.slice(0, tab).split(' ');
-      const reason = exclusionReason(path);
+      const fullPath = entry.slice(tab + 1);
+      if (source_scope !== '.' && !fullPath.startsWith(source_scope + '/')) continue;
+      const path = source_scope === '.' ? fullPath : fullPath.slice(source_scope.length + 1);
+      const [mode, type, object, size] = entry.slice(0, tab).trim().split(/\s+/);
+      const reason = options.legacy ? exclusionReason(path) : exclusionReason(path, scan_rules.excluded_directories, scan_rules.included_directories);
       if (reason || type !== 'blob' || mode === '120000') { excluded.push({ path, reason: reason || '符号链接和子模块不进入固定源码快照' }); continue; }
-      const size = Number(await git(root, ['cat-file', '-s', object]));
-      if (size > 1024 * 1024) { excluded.push({ path, reason: '文件超过首版 1 MiB 读取预算' }); continue; }
-      const blob = await execute('git', ['-C', root, 'cat-file', 'blob', object], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024 });
-      if (blob.stdout.includes(0)) { excluded.push({ path, reason: '二进制文件暂不进入分析任务' }); continue; }
-      files.push({ path, hash: hash(blob.stdout), size: blob.stdout.length, content: blob.stdout.toString('utf8') });
+      if (options.legacy) {
+        if (Number(size) > 1024 * 1024) { excluded.push({ path, reason: '文件超过首版 1 MiB 读取预算' }); continue; }
+        const blob = await execute('git', ['-C', root, 'cat-file', 'blob', object], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024 });
+        if (blob.stdout.includes(0)) { excluded.push({ path, reason: '二进制文件暂不进入分析任务' }); continue; }
+        files.push({ path, hash: digest(blob.stdout), size: blob.stdout.length, content: blob.stdout.toString('utf8') });
+        continue;
+      }
+      try {
+        const file = await readGitText(root, object, path);
+        if (file) files.push(file);
+        else excluded.push({ path, reason: '非 UTF-8 文本或二进制文件暂不进入分析任务' });
+      } catch {
+        unavailable.push({ path, reason: '固定 Git 对象无法读取' });
+      }
     }
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
-  return { source_id: sourceId, root, kind: 'git', capture_mode: 'git_object', commit: fixed, snapshot_id: `snapshot_${hash(JSON.stringify(files.map(({ path, hash }) => ({ path, hash }))))}`, rules_version: '1', files, excluded };
+  return { source_id: sourceId, root, kind: 'git', capture_mode: 'git_object', commit: fixed, source_scope,
+    snapshot_id: options.legacy ? `snapshot_${digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash }))))}` : snapshotId(scan_rules, files, unavailable),
+    rules_version: options.legacy ? '1' : scan_rules.version, ...(options.legacy ? {} : { scan_rules }), files, excluded, unavailable };
 }
-export async function compareGitRange(repository: string, range: GitRange, sourceId = `source_${randomUUID()}`) {
-  const before = await readGitSnapshot(repository, range.from, sourceId);
-  const after = await readGitSnapshot(repository, range.to, sourceId);
-  return { range, before, after };
+export async function compareGitRange(repository: string, range: GitRange, sourceId = `source_${randomUUID()}`, options: SourceScanOptions = {}) {
+  const before = await readGitSnapshot(repository, range.from, sourceId, options);
+  const after = await readGitSnapshot(repository, range.to, sourceId, options);
+  const pr_base = range.pr && (range.pr.base === before.commit ? before : await readGitSnapshot(repository, range.pr.base, sourceId, options));
+  return { range, before, after, pr_base };
 }
 
 function remoteUrl(value: string) {
@@ -72,7 +93,7 @@ function remoteUrl(value: string) {
   if (isAbsolute(value)) return resolve(value);
   throw new Error('远程来源仅接受 HTTPS、git@host SSH 地址或明确的本地绝对仓库路径');
 }
-export async function checkoutRemote(url: string, ref: string, parentDirectory: string) {
+export async function checkoutRemote(url: string, ref: string, parentDirectory: string, options: SourceScanOptions = {}) {
   const remote = remoteUrl(url);
   reference(ref);
   await mkdir(parentDirectory, { recursive: true });
@@ -81,7 +102,19 @@ export async function checkoutRemote(url: string, ref: string, parentDirectory: 
   try {
     await execute('git', ['clone', '--no-checkout', '--', remote, directory], { timeout: 120000, maxBuffer: 1024 * 1024 });
     const fixed = await commit(directory, ref);
-    return { directory, commit: fixed, snapshot: await readGitSnapshot(directory, fixed) };
+    const configEntry = (await git(directory, ['ls-tree', fixed, '--', 'product-docs.config.json'])).match(/^100\d+ blob ([0-9a-f]{40,64})\t/);
+    let output = 'docs/product';
+    if (configEntry) {
+      const metadata = await readGitText(directory, configEntry[1], 'product-docs.config.json').catch(() => undefined);
+      if (metadata?.content) try {
+        const config = JSON.parse(metadata.content.replace(/^\uFEFF/, ''));
+        if (config?.schema_version === '1.0' && typeof config.docs_dir === 'string') {
+          output = normalizedDirectories([config.docs_dir.replaceAll('\\', '/')])[0];
+        }
+      } catch { /* 无法解释的配置仍随固定快照交给宿主检查。 */ }
+    }
+    const snapshot = await readGitSnapshot(directory, fixed, undefined, { ...options, excludeDirectories: [join(directory, output), ...(options.excludeDirectories ?? [])] });
+    return { directory, commit: fixed, snapshot };
   } catch (error) {
     const target = await realpath(directory);
     const nested = relative(parent, target);

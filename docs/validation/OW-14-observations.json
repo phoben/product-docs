@@ -1,0 +1,138 @@
+[
+  {
+    "observation": {
+      "schema_version": "1.0",
+      "id": "observation_12273ae7-5510-4938-bc28-3a516bc34114",
+      "collected_at": "2026-12-12T11:07:43.262Z",
+      "run_id": "run_58472c7e-032c-4095-b66d-08b40de98572",
+      "observed_build": "export-fixture-v1",
+      "target": {
+        "conclusion": {
+          "id": "export-result",
+          "revision": 1
+        },
+        "input": {
+          "id": "project-export-web",
+          "revision": 1
+        },
+        "scope": "single-project",
+        "runner": "web",
+        "journey": "export-project",
+        "environment": "local-export-fixture",
+        "role": "operator",
+        "build": "export-fixture-v1",
+        "configuration": "export-config-v1",
+        "sources": {
+          "application": "6f6d7fa1a7e513cfbabc750fd4d039ba24b26af454535434c18a10e94be84106",
+          "policy": "d26cee31ac01d5319cd7ad69d9b858c3deea5b514e00f4b7b54a5762165b6b2a"
+        },
+        "assertions": [
+          {
+            "step_id": "export",
+            "assertion_id": "project-result"
+          }
+        ]
+      },
+      "status": "passed",
+      "code": null,
+      "assertions": [
+        {
+          "step_id": "export",
+          "assertion_id": "project-result",
+          "passed": true,
+          "observed_scope": "single-project"
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "export",
+          "status": "passed"
+        }
+      ],
+      "materials": [
+        {
+          "kind": "screenshot",
+          "step_id": "export",
+          "sha256": "458ec3855961eed6f9a71b99769fd9e324c9d123b75e12542266da57bf048165",
+          "asset_id": "asset_d6ec93a3-7abd-4f39-8eaf-aa235c3e0ed8"
+        }
+      ]
+    },
+    "source_recheck": "STALE_EVIDENCE",
+    "group_recheck": "OBSERVATION_SCOPE_MISMATCH",
+    "reset": "passed"
+  },
+  {
+    "observation": {
+      "schema_version": "1.0",
+      "id": "observation_63d74c9c-2c53-4765-925f-44e2d4fccbe5",
+      "collected_at": "2026-12-12T11:07:45.360Z",
+      "run_id": "run_cacec2ca-a327-433f-a12a-9d02ab7e4d60",
+      "observed_build": "export-fixture-v1",
+      "target": {
+        "conclusion": {
+          "id": "export-result",
+          "revision": 1
+        },
+        "input": {
+          "id": "project-export-http",
+          "revision": 1
+        },
+        "scope": "single-project",
+        "runner": "http",
+        "journey": "export-project",
+        "environment": "local-export-fixture",
+        "role": "operator",
+        "build": "export-fixture-v1",
+        "configuration": "export-config-v1",
+        "sources": {
+          "application": "6f6d7fa1a7e513cfbabc750fd4d039ba24b26af454535434c18a10e94be84106",
+          "policy": "d26cee31ac01d5319cd7ad69d9b858c3deea5b514e00f4b7b54a5762165b6b2a"
+        },
+        "assertions": [
+          {
+            "step_id": "read-export",
+            "assertion_id": "project-rows"
+          }
+        ]
+      },
+      "status": "passed",
+      "code": null,
+      "assertions": [
+        {
+          "step_id": "read-export",
+          "assertion_id": "project-rows",
+          "passed": true,
+          "observed_scope": "single-project"
+        }
+      ],
+      "steps": [
+        {
+          "step_id": "export",
+          "status": "passed",
+          "http_status": 201
+        },
+        {
+          "step_id": "read-export",
+          "status": "passed",
+          "http_status": 200
+        }
+      ],
+      "materials": [
+        {
+          "kind": "http-response",
+          "step_id": "export",
+          "sha256": "fc1c498d7d8b92b6474b92af49b4ab15286792c64655bd0b01bddb1014f09c27"
+        },
+        {
+          "kind": "http-response",
+          "step_id": "read-export",
+          "sha256": "d9cb0926f87b268478fdec3921f530dfb21d8ddc0b2d20ba493dc617c5442005"
+        }
+      ]
+    },
+    "source_recheck": "STALE_EVIDENCE",
+    "group_recheck": "OBSERVATION_SCOPE_MISMATCH",
+    "reset": "passed"
+  }
+]

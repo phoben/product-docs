@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { canonicalProjectPath } from '../core/paths.ts';
 
-export const inputNames = ['init', 'uninstall', 'remote', 'impact', 'update', 'progress', 'verify', 'audit', 'course', 'storyboard', 'batch', 'batch-result', 'checkpoint', 'event', 'pack'] as const;
+export const inputNames = ['init', 'uninstall', 'remote', 'impact', 'update', 'progress', 'verify', 'audit', 'course', 'storyboard', 'batch', 'batch-result', 'checkpoint', 'event', 'pack', 'knowledge', 'knowledge-trace', 'inventory', 'investigation'] as const;
 export type InputName = typeof inputNames[number];
 /** 输入位置由命令决定，不能通过参数或链接将输入入口改到另一个项目。 */
 export async function readInput(name: InputName, optional = false, root = process.cwd()): Promise<any> {

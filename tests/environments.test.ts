@@ -285,9 +285,9 @@ async function interruptRemoval(root: string, generationRoot: string, phase: 'de
   const module = pathToFileURL(resolve('src/dependencies/environments.ts')).href;
   const capability = join(root, '.product-docs/dependencies/environments/site');
   const script = `import {uninstallEnvironment} from ${JSON.stringify(module)};
-import {watch,readFileSync,existsSync} from 'node:fs';
+import {watch,readFileSync,existsSync,realpathSync} from 'node:fs';
 const root=${JSON.stringify(root)},directory=${JSON.stringify(generationRoot)},capability=${JSON.stringify(capability)},phase=${JSON.stringify(phase)};
-const watcher=watch(phase==='partial'?directory:capability,{recursive:phase==='partial'},()=>{
+const watcher=watch(realpathSync.native(phase==='partial'?directory:capability),{recursive:phase==='partial'},()=>{
   if(phase==='partial'&&!existsSync(directory+'/a-000.txt'))process.exit(45);
   if(phase==='detached')try{const state=JSON.parse(readFileSync(capability+'/current.json','utf8'));if(state.current===null&&state.pending_removal?.length&&!existsSync(capability+'/transaction.json')&&existsSync(directory+'/a-000.txt'))process.exit(44);}catch{}
 });

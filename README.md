@@ -24,26 +24,54 @@ node dist/index.js build --format html
 
 ## 在目标项目使用
 
-源码开发时以 `node <工具仓库>/dist/index.js` 调用。通过本地候选 npm 包安装后可使用 `pdocs`。本项目尚未发布到 npm。
+源码开发时以 `node <工具仓库>/dist/index.js` 调用。安装本地候选 npm 包后，可使用 `ontowick` 或兼容命令 `pdocs`。两者共用当前目录的配置和安装记录，现有 `pdocs` 脚本可沿用原参数和 JSON 输出。本项目尚未发布到 npm。
+
+Node.js 应用可通过 [SDK 查询](docs/SDK查询.md)读取宿主授权范围内的项目知识。
+
+### 让 Agent 安装和接入
+
+可以直接说「在这个项目装 OntoWick」，也可以指定「今后进入采购项目组时自动接入」。第二种方式会在获准的 Codex 或 Claude Code 配置中登记用户级入口。具体项目或工作区范围不明确时，先确认范围。用户随后只需说「请规划采购退货」，宿主即可先检查当前项目，再按授权接入或复用已有知识。
+
+用户明确授权「安装并接入当前项目」时，包安装和项目接入在同一轮完成。以 Claude Code 为例，核对当前项目的可执行版本后，在项目根运行 `npm exec --offline --no -- ontowick onboard "采购退货" --host claude --yes --json`，读回当前宿主的项目规则和首查结果。默认核心接入无需启用 Hook、MCP 或用户级规则。用户仅授权安装包时，保留接入待办。
+
+Agent 先检查当前宿主、Node.js 版本和已有程序。只从获准的发行源取得固定版本；未公开发行时使用交付方提供的候选包。核对发布记录中的包名、版本和 SHA-256，确认候选包的摘要一致，再装入有权使用的 npm 前缀。仅安装到当前项目时，给 npm 显式传入该项目的绝对路径作为 `--prefix`，避免空项目沿用父目录的 npm 清单。禁用生命周期脚本后安装，先用 `ontowick --version --json` 核对实际运行的版本，再接入已授权项目。仅装在项目内时，可从项目根用 `npm exec --offline --no -- ontowick --version --json` 核对，后续调用也沿用这个入口。已有可用版本时先保留它，待候选通过核对后再切换。验证新会话能从运行环境找到相同版本。宿主要求重新开会话或审核信任时，按宿主提示完成后继续。
 
 ```powershell
-pdocs init
-pdocs upgrade
-pdocs uninstall
-pdocs doctor --json
+# Agent 在已授权的当前项目执行。
+ontowick onboard "采购退货" --host codex --yes --json
+# Agent 在用户明确授权的工作区目录登记范围。授权单个项目时省略 --workspace。
+ontowick discovery install --host codex --workspace --yes --json
+ontowick discovery status --host codex --json
+ontowick discovery upgrade --host codex --yes --json
+ontowick discovery remove --host codex --yes --json
 ```
 
-先进入目标项目目录，再运行命令；所有命令只管理当前目录，不接受项目或输入文件的路径参数，也不向父目录查找配置。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook；`upgrade` 一次更新所有已登记平台及已启用的 Hook；`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
+Claude Code 将示例中的宿主改为 `claude`。宿主环境能明确判定时可省略 `--host`。用户级规则调用 `onboard` 时省略 `--yes`，由工具检查目标是否在已登记范围。多根工作区目标明确时，只在对应项目目录调用。目标不明确时由 Agent 先确认。旧资料接入先返回迁移预检入口。新项目首查没有可引用的规则时，Agent 围绕当前需求核对原始资料。
+
+用户级入口升级沿用原授权范围，移除后仍可在已接入项目独立使用。规则保留用户正文，受管段被人工修改时会报告冲突。用户级写入中断可用 `ontowick discovery recover --host codex --yes --json` 核对遗留锁和当前规则。项目写入中断使用 `ontowick recover --json`。
+
+### 手动管理项目
+
+```powershell
+ontowick init
+ontowick upgrade
+ontowick uninstall
+ontowick doctor --json
+```
+
+项目管理命令使用当前目录，不接受项目或输入文件路径。`onboard` 和任务查询可从子目录定位当前项目根。`init` 交互多选平台、配置来源与资料位置，可选择配置会话 Hook。`upgrade` 一次更新所有已登记平台及已启用的 Hook。`uninstall` 交互多选移除平台，并自动解除其受管 Hook。其余平台和用户资料保留。Hook 定义改变后仍由用户按宿主原生规则审核。
 
 自动化使用 `init --yes`、`uninstall --yes`，必须预先在 `.product-docs/inputs/init.json` 或 `uninstall.json` 明确平台选择。没有交互终端且没有明确输入时停止，不默认卸载全部。完整固定文件表见 [CLI 输入约定](docs/CLI输入约定.md)。
 
-初始化后创建来源任务，按返回的任务包接续分析和写作。`needs_agent` 表示等待宿主。安装器追加自己的规则段和技能，保留已有规则。用户接管的入口在升级时报告冲突，卸载时保留。
+初始化默认只装知识核心。新会话的项目指引会要求先用 `ontowick context "业务关键词" --json` 查询，再沿引用调查。需要自带制品技能时，在 `init.json` 设置 `"artifactSkills":true`。用户接管的入口在升级时报告冲突，卸载时保留。
 
 资料位置通过配置的 `docs_dir` 调整。正文、证据和生成基线跟随资料包保存。临时任务和独立工具环境放在 `.product-docs/`。实际运行版本不明或与目标不一致时，核验保留为受阻。
 
 建站或视频环境准备成功后，`product-docs.lock.json` 保存可移交的固定版本、完整性和包探测记录，可提交给团队共用；实际安装位置、归属和 Remotion 使用声明保存在本机。普通准备与修复遵循共享锁，升级才切到本工具当前锁定的组合，回退会同步选中的历史组合。卸载保留共享锁及产品资料。共享事务中断时执行 `deps recover site` 或 `deps recover video`，发现人工改动后停止覆盖。
 
 ## 维护和培训输出
+
+使用候选包时，可按需在安装候选包的 npm 项目中准备制作依赖。网页核验、PDF 和浏览器录制用 `npm install --save-exact playwright@1.66.0` 和 `npx playwright install chromium`，课件用 `npm install --save-exact pptxgenjs@4.0.1`。
 
 - `run create`、`run submit` 管理固定输入和宿主提交结果。
 - `checkpoint` 保存、查询和恢复会话待办与维护建议，真实任务状态自动同步，见[会话检查点](docs/会话检查点.md)。
@@ -56,7 +84,21 @@ pdocs doctor --json
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
-构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `pdocs --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
+### 从选集制作一页作品
+
+在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。样例、输入约定和登记步骤见 [OW-34 验收](docs/validation/OW-34.md)。
+
+宿主可加载 [制作技能](skills/ontowick-produce/SKILL.md) 按岗位取用授权选集。也可以通过 `select export` 把普通材料交给自选技能。用 `produce uninstall` 停用连接层后，仍可使用知识查询、选集和通用作品登记，已经交付的文件可以继续打开。
+
+构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `ontowick --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
+
+### 旧资料迁移与回退
+
+在旧项目目录运行 `ontowick migrate plan --json`，保存计划编号和原件摘要。暂停会改写资料的客户端、脚本和回调，确认共享来源也已隔离旧写入后，运行 `ontowick migrate apply <计划编号> --legacy-writers paused --json`。旧写入者无法暂停时，继续使用旧入口读取。
+
+切换中断后，用同一计划编号运行 `ontowick migrate recover <计划编号> --legacy-writers paused --json`。返回 `undone` 表示发布前的事务已撤销，可以重新运行同一计划。返回 `finalized` 表示新版已经发布，索引已补建。若返回 `MIGRATION_EXTERNAL_EDIT`，记录会给出预检与当前摘要，保留现有文件和已有备份供核对。
+
+需要退回旧版时，暂停两版写入并运行 `ontowick migrate rollback <计划编号> --legacy-writers paused --json`。回退会先把新知识和旧资料存入返回的 `handoff` 目录，再撤下新版修订。把该目录复制到独立位置后，可以用新版 `ontowick search <关键词> --json` 查询，不依赖原项目的索引缓存。
 
 ## 候选包检查
 
@@ -67,6 +109,8 @@ pdocs doctor --json
 `uninstall` 将选中平台的 Hook 与技能、角色、规则放在同一事务中卸载。用户修改过的 Hook 或未恢复事务会阻止操作；产品资料、共享依赖锁、缓存、备份及外部工具保留。需要移除独立运行环境时，另用 `deps uninstall site|video`。
 
 ## 项目资料
+
+- [业务知识查询与索引恢复](docs/validation/OW-17.md)
 
 - [实施方案](product_docs_implementation_plan_v1.md)和[开发蓝图](docs/实施任务蓝图.md)
 - [GitHub 任务索引](docs/实施任务索引.md)

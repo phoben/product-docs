@@ -1,0 +1,13 @@
+{
+  "version": "授权摘录-v1",
+  "complete": false,
+  "records": [
+    {
+      "role": "临时审核员",
+      "action": "审核",
+      "warehouse": "A 仓",
+      "valid_from": "2026-12-01T00:00:00+08:00",
+      "valid_until_exclusive": "2026-12-13T00:00:00+08:00"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "V01": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "通过，能追到当前原始依据 agreement-A-2",
+    "diagnostics": []
+  },
+  "V02": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "失败，不能采用未知计算基数的比例结论",
+    "diagnostics": [{ "code": "MISSING_BASIS", "target": "warehouse-A-overage" }]
+  },
+  "V03": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "失败，agreement-A-2 悬空",
+    "diagnostics": [{ "code": "EVIDENCE_MISSING", "target": "warehouse-A-overage", "evidence": "agreement-A-2" }]
+  },
+  "V04": {
+    "required_targets": ["warehouse-A-overage", "warehouse-A-overage-alternative"],
+    "outcome": "失败，A 仓在时间交集内有两个互斥的业务约定",
+    "diagnostics": [{
+      "code": "RULE_CONFLICT",
+      "targets": ["warehouse-A-overage", "warehouse-A-overage-alternative"],
+      "intersection": { "warehouse": "A 仓", "perspective": "业务约定", "valid_from": "2026-12-12", "valid_until_exclusive": "2027-01-01" }
+    }]
+  },
+  "V05": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "失败，独立清单中的规则必须检查，不能因缺类型跳过",
+    "diagnostics": [{ "code": "MISSING_TYPE", "target": "warehouse-A-overage" }]
+  },
+  "V06": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "当前核验受阻，保留来源版本 1 的历史依据",
+    "diagnostics": [{ "code": "STALE_EVIDENCE", "target": "warehouse-A-overage", "evidence": "agreement-A-1", "required_version": "2", "evidence_version": "1" }]
+  },
+  "V07": {
+    "required_targets": ["warehouse-A-overage", "warehouse-B-overage"],
+    "outcome": "均通过，两仓规则无交集",
+    "diagnostics": [],
+    "queries": [
+      { "warehouse": "A 仓", "date": "2026-12-15", "matches": ["warehouse-A-overage"], "percent": 5 },
+      { "warehouse": "B 仓", "date": "2026-12-15", "matches": ["warehouse-B-overage"], "percent": 10 }
+    ]
+  },
+  "V08": {
+    "required_targets": ["warehouse-A-overage"],
+    "outcome": "失败，已找到 0 条，应检分母仍是 1",
+    "diagnostics": [{ "code": "MISSING_TARGET", "target": "warehouse-A-overage" }]
+  }
+}

@@ -1,91 +1,161 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { digest, exclusionReason, explicitlyIncluded, fileManifest, snapshotId, sourceScanRules, stagedManifest, type Exclusion, type SnapshotFile, type SnapshotScanRules, type SourceScanOptions, type StagedChange } from './selection.ts';
+import { readSnapshotText } from './text.ts';
+import { gitOutput, gitWorkingScope, readGitText } from './git-objects.ts';
 
-const execute = promisify(execFile);
-export interface SnapshotFile { path: string; hash: string; size: number; content: string }
-export interface Exclusion { path: string; reason: string }
-export interface SnapshotScanRules { version: '2'; excluded_directories: string[] }
+export { exclusionReason };
+export type { Exclusion, SnapshotFile, SnapshotScanRules };
+
 export interface LocalSnapshot {
   capture_mode?: 'worktree' | 'git_object';
   origin_uri?: string;
   logical_source_key?: string;
+  source_scope?: string;
   source_id: string;
   root: string;
   kind: 'git' | 'directory';
   commit: string | null;
   snapshot_id: string;
-  rules_version: '1' | '2';
+  rules_version: '1' | '2' | '3';
   scan_rules?: SnapshotScanRules;
   files: SnapshotFile[];
   excluded: Exclusion[];
-}
-const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-
-/** 返回可解释的排除原因。业务配置不会被整类排除。 */
-export function exclusionReason(path: string, excludedDirectories: string[] = ['docs/product']): string | undefined {
-  const parts = path.split('/');
-  if (parts.some(part => ['.git', '.product-docs', 'node_modules', 'dist', 'build', 'coverage', '.venv', 'venv', '__pycache__', '.next', '.ssh', '.aws', '.azure'].includes(part))) return '版本元数据、工具状态、依赖或构建目录';
-  const managed = excludedDirectories.find(directory => path === directory || path.startsWith(directory + '/'));
-  if (managed) return `项目指定的产品资料输出目录：${managed}`;
-  const file = parts.at(-1)!;
-  if (/^(\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa(?:\..*)?|id_ed25519(?:\..*)?|credentials(?:\..*)?|secrets?(?:\..*)?)$/i.test(file)
-    || /\.(pem|key|pfx|p12|log)$/i.test(file)) return '常见凭据或日志文件';
-  return;
+  unavailable?: Exclusion[];
+  staged?: StagedChange[];
 }
 
-export async function captureLocalSource(directory: string, sourceId?: string, options: { excludeDirectories?: string[]; scanRules?: SnapshotScanRules } = {}): Promise<LocalSnapshot> {
+export function sourceVersion(snapshot: LocalSnapshot) {
+  return {
+    source_id: snapshot.source_id, version: snapshot.snapshot_id, kind: snapshot.kind, scope: snapshot.source_scope ?? '.',
+    capture_mode: snapshot.capture_mode ?? 'worktree', commit: snapshot.commit,
+    rules_version: snapshot.rules_version, config_sha256: digest(JSON.stringify(snapshot.scan_rules ?? null)),
+    manifest_sha256: digest(JSON.stringify(fileManifest(snapshot.files))),
+    ...(snapshot.staged ? { staged_sha256: digest(JSON.stringify(stagedManifest(snapshot.staged))) } : {}),
+    ...(snapshot.origin_uri ? { origin_uri: snapshot.origin_uri } : {}),
+  };
+}
+
+async function stagedChanges(root: string, rules: SnapshotScanRules, excluded: Exclusion[], unavailable: Exclusion[], signal?: AbortSignal) {
+  const delta = await gitOutput(root, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', '--relative', '-z', '--'], signal);
+  const pairs = delta ? delta.slice(0, -1).split('\0') : [];
+  const staged: StagedChange[] = [];
+  for (let index = 0; index < pairs.length; index += 2) {
+    signal?.throwIfAborted();
+    const [oldMode, mode, oldObject, object, status] = pairs[index].slice(1).split(' ');
+    const path = pairs[index + 1];
+    const reason = exclusionReason(path, rules.excluded_directories, rules.included_directories);
+    if (reason) { excluded.push({ path, reason }); continue; }
+    if (status === 'U') { unavailable.push({ path, reason: 'Git 暂存区存在未解决冲突' }); continue; }
+    try {
+      const file = mode.startsWith('100') ? await readGitText(root, object, path, signal) : undefined;
+      if (file) staged.push({ path, file });
+      else if (oldMode.startsWith('100') && await readGitText(root, oldObject, path, signal)) staged.push({ path });
+      else excluded.push({ path, reason: '暂存项为二进制、符号链接或子模块' });
+    } catch { unavailable.push({ path, reason: 'Git 暂存区对象无法读取' }); }
+  }
+  return staged.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function captureLocalSource(directory: string, sourceId = `source_${randomUUID()}`,
+  options: SourceScanOptions & { signal?: AbortSignal } = {}): Promise<LocalSnapshot> {
+  const { signal } = options;
   const root = await realpath(directory);
   if (!(await lstat(root)).isDirectory()) throw new Error('代码来源必须是目录');
-  let excludedDirectories: string[] = [];
-  if (options.scanRules) {
-    if (options.scanRules.version !== '2' || !Array.isArray(options.scanRules.excluded_directories)) throw new Error('快照扫描规则版本不受支持');
-    excludedDirectories = [...options.scanRules.excluded_directories];
-    if (excludedDirectories.some(path => typeof path !== 'string' || !path || isAbsolute(path) || /[:\\]|(^|\/)\.\.?(\/|$)/.test(path))) throw new Error('保存的快照排除范围无效');
-  } else {
-    for (const output of options.excludeDirectories ?? []) {
-      const absolute = resolve(output);
-      const sourceInsideOutput = relative(absolute, root);
-      if (!sourceInsideOutput || sourceInsideOutput !== '..' && !sourceInsideOutput.startsWith('..' + sep) && !isAbsolute(sourceInsideOutput)) throw new Error('代码来源不能位于受管资料输出目录内部');
-      const path = relative(root, absolute);
-      if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) continue;
-      excludedDirectories.push(path.split(sep).join('/'));
+  const scan_rules = sourceScanRules(root, options);
+  const legacy = scan_rules.version === '2';
+  async function scan() {
+    signal?.throwIfAborted();
+    const source_scope = await gitWorkingScope(root, signal);
+    let commit: string | null = null;
+    if (source_scope && (!legacy || source_scope === '.')) {
+      commit = (await gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal).catch(error => {
+        if (error.code === 1) return '';
+        throw error;
+      })).trim() || null;
     }
-  }
-  const scan_rules: SnapshotScanRules = { version: '2', excluded_directories: [...new Set(excludedDirectories)].sort() };
-  const scan = async () => {
+    const selected = !legacy && source_scope
+      ? new Set((await gitOutput(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--'], signal)).split('\0').filter(Boolean))
+      : undefined;
+    const parents = new Set<string>();
+    for (const path of selected ?? []) {
+      for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) parents.add(path.slice(0, slash));
+    }
     const files: SnapshotFile[] = [];
     const excluded: Exclusion[] = [];
+    const unavailable: Exclusion[] = [];
     async function visit(path: string) {
-      for (const item of (await readdir(path, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      signal?.throwIfAborted();
+      let entries;
+      try { entries = await readdir(path, { withFileTypes: true }); }
+      catch (error) {
+        if (legacy || !['EACCES', 'EPERM', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        unavailable.push({ path: relative(root, path).split(sep).join('/') || '.', reason: '目录无法读取' });
+        return;
+      }
+      if (!legacy && path !== root && entries.some(item => item.name === '.git')) {
+        excluded.push({ path: relative(root, path).split(sep).join('/'), reason: '嵌套 Git 仓库须单独登记' });
+        return;
+      }
+      for (const item of entries) {
+        signal?.throwIfAborted();
         const absolute = join(path, item.name);
-        const relativePath = relative(root, absolute).replaceAll('\\', '/');
-        const reason = exclusionReason(relativePath, scan_rules.excluded_directories);
+        const relativePath = relative(root, absolute).split(sep).join('/');
+        const reason = exclusionReason(relativePath, scan_rules.excluded_directories, scan_rules.included_directories, item.isDirectory());
         if (reason) { excluded.push({ path: relativePath, reason }); continue; }
-        const info = await lstat(absolute);
-        if (info.isSymbolicLink()) { excluded.push({ path: relativePath, reason: '符号链接不进入本地快照' }); continue; }
-        if (info.isDirectory()) { await visit(absolute); continue; }
-        if (!info.isFile()) { excluded.push({ path: relativePath, reason: '不是普通文件' }); continue; }
-        if (info.size > 1024 * 1024) { excluded.push({ path: relativePath, reason: '文件超过首版 1 MiB 读取预算' }); continue; }
-        const bytes = await readFile(absolute);
-        if (bytes.includes(0)) { excluded.push({ path: relativePath, reason: '二进制文件暂不进入分析任务' }); continue; }
-        files.push({ path: relativePath, hash: digest(bytes), size: bytes.length, content: bytes.toString('utf8') });
+        if (item.isSymbolicLink()) { excluded.push({ path: relativePath, reason: '符号链接不进入本地快照' }); continue; }
+        if (selected) {
+          if (item.isDirectory() && selected.has(relativePath) && !parents.has(relativePath)) {
+            excluded.push({ path: relativePath, reason: '子模块或嵌套仓库须单独登记' });
+            continue;
+          }
+          const listed = item.isDirectory() ? parents.has(relativePath) : selected.has(relativePath);
+          if (!listed && !explicitlyIncluded(relativePath, scan_rules.included_directories, item.isDirectory())) {
+            excluded.push({ path: relativePath, reason: '未纳入 Git 跟踪或未忽略文件范围' });
+            continue;
+          }
+        }
+        if (item.isDirectory()) { await visit(absolute); continue; }
+        if (!item.isFile()) { excluded.push({ path: relativePath, reason: '不是普通文件' }); continue; }
+        let file: SnapshotFile | undefined;
+        try {
+          if (legacy) {
+            const info = await lstat(absolute);
+            if (!info.isFile()) throw new Error('扫描期间文件类型变化');
+            if (info.size > 1024 * 1024) { excluded.push({ path: relativePath, reason: '文件超过首版 1 MiB 读取预算' }); continue; }
+            const bytes = await readFile(absolute, { signal });
+            if (!bytes.includes(0)) file = { path: relativePath, hash: digest(bytes), size: bytes.length, content: bytes.toString('utf8') };
+          } else {
+            const handle = await open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+            try {
+              if (!(await handle.stat()).isFile()) throw new Error('扫描期间文件类型变化');
+              signal?.throwIfAborted();
+              file = await readSnapshotText(relativePath, handle.createReadStream({ autoClose: false, signal }));
+            } finally { await handle.close(); }
+          }
+        } catch (error) {
+          if (legacy || !['EACCES', 'EPERM', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          unavailable.push({ path: relativePath, reason: '文件无法读取' });
+          continue;
+        }
+        if (file) files.push(file);
+        else excluded.push({ path: relativePath, reason: '非 UTF-8 文本或二进制文件暂不进入分析任务' });
       }
     }
     await visit(root);
-    return { files, excluded };
-  };
+    const staged = !legacy && source_scope ? await stagedChanges(root, scan_rules, excluded, unavailable, signal) : [];
+    signal?.throwIfAborted();
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    excluded.sort((a, b) => a.path.localeCompare(b.path));
+    unavailable.sort((a, b) => a.path.localeCompare(b.path));
+    return { files, excluded, unavailable, commit, source_scope, ...(source_scope && !legacy ? { staged } : {}),
+      snapshot_id: snapshotId(scan_rules, files, unavailable, staged) };
+  }
   const first = await scan();
-  let commit: string | null = null;
-  try {
-    const gitRoot = await realpath((await execute('git', ['-C', root, 'rev-parse', '--show-toplevel'])).stdout.trim());
-    if (gitRoot === root) commit = (await execute('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout.trim();
-  } catch { /* 普通目录与未提交仓库仍可按内容固定。 */ }
   const second = await scan();
-  const fingerprint = (files: SnapshotFile[]) => digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash }))));
-  if (fingerprint(first.files) !== fingerprint(second.files)) throw new Error('扫描期间代码发生变化，请固定工作区后重试');
-  const snapshot_id = `snapshot_${digest(JSON.stringify({ scan_rules, files: second.files.map(({ path, hash }) => ({ path, hash })) }))}`;
-  return { source_id: sourceId || `source_${randomUUID()}`, root, kind: commit ? 'git' : 'directory', commit, snapshot_id, rules_version: '2', scan_rules, ...second };
+  if (first.snapshot_id !== second.snapshot_id || first.commit !== second.commit || first.source_scope !== second.source_scope) throw new Error('扫描期间代码发生变化，请固定工作区后重试');
+  return { source_id: sourceId, root, kind: (legacy ? second.commit : second.source_scope) ? 'git' : 'directory',
+    capture_mode: 'worktree', rules_version: scan_rules.version, scan_rules, ...second };
 }

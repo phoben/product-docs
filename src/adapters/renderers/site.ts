@@ -3,7 +3,7 @@ import { resolve, join, relative, isAbsolute, sep, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validatePackage } from '../../schema/index.ts';
-import { activeRuntimeProject, prepareRuntimeCapability } from '../../dependencies/runtime.ts';
+import { resolveRuntimeProject, prepareRuntimeCapability } from '../../dependencies/runtime.ts';
 import { runSitePython, siteFilesystemPath, probeInstalledSiteEnvironment } from '../../dependencies/site.ts';
 
 async function exists(path: string) {
@@ -113,7 +113,7 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const config = { site_name: manifest.name, docs_dir: siteFilesystemPath(docs), site_dir: siteFilesystemPath(join(work, 'html')), use_directory_urls: false, theme: { name: 'mkdocs', locale: String(manifest.language).startsWith('zh') ? 'zh_CN' : 'en', highlightjs: false }, nav: navigation };
   const configFile = join(work, 'mkdocs.yml');
   await writeFile(configFile, JSON.stringify(config));
-  const runtimeProject = await activeRuntimeProject(project, 'site');
+  const { root: runtimeProject, recovery } = await resolveRuntimeProject(project, 'site');
   const selectedRuntime = await probeInstalledSiteEnvironment(runtimeProject);
   if (selectedRuntime.status !== 'ready') throw new Error(`网页运行环境未通过探测：${JSON.stringify(selectedRuntime.details)}`);
   runSitePython(runtimeProject, ['build', '--strict', '--config-file', siteFilesystemPath(configFile)]);
@@ -129,5 +129,6 @@ export async function buildSite(project: string, packageDirectory: string, forma
   const publication = { schema_version: '1.0', renderer: `mkdocs-${selectedRuntime.version}`, runtime: selectedRuntime.details, documentation_version: manifest.documentation_version, audience: scoped ? audience : undefined,
     input_files: inputFiles, input_hashes: hashes, input_ids: [...consumed.map(item => item.id), ...(scoped ? [...selectedBlocks] : [...checked.blocks.values()].filter(item => files.includes(item.file)).map(item => item.id))], output };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
-  return { status: 'completed', output, publication, message: '网页构建完成。内容核验状态以资料包记录为准。' };
+  return { status: 'completed', output, publication, ...(recovery ? { recovery } : {}),
+    message: '网页构建完成。内容核验状态以资料包记录为准。' };
 }

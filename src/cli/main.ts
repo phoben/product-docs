@@ -8,30 +8,26 @@ import { serveSite } from '../adapters/renderers/serve.ts';
 import { readFile } from 'node:fs/promises';
 import { createImpact, createSnapshotImpact } from '../core/impact.ts';
 import { compareGitRange, resolveGitRange, resolvePullRequest } from '../adapters/sources/git.ts';
+import { normalizedDirectories } from '../adapters/sources/selection.ts';
 import { applyUpdate, recoverUpdate } from '../core/update.ts';
 import { readMaintenance } from '../core/state.ts';
-import { runWebJourney } from '../adapters/runners/web.ts';
 import { runCliJourney } from '../adapters/runners/cli.ts';
 import { runHttpJourney } from '../adapters/runners/http.ts';
+import { verifyObservation } from '../core/observation.ts';
 import { auditPackage } from '../core/audit.ts';
-import { buildPdf } from '../adapters/renderers/pdf.ts';
-import { buildSlides } from '../adapters/renderers/slides.ts';
 import { probeDependencies, createDependencyLock, resolveCapability } from '../dependencies/index.ts';
-import { buildVideo } from '../adapters/renderers/video.ts';
 import { createBatch, claimBatchItem, finishBatchItem, resumeBatch, batchReport, mergeBatchProgress } from '../core/batches.ts';
 import { detectEgo, reuseEgoSkill } from '../dependencies/ego.ts';
 import { handleLifecycleEvent } from '../core/events.ts';
-import { documentationDirectory, configuredSources } from '../core/config.ts';
+import { documentationDirectory, configuredSources, sourceSettings } from '../core/config.ts';
 import { createRemoteRun } from '../core/remote-run.ts';
-import { prepareRemotion } from '../dependencies/remotion.ts';
-import { buildRemotionVideo } from '../adapters/renderers/remotion.ts';
 import { recordPublication, packOffline, type RendererResult } from '../core/publications.ts';
 import { videoAffectedScenes } from '../core/video-impact.ts';
 import { publishRun, recoverPublish } from '../core/publish.ts';
 import { recordProgress } from '../core/progress.ts';
 import { manageRuntimeCapability } from '../dependencies/runtime.ts';
 import { readCheckpoint, recoverCheckpoint, saveCheckpoint, resolveCheckpointReminder } from '../core/checkpoint.ts';
-import { canonicalProjectPath } from '../core/paths.ts';
+import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 import { optionalDependencyFile, writeDependencyFile } from '../dependencies/project-lock.ts';
 import { safePublicationPath } from '../adapters/renderers/common.ts';
 import { readInput } from './inputs.ts';
@@ -49,31 +45,74 @@ export async function run(args: string[]) {
     return value;
   };
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
-    console.log(['Product Docs：所有命令仅作用于当前目录，不接受路径参数。',
-      '项目：init（交互多选平台与配置） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
+    console.log(['用法：ontowick <命令>（兼容入口：pdocs）',
+      'Product Docs：项目命令使用当前目录，不接受路径参数。接入和任务首查可从当前目录识别项目根。',
+      '项目：init（默认仅安装知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
+      '接入：onboard [目标] [--host codex|claude] [--language zh-CN|en] [--yes]，从当前目录识别项目；--yes 确认接入该项目。',
+      '用户级发现：discovery install|status|upgrade|remove|recover [--host codex|claude]；修改须 --yes，install --workspace 授权从当前目录识别子项目。',
       '资料：validate | status；资料目录来自当前项目配置。',
+      '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
-      '维护：impact | progress | update | recover-update <事务编号> | audit',
+      'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
+      '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
+      '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
+      '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
+      '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
+      '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
+      '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
+      '可选制品连接：produce install | uninstall | preview <批次> | publish <批次>。',
+      '查找已登记课件：produce slides-find [标题] [业务名称]。',
       '依赖：deps probe | deps plan <能力> | deps prepare site|ego|video | deps inspect|upgrade|repair|rollback|uninstall|recover site|video',
       '视频许可使用声明：--license-use individual-research 或 commercial-licensed',
       '批次：batch create | batch claim <批次> <项> | batch finish <批次> <项> <token> | batch resume|report <批次> | batch merge <批次> <修订>',
       '检查点：checkpoint show|save|recover | checkpoint resolve <建议编号> <解决依据>',
       '事件：event | hooks install|remove|recover（全部已登记平台，原生信任由用户审核）',
+      '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
+      '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
+      '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
+      '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
+      '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
+      '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
+      '索引：knowledge rebuild-index；检索可按 --revision 指定知识修订，search/rules/locate 可按业务和记录时点查询规则。',
+      '收货判断：rules [名称或编号] --receipt 场景JSON。',
+      '流程判断：flows [名称或编号] --operation 场景JSON。',
+      '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
+      '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
+      '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
+      '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
   try {
+    if (command === '--version' && rawRest.every(value => value === '--json') && rawRest.length <= 1) {
+      const { packageVersion } = await import('../adapters/hosts/discovery.ts');
+      const version = await packageVersion();
+      console.log(json ? JSON.stringify(version) : `${version.name} ${version.version}`);
+      return;
+    }
     let result: unknown;
-    const root = process.cwd();
+    const root = await canonicalPath(process.cwd());
     const docsDirectory = () => documentationDirectory(root);
+    const revisionFlags = ['--revision', '--domain'];
+    const timeFlags = ['--valid-at', '--known-at', '--conditions'];
+    const answerFlags = ['--purpose', '--role', '--max-tokens', '--cursor'];
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
-      run: ['--intent'], deps: ['--license-use'],
+      run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
+      prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'], review: [], flow: ['--attempt', '--artifacts'],
+      onboard: ['--host', '--language', '--yes'],
+      discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
-      impact: [], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
+      impact: ['--artifacts'], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
+      knowledge: ['--valid-at', '--known-at', '--conditions'],
+      overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
+      flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
+      search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
+      locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
+      select: [], media: [], artifact: [], produce: [],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -83,7 +122,7 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
-      if (argument === '--yes') continue;
+      if (argument === '--yes' || argument === '--artifacts' || argument === '--workspace') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
@@ -122,6 +161,173 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'produce': {
+        const { productionCommand } = await import('../adapters/production/index.ts');
+        result = await productionCommand(root, rest);
+        break;
+      }
+      case 'artifact': {
+        const { artifactCommand } = await import('../core/artifacts/registration.ts');
+        result = await artifactCommand(root, rest);
+        break;
+      }
+      case 'watch': {
+        if (rest.length === 1 && rest[0] === 'status') {
+          const { readSourceWatch } = await import('../core/sync/journal.ts');
+          result = await readSourceWatch(root);
+        } else if (!rest.length) {
+          const { watchProject } = await import('../core/sync/watch.ts');
+          result = await watchProject(root, value => console.log(json ? JSON.stringify(value) : JSON.stringify(value, null, 2)));
+          if ((result as { status: string }).status === 'degraded') process.exitCode = 1;
+        } else throw new Error('监听只支持 watch 或 watch status');
+        break;
+      }
+      case 'onboard': {
+        const { onboard } = await import('../core/onboard.ts');
+        const host = option('--host'), language = option('--language');
+        if (rest.length > 1 || rest[0] !== undefined && (!rest[0].trim() || rest[0].trim().length > 512) ||
+          host !== undefined && host !== 'codex' && host !== 'claude' ||
+          language !== undefined && language !== 'zh-CN' && language !== 'en') throw new Error('接入请求的目标、宿主或语言无效');
+        result = await onboard(root, { goal: rest[0], host, language, yes: used.has('--yes') });
+        break;
+      }
+      case 'discovery': {
+        const { manageDiscovery } = await import('../adapters/hosts/discovery.ts');
+        const { currentHost } = await import('../adapters/hosts/index.ts');
+        const { projectDirectory } = await import('../core/onboard.ts');
+        const host = option('--host') ?? currentHost();
+        const [action] = rest;
+        const workspace = used.has('--workspace');
+        if (rest.length !== 1 || action !== 'install' && action !== 'upgrade' && action !== 'remove' &&
+          action !== 'status' && action !== 'recover' || workspace && action !== 'install') throw new Error('用户级发现操作无效');
+        if (host !== 'codex' && host !== 'claude') throw new Error('请确定用户级入口适用的宿主');
+        if (action !== 'status' && !used.has('--yes')) throw new Error('修改用户级入口需要明确授权');
+        const scope = action !== 'install' ? undefined : { root: workspace ? await canonicalPath(root) : (await projectDirectory(root)).root, workspace };
+        result = await manageDiscovery(host, action, scope);
+        break;
+      }
+      case 'prepare': case 'context': case 'finish': {
+        const { orchestrateTask } = await import('../core/orchestration/task.ts');
+        const { projectDirectory } = await import('../core/onboard.ts');
+        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'));
+        break;
+      }
+      case 'review': {
+        const { reviewCommand } = await import('../core/orchestration/review.ts');
+        result = await reviewCommand(root, rest);
+        break;
+      }
+      case 'flow': {
+        const { flowCommand } = await import('../core/orchestration/flow.ts');
+        const { projectDirectory } = await import('../core/onboard.ts');
+        result = await flowCommand((await projectDirectory(root)).root, rest, option('--attempt'), used.has('--artifacts'));
+        break;
+      }
+      case 'select': case 'media': {
+        if (command === 'select' ? rest.length > 1 || rest.length === 1 && rest[0] !== 'export' : rest.length !== 1) {
+          throw new Error('请使用 select [export] 或 media <素材编号>');
+        }
+        const { runSelection } = await import('../core/selection/index.ts');
+        result = await runSelection(root, command === 'media' ? { media: rest[0] } : { export: rest[0] === 'export' });
+        break;
+      }
+      case 'migrate': {
+        if (rest.length === 1 && rest[0] === 'plan') {
+          assertFlags([]);
+          const { planMigration } = await import('../core/migration/plan.ts');
+          result = await planMigration(root);
+        } else if (rest.length === 2 && rest[0] === 'apply') {
+          const { applyMigration } = await import('../core/migration/apply.ts');
+          result = await applyMigration(root, rest[1], option('--legacy-writers'));
+        } else if (rest.length === 2 && (rest[0] === 'recover' || rest[0] === 'rollback')) {
+          const { recoverMigration } = await import('../core/migration/recover.ts');
+          result = await recoverMigration(root, rest[1], rest[0], option('--legacy-writers'));
+        } else throw new Error('请使用 migrate plan 或 migrate apply|recover|rollback <计划编号>，只读取当前项目位置');
+        break;
+      }
+      case 'inventory': {
+        const { saveInventory, readInventory, auditInventory } = await import('../core/inventory.ts');
+        if (rest[0] === 'save' && rest.length === 2) result = await saveInventory(root, rest[1], await readInput('inventory'));
+        else if (rest[0] === 'read' && (rest.length === 3 || rest.length === 4)) result = await readInventory(root, rest[1], rest[2], rest[3]);
+        else if (rest[0] === 'audit' && (rest.length === 2 || rest.length === 3)) result = await auditInventory(root, rest[1], await readInput('knowledge'), rest[2]);
+        else throw new Error('请按 --help 指定独立盘点命令、范围和修订');
+        break;
+      }
+      case 'knowledge': {
+        const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
+        if (rest[0] !== 'replay') assertFlags([]);
+        if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
+          const { investigate } = await import('../core/knowledge/investigation.ts');
+          result = await investigate(root, rest, readInput);
+        } else if (rest[0] === 'replay' && rest.length === 2) {
+          const now = new Date().toISOString();
+          const conditions = option('--conditions');
+          result = await replayKnowledge(root, rest[1], {
+            valid_at: option('--valid-at', now)!, known_at: option('--known-at', now)!,
+            conditions: conditions === undefined ? undefined : JSON.parse(conditions),
+          });
+        } else if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
+        else if (rest[0] === 'quality' && rest.length === 1) {
+          const { checkKnowledgeQuality } = await import('../core/knowledge/quality.ts');
+          result = await checkKnowledgeQuality(root, await readInput('knowledge'), 'development');
+        } else if (rest[0] === 'submit' && rest.length === 1) result = await submitKnowledge(root, await readInput('knowledge'));
+        else if (rest[0] === 'publish' && rest.length === 2) result = await recoverKnowledge(root, rest[1], 'publish');
+        else if (rest[0] === 'recover' && rest.length === 3 && ['resume', 'discard'].includes(rest[2])) {
+          result = await recoverKnowledge(root, rest[1], rest[2] === 'discard' ? 'discard' : 'publish');
+        }
+        else if (rest[0] === 'read' && rest.length <= 2) result = await readKnowledge(root, rest[1]);
+        else if (rest[0] === 'trace' && rest.length === 2) result = await readKnowledge(root, rest[1], { trace: await readInput('knowledge-trace') });
+        else if (rest[0] === 'derive' && rest.length === 3) {
+          const { deriveKnowledge } = await import('../core/knowledge/inference.ts');
+          result = await deriveKnowledge(root, rest[1], rest[2]);
+        } else if (rest[0] === 'rebuild-index' && rest.length === 1) {
+          const { rebuildQueryIndex } = await import('../core/query/index.ts');
+          result = await rebuildQueryIndex(root);
+        } else throw new Error('请按 --help 指定知识命令及编号');
+        break;
+      }
+      case 'overview':
+      case 'search':
+      case 'locate':
+      case 'rules':
+      case 'roles':
+      case 'flows':
+      case 'glossary': {
+        const count = command === 'overview' ? 0 : 1;
+        const text = rest[0]?.trim();
+        if (rest.length > count || (command === 'search' || command === 'locate') && !text || rest.length && !text) {
+          throw new Error('请使用 --help 查看检索命令和检索词用法');
+        }
+        const revision = option('--revision');
+        if (revision !== undefined && (!/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))) {
+          throw new Error('--revision 须为正整数知识修订号');
+        }
+        const validAt = option('--valid-at'), knownAt = option('--known-at'), conditions = option('--conditions');
+        const purpose = option('--purpose'), maxTokens = option('--max-tokens'), cursor = option('--cursor');
+        const receipt = option('--receipt'), operation = option('--operation');
+        if (purpose !== undefined && purpose !== 'development' && purpose !== 'delivery') throw new Error('查询用途须为 development 或 delivery');
+        if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
+        if ((maxTokens || cursor) && Boolean(validAt) !== Boolean(knownAt)) throw new Error('历史续查须同时固定业务时点和记录时点');
+        if (revision && (validAt || knownAt || conditions)) throw new Error('请在固定知识修订和双时间查询中选择一种');
+        if (conditions && !validAt && !knownAt) throw new Error('--conditions 须与历史时点一起使用');
+        const now = new Date().toISOString();
+        const { queryLocalKnowledge } = await import('../core/query/index.ts');
+        const kinds: Record<string, string> = { rules: 'claim', roles: 'role', flows: 'workflow', glossary: 'term' };
+        const scenario = (value?: string) => {
+          if (value === undefined) return;
+          try { return JSON.parse(value); }
+          catch { return null; }
+        };
+        result = await queryLocalKnowledge(root, {
+          text, kind: kinds[command], domain: option('--domain'), overview: command === 'overview', locate: command === 'locate',
+          purpose, role: option('--role'), maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor,
+          receipt: scenario(receipt), operation: scenario(operation), impactFrom: option('--impact-from'),
+          revision: revision === undefined ? undefined : Number(revision),
+          time: validAt || knownAt ? { valid_at: validAt ?? now, known_at: knownAt ?? now,
+            conditions: conditions === undefined ? undefined : JSON.parse(conditions) } : undefined,
+        });
+        break;
+      }
       case 'checkpoint':
         result = rest[0] === 'resolve' ? await resolveCheckpointReminder(process.cwd(), rest[1], rest[2])
           : rest[0] === 'recover' ? await recoverCheckpoint(process.cwd())
@@ -153,8 +359,9 @@ export async function run(args: string[]) {
       case 'run':
         if (rest[0] === 'create') {
           const remote = await readInput('remote', true);
-          if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote) || Object.keys(remote).some(key => !['remote', 'ref'].includes(key)) || typeof remote.remote !== 'string' || !remote.remote || typeof remote.ref !== 'string' || !remote.ref)) throw new Error('remote.json 需要明确 remote 地址和 ref 版本');
-          result = remote !== undefined ? await createRemoteRun(root, remote.remote, remote.ref, { intent: option('--intent', 'full') })
+          if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote) || Object.keys(remote).some(key => !['remote', 'ref', 'include_directories'].includes(key)) || typeof remote.remote !== 'string' || !remote.remote || typeof remote.ref !== 'string' || !remote.ref)) throw new Error('remote.json 需要明确 remote 地址和 ref 版本');
+          result = remote !== undefined ? await createRemoteRun(root, remote.remote, remote.ref, { intent: option('--intent', 'full'),
+            includeDirectories: remote.include_directories === undefined ? [] : normalizedDirectories(remote.include_directories) })
             : await createRun(root, await configuredSources(root), { intent: option('--intent', 'full') });
         }
         else if (rest[0] === 'resume' && rest[1]) result = await resumeRun(process.cwd(), rest[1]);
@@ -176,6 +383,7 @@ export async function run(args: string[]) {
         else if (rest[0] === 'prepare' && rest[1] === 'video') {
           const licenseUse = option('--license-use');
           if (licenseUse && licenseUse !== 'individual-research' && licenseUse !== 'commercial-licensed') throw new Error('使用情境支持 individual-research 或 commercial-licensed');
+          const { prepareRemotion } = await import('../dependencies/remotion.ts');
           result = await prepareRemotion(process.cwd(), { licenseUse: licenseUse as 'individual-research' | 'commercial-licensed' | undefined });
         }
         else if (rest[0] === 'prepare' && rest[1] === 'ego') result = await reuseEgoSkill(process.cwd());
@@ -185,13 +393,22 @@ export async function run(args: string[]) {
         break;
       case 'build':
         if (option('--format', 'html') === 'html') result = await buildSite(process.cwd(), await docsDirectory(), 'html', { audience: option('--audience')?.split(',') });
-        else if (option('--format') === 'pdf') result = await buildPdf(process.cwd(), await docsDirectory(), undefined, { audience: option('--audience')?.split(',') });
+        else if (option('--format') === 'pdf') {
+          const { buildPdf } = await import('../adapters/renderers/pdf.ts');
+          result = await buildPdf(process.cwd(), await docsDirectory(), undefined, { audience: option('--audience')?.split(',') });
+        }
         else if (option('--format') === 'pptx') {
+          const { buildSlides } = await import('../adapters/renderers/slides.ts');
           result = await buildSlides(root, await docsDirectory(), await readInput('course'));
         } else if (option('--format') === 'video') {
           const story = await readInput('storyboard');
-          if (option('--renderer', 'playwright') === 'remotion') result = await buildRemotionVideo(process.cwd(), await docsDirectory(), story);
-          else if (option('--renderer', 'playwright') === 'playwright') result = await buildVideo(process.cwd(), await docsDirectory(), story);
+          if (option('--renderer', 'playwright') === 'remotion') {
+            const { buildRemotionVideo } = await import('../adapters/renderers/remotion.ts');
+            result = await buildRemotionVideo(process.cwd(), await docsDirectory(), story);
+          } else if (option('--renderer', 'playwright') === 'playwright') {
+            const { buildVideo } = await import('../adapters/renderers/video.ts');
+            result = await buildVideo(process.cwd(), await docsDirectory(), story);
+          }
           else throw new Error('视频渲染器支持 remotion 或 playwright');
         } else throw new Error('当前构建支持 html、pdf、pptx、video');
         {
@@ -227,16 +444,28 @@ export async function run(args: string[]) {
         result = { status: 'completed', url: preview.url, message: '按 Ctrl+C 结束预览' };
         break;
       }
-      case 'verify':
-        if (option('--runner', 'web') === 'cli') result = await runCliJourney(await readInput('verify'));
-        else if (option('--runner', 'web') === 'http') result = await runHttpJourney(await readInput('verify'));
-        else if (option('--runner', 'web') === 'web') result = await runWebJourney(await readInput('verify'), await canonicalProjectPath(root, '.product-docs/evidence'));
+      case 'verify': {
+        const runner = option('--runner', 'web')!;
+        const input = await readInput('verify');
+        if (input && Object.hasOwn(input, 'target')) result = await verifyObservation(root, runner, input);
+        else if (runner === 'cli') result = await runCliJourney(input);
+        else if (runner === 'http') result = await runHttpJourney(input);
+        else if (runner === 'web') {
+          const { runWebJourney } = await import('../adapters/runners/web.ts');
+          result = await runWebJourney(input, await canonicalProjectPath(root, '.product-docs/evidence'));
+        }
         else throw new Error('执行器支持 web、cli、http');
         break;
+      }
       case 'audit':
         result = await auditPackage(await docsDirectory(), await readInput('audit'));
         break;
       case 'impact': {
+        if (used.has('--artifacts')) {
+          const { artifactImpact } = await import('../core/artifacts/references.ts');
+          result = await artifactImpact(root);
+          break;
+        }
         const request = await readInput('impact');
         if (!request || typeof request !== 'object' || Array.isArray(request) || Object.entries(request).some(([key, value]) => !['from_run', 'to_run', 'source_id', 'commit', 'from', 'to', 'release_from', 'release_to', 'pr', 'repo'].includes(key) || typeof value !== 'string' || !value.trim())) throw new Error('impact.json 请求字段无效');
         const modes = [!!request.from_run, !!request.commit, request.from !== undefined || request.to !== undefined, request.release_from !== undefined || request.release_to !== undefined, !!request.pr].filter(Boolean).length;
@@ -260,8 +489,10 @@ export async function run(args: string[]) {
           if (!range) throw new Error('请提供 --from-run、--commit、--from/--to、发布范围或 --pr');
           const identity = request.source_id ?? await sourceIdentity(root, repository);
           if (!/^source_[a-f0-9-]{36}$/.test(identity)) throw new Error('来源编号无效');
-          const snapshots = await compareGitRange(repository, range, identity);
-          result = { ...await createSnapshotImpact(process.cwd(), snapshots.before, snapshots.after, packageDirectory, range), range };
+          const settings = await sourceSettings(root);
+          const snapshots = await compareGitRange(repository, range, identity, { excludeDirectories: [packageDirectory],
+            includeDirectories: settings.find(item => item.path === repository)?.includeDirectories });
+          result = { ...await createSnapshotImpact(process.cwd(), snapshots.before, snapshots.after, packageDirectory, range, snapshots.pr_base), range };
         }
         break;
       }
@@ -308,6 +539,8 @@ export async function run(args: string[]) {
       if (value.registered_platforms) console.log(`当前已登记平台：${names(value.registered_platforms) || '无'}`);
       if (value.hooks_review_required?.length) console.log(`请在 ${names(value.hooks_review_required)} 中按原生规则审核新的 Hook 定义。`);
       if (value.retained?.length) console.log(`已保留用户修改：\n${value.retained.join('\n')}`);
+    } else if (command === 'inventory' && rest[0] === 'audit' && !json) {
+      console.log(JSON.stringify(result, (key, value: unknown) => key === 'ratio' && value === null ? '未定义' : value, 2));
     } else console.log(json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
     if (['blocked', 'failed', 'conflict'].includes((result as { status?: string }).status ?? '')) process.exitCode = 1;
   } catch (error) {

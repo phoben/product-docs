@@ -1,0 +1,133 @@
+{
+  "schema_version": "1.0",
+  "status": "passed",
+  "source_commit": "045858fbb0ff570c9872b9a94fd01d5e3f15dce2",
+  "platform": "win32",
+  "os": "Windows 11 Pro",
+  "kernel": "10.0.26300",
+  "architecture": "x64",
+  "node": "v24.19.0",
+  "npm": "11.17.0",
+  "packaging_attempts": [
+    {
+      "npm": "12.2.0",
+      "includes_shrinkwrap": false
+    },
+    {
+      "npm": "11.17.0",
+      "includes_shrinkwrap": true
+    }
+  ],
+  "package": "product-docs-workspace",
+  "package_version": "0.0.0",
+  "archive_file": "product-docs-workspace-0.0.0.tgz",
+  "archive_sha256": "eab06f9c4a6d92a97404fccdaf326222d14e5f9a66766dd1a4d0d56e009f4c8d",
+  "file_count": 280,
+  "package_file_list_sha256": "50b37ec9a043feabe3871b26f997948de21b0e9e401848d827d4a76a63a0cd42",
+  "source_lock_sha256": "32115c38c3d278a802f22f8460aa448cc691fbaaf1a4cbb0ccf82d0aced365b1",
+  "installed_shrinkwrap_sha256": "32115c38c3d278a802f22f8460aa448cc691fbaaf1a4cbb0ccf82d0aced365b1",
+  "installed_lock_sha256": "97e927cfde14e7331127be23aa23be4c4675a2eb3bb9212d6ff6f4d4e41668cc",
+  "project_lock_sha256": "aba340309c7caa54bc2e1b02f95988416a01564b914fcb3a008dcbc77fe91c5d",
+  "runtime_dependencies": {
+    "node_modules/ajv": "8.17.1",
+    "node_modules/fast-deep-equal": "3.1.3",
+    "node_modules/fast-uri": "3.1.9",
+    "node_modules/json-schema-traverse": "1.0.0",
+    "node_modules/require-from-string": "2.0.2"
+  },
+  "cli_compatibility": {
+    "commands": [
+      "ontowick",
+      "pdocs"
+    ],
+    "repeated_init_preserved": true,
+    "clean_and_initialized_doctor": true,
+    "child_isolated": true
+  },
+  "task_checkpoints": {
+    "created_pending": true,
+    "submitted_removed": true
+  },
+  "maintenance_rounds": [
+    {
+      "round": 1,
+      "update_id": "update_b20a0d1b-0cd6-49f7-9550-40cc10f49b7e",
+      "revision": 1,
+      "body_sha256": "af4c42e60f7de7833bb882065656009d5d05cedfa4339c2f9247285c827c00ff",
+      "baseline_advanced": true,
+      "human_note_preserved": true,
+      "identities_and_assets_unchanged": true
+    },
+    {
+      "round": 2,
+      "update_id": "update_91a7610d-1cd8-437e-993c-17cc3b60ddcc",
+      "revision": 2,
+      "body_sha256": "1316360f10e87b5837879ad44cd5fd51f46b7d52b7e7a2f8e56a53bb0f913b1d",
+      "baseline_advanced": true,
+      "human_note_preserved": true,
+      "identities_and_assets_unchanged": true
+    }
+  ],
+  "maintenance_scope": "固定来源版本的两轮合成业务文案修订",
+  "historical_package": {
+    "source_commit": "64c494e30238b95a2bca0220a2f51464ac4c8279",
+    "archive_sha256": "c5ae0db56e9bcbaa3e0895330f2ccbc4738c68662d88cbf0f6ba73dc4b16a01b",
+    "installed_lock_sha256": "e2ffe3993a5f9ec48d9f48f2d00d64ee6b0a0f8cfad2979efd32471f8d0661b8"
+  },
+  "migration": {
+    "input_sha256": "c7e1b3945bfaa38f33abdeccab18c7c208c2879dddc6c12faa45b31231ff68e6",
+    "knowledge_sha256": "554cabd7049f51c31eb2ed6df2c5e18e590e504690cb281aa30e3a7432321d5b",
+    "legacy_valid_before_and_after": true,
+    "both_aliases_same_receipt": true,
+    "pending_legacy_runs": 1
+  },
+  "selective_uninstall": {
+    "remaining_platforms": [
+      "codex"
+    ],
+    "user_takeover_preserved": true,
+    "upgrade_rejected_user_edit": true,
+    "original_host_rules_and_project_lock_preserved": true
+  },
+  "local_handoff": {
+    "from": "win32",
+    "to": "win32",
+    "transfer_receipt_sha256": "9417324f0d9aba1c84d0c96975625d432dbe30f6381af0f1f2f7e667b7bdadc6",
+    "knowledge_sha256": "977f376f129e23cec85a650ddf96220479590d158550e91f58112543e4a93bc6",
+    "rebuilt_index": "ready",
+    "pending_ids_preserved": 1
+  },
+  "cross_platform_handoff": {
+    "from": "linux",
+    "to": "win32",
+    "transfer_receipt_sha256": "01cc20ec54e6f6663a679baa4256e87c543342506d10b3576eb8e59beef90a4e",
+    "knowledge_sha256": "7772223b6cddec031cdd7dfe7c962793c14ef99709053f0707f757221e34a555",
+    "rebuilt_index": "ready",
+    "pending_ids_preserved": 1
+  },
+  "executable_suites": {
+    "suites": [
+      "ow-17",
+      "ow-19",
+      "ow-20",
+      "ow-22",
+      "ow-23",
+      "ow-24",
+      "ow-27",
+      "ow-28",
+      "ow-32"
+    ],
+    "tests": 52,
+    "failures": 0,
+    "skipped": 0,
+    "tap_sha256": "373cd1b1ef38dc918edb1d3187b82e78eb200768550f1581d39cdf8ac2b3fddd"
+  },
+  "native_trust": {
+    "config_transaction_checked": true,
+    "user_config_preserved": true,
+    "callback_protocol_replayed": true,
+    "codex": "pending",
+    "claude": "pending"
+  },
+  "real_business": "pending"
+}

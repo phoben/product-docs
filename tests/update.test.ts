@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, writeFile, mkdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -130,7 +130,7 @@ test('提交中发生冲突时PNG与元数据回滚，恢复保留二进制原�
     const actualPngMetadata = JSON.parse(await readFile('examples/generated-web/media/assets.json', 'utf8'));
     const actualPng = await readFile(join('examples/generated-web', actualPngMetadata.items[0].file));
     let updateId = '';
-    watcher = watch(join(root, 'provenance/updates'), (_event, file) => {
+    watcher = watch(await realpath(join(root, 'provenance/updates')), (_event, file) => {
       if (!updateId && file?.toString().endsWith('.journal')) {
         updateId = file.toString().slice(0, -'.journal'.length);
         writeFileSync(join(root, 'maintenance.json'), originalState + '\n');
