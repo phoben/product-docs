@@ -94,7 +94,7 @@ export async function run(args: string[]) {
       return;
     }
     let result: unknown;
-    const root = process.cwd();
+    const root = await canonicalPath(process.cwd());
     const docsDirectory = () => documentationDirectory(root);
     const revisionFlags = ['--revision', '--domain'];
     const timeFlags = ['--valid-at', '--known-at', '--conditions'];

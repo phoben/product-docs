@@ -24,6 +24,10 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v6
+      - name: 使用 Windows 原生归档器
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:SystemRoot 'System32') -Encoding utf8
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run check

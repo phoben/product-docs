@@ -1,6 +1,7 @@
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import { sourceIdentityContext } from '../source-identity.ts';
+import { canonicalPath } from '../paths.ts';
 import { digest, jsonObject, missing, object, type Inventory, type Report, type Scope } from './inventory.ts';
 
 const sourceId = (value: unknown): value is string => typeof value === 'string' && /^source_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -95,6 +96,16 @@ export async function mapSources(root: string, docsPrefix: string, locations: Aw
     register(match[1] ? remote : local, locator, cache.source_id);
   }
 
+  const shortPath = new Map<string, string>();
+  if (process.platform === 'win32') {
+    const locators = new Set([...local.keys(), ...[...persistent.keys()].flatMap(key => key.startsWith('local:') ? [key.slice(6)] : [])]);
+    for (const locator of locators) {
+      if (!/^[a-z]:[\\/]/i.test(locator) || !slash(locator).split('/').some(part => /~\d+(?:\.|$)/.test(part))) continue;
+      const physical = await canonicalPath(locator).catch(() => undefined);
+      if (physical) shortPath.set(locator, physical);
+    }
+  }
+
   const resolved = new Map<string, string>();
   // 相对登记与同编号的旧绝对登记共同证明可移交路径。先由仍可确认的配对找出旧项目根。
   const oldRoots = new Set<string>();
@@ -131,7 +142,12 @@ export async function mapSources(root: string, docsPrefix: string, locations: Aw
     record('portable_registry', persistent.get(source.portableKey));
     if (source.root) {
       record('legacy_registry', persistent.get(localKey(source.root)));
-      for (const id of local.get(source.root) ?? []) record('local_cache', id);
+      for (const id of local.get(source.root) ?? []) record('local_cache:' + id, id);
+      for (const [locator, physical] of shortPath) {
+        if (physical !== source.root || locator === physical) continue;
+        record('legacy_alias:' + digest(locator), persistent.get(localKey(locator)));
+        for (const id of local.get(locator) ?? []) record('local_cache:' + digest(locator) + ':' + id, id);
+      }
     }
     if (source.key.startsWith('project-source:')) {
       const suffix = source.key.slice('project-source:'.length);

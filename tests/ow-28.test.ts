@@ -118,6 +118,7 @@ test('重连先订阅，扫描期间保存时首次定位报告未知，且自�
       import { resolve } from 'node:path';
       import { setTimeout as delay } from 'node:timers/promises';
       const { watch } = fs, { readdir } = fsp;
+      const root = await fsp.realpath(process.cwd());
       let subscribed = false, paused = false;
       fs.watch = (path, options, listener) => {
         const subscription = watch(path, options, (kind, file) => {
@@ -127,7 +128,7 @@ test('重连先订阅，扫描期间保存时首次定位报告未知，且自�
         return subscription;
       };
       fsp.readdir = async (path, ...args) => {
-        if (!paused && resolve(path) === process.cwd()) {
+        if (!paused && resolve(path) === root) {
           if (!subscribed) throw new Error('扫描先于订阅');
           paused = true;
           await fsp.writeFile('.product-docs/scan-paused', '等待再次保存');

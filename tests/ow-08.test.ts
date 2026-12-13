@@ -1,3 +1,4 @@
+import { windowsShortPath } from './helpers/short-path.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -115,8 +116,10 @@ test('风险预览保留用户接管和冲突现场，显示待办、旧写者�
   await put(project, skill, '用户接管后留下的技能内容');
   await put(project, readme, (await readFile(join(project, readme), 'utf8')).replace('员工可以通过命令行提交申请', '仅在白班可以提交申请'));
   await put(project, baseline, (await readFile(join(project, baseline), 'utf8')).replace(/<!-- product-docs:begin submit_result -->[\s\S]+?<!-- product-docs:end submit_result -->/, ''));
+  const localDirectory = join(project, '本地 来源');
+  const legacyPath = await windowsShortPath(localDirectory) ?? localDirectory;
   await put(project, docs + '/provenance/source-identities.json', { schema_version: '1.0', identities: {
-    'project-source:本地 来源': localId, ['local:' + join(project, '本地 来源')]: gitId,
+    'project-source:本地 来源': localId, ['local:' + legacyPath]: gitId,
   } });
   await put(project, docs + '/未来.json', { schema_version: '9.0', kind: 'feature', note: '只留在原件中的内容' });
   await put(project, 'ontowick.config.json', { schema_version: '2.0' });

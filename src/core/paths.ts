@@ -29,7 +29,7 @@ export async function canonicalProjectPath(project: string, candidate: string): 
     if (containsPath(root, target)) return target;
 
     // NTFS 可能把正在删除的句柄报告为卷根下的内部路径。重新检查原路径，不使用该内部路径。
-    const deleted = process.platform === 'win32' && containsPath(root, requested) &&
+    const deleted = process.platform === 'win32' && (containsPath(root, requested) || containsPath(resolve(project), requested)) &&
       /^\$Extend\\\$Deleted\\[0-9a-f]{24}(?:\\|$)/i.test(relative(parse(root).root, target));
     if (!deleted) throw new Error('目标路径须位于项目内');
   }

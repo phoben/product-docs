@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -71,7 +71,7 @@ test('Agent 从子目录非交互接入当前项目，按宿主与语言取默�
   await writeFile(join(project, 'package.json'), '{"name":"purchase"}');
   await writeFile(join(child, 'package.json'), '{"name":"purchase-module"}');
   const result = cli(child, 'onboard', 'return limit', '--yes');
-  assert.equal(result.project_root, project);
+  assert.equal(result.project_root, await realpath(project));
   assert.equal(result.project_name, 'purchase');
   assert.equal(result.host, 'claude');
   assert.equal(result.action, 'initialized');

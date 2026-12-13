@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import { promisify } from 'node:util';
@@ -7,6 +8,9 @@ import { canonicalProjectPath } from '../../core/paths.ts';
 import type { Diagnostic, Maker, ReaderFile, Work } from './types.ts';
 
 const execute = promisify(execFile);
+// Windows 自带的归档器支持含中文的绝对路径，避免 PATH 中其他同名程序误解码。
+const nativeTar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : undefined;
+const tar = nativeTar && existsSync(nativeTar) ? nativeTar : 'tar';
 export const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export const portablePath = (path: unknown): path is string => typeof path === 'string' && path.length <= 240 &&
   path.split('/').every(part => !!part && !part.startsWith('.') && !/[. ]$|[\\:\x00-\x1f<>?"*|]/.test(part) &&
@@ -95,11 +99,11 @@ export async function packReader(stage: string, files: ReaderFile[]) {
   await mkdir(copy);
   await mkdir(reader);
   await writeReader(copy, files);
-  await execute('tar', ['-czf', archive, '-C', copy, '--', ...files.map(file => file.path)], { timeout: 60_000 });
-  const { stdout } = await execute('tar', ['-tzf', archive], { timeout: 60_000 });
+  await execute(tar, ['-czf', archive, '-C', copy, '--', ...files.map(file => file.path)], { timeout: 60_000 });
+  const { stdout } = await execute(tar, ['-tzf', archive], { timeout: 60_000 });
   if (JSON.stringify(stdout.trim().split(/\r?\n/).sort()) !== JSON.stringify(files.map(file => file.path).sort())) {
     throw new Error('读者归档与白名单不一致');
   }
-  await execute('tar', ['-xzf', archive, '-C', reader], { timeout: 60_000 });
+  await execute(tar, ['-xzf', archive, '-C', reader], { timeout: 60_000 });
   return { copy, files: await readExpanded(reader), archiveHash: sha(await readRegular(stage, 'reader.tar.gz')) };
 }

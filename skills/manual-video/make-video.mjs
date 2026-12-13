@@ -211,7 +211,8 @@ async function standalone(root, args) {
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
-if (process.argv[1] && await realpath(resolve(process.argv[1])).catch(() => undefined) === fileURLToPath(import.meta.url)) {
+const entryFile = process.argv[1] && await realpath(resolve(process.argv[1])).catch(() => undefined);
+if (entryFile && relative(entryFile, await realpath(fileURLToPath(import.meta.url))) === '') {
   try { await standalone(await realpath(process.cwd()), process.argv.slice(2)); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
