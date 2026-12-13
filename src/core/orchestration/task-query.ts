@@ -131,8 +131,11 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
       index = { status: 'degraded' };
     }
     const unavailable = new Set(succeeded ? result.reconciliation?.changes?.map(item => item.id) : []);
-    const report = coverage(plan, hits, unavailable);
-    questions.push({ id, purpose, status, evidence, ...(status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
+    const needsReview = succeeded && (hits.some(hit => hit.review_required) ||
+      !!plan && result.reconciliation?.status === 'review_required');
+    const report = { ...coverage(plan, hits, unavailable), ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}) };
+    questions.push({ id, purpose, status, evidence, ...(needsReview ? { code: 'RECONCILE_REQUIRED' }
+      : status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
       ...(question.checks ? { coverage: report } : {}) });
     plans.push({ plan, coverage: report });
   }

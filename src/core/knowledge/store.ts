@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 import { documentationDirectory } from '../config.ts';
 import { compareKnowledgeImpact } from '../query/semantic-impact.ts';
+import { projectKnowledge, traceProjection } from '../query/projection.ts';
 import { validatePackage } from '../../schema/index.ts';
 import { withProjectDependencyLock } from '../../dependencies/project-lock.ts';
 import { readSourceWatch } from '../sync/journal.ts';
@@ -15,7 +16,7 @@ import { pendingReliability, readReliability } from './reliability.ts';
 import { declarations, type ScopeProgress } from './declarations.ts';
 import { prepareMarkdown, publishMarkdown, readDocuments, type DocumentPin } from './markdown.ts';
 import { decide, readDecision, readJournal, validSubmissionId, worktreePin, writeJournal, writeJsonOnce } from './transaction.ts';
-import { activeCoverageReports, coverageCheckout, currentCoverage, writeCoverage, type Coverage, type CoverageReview } from './coverage.ts';
+import { assessCoverage, coverageCheckout, coverageStatus, currentCoverage, writeCoverage, type Coverage, type CoverageReview } from './coverage.ts';
 import { checkKnowledgeQuality } from './quality.ts';
 
 const revisions = 'docs/knowledge/revisions';
@@ -92,6 +93,11 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   const revision = await readRevision(root, file);
   if (revision.failure) return revision.failure;
   const data = revision.raw;
+  let coverage: Awaited<ReturnType<typeof assessCoverage>>;
+  if (data.coverage_digest) {
+    try { coverage = await assessCoverage(root, revision, Date.now()); }
+    catch { return blocked('COVERAGE_REPORT_MISMATCH', file, revision.location, '有效修订的覆盖报告缺失或摘要不一致'); }
+  }
   const validation = await validateKnowledge(root, data);
   const trace = identity ? validation.evidenceTraces.get(identity) : undefined;
   const diagnostics = trace && identity
@@ -114,6 +120,13 @@ export async function readKnowledge(root: string, identity?: string, options?: {
     ...receipt(data, revision.digest),
     ...(Array.isArray(data.scopes) ? { dependencies: data.dependencies, scopes: data.scopes } : {}),
   };
+  if (identity && coverage?.stale.size) {
+    const graph = traceProjection(projectKnowledge(revision, []));
+    const related = new Set([identity, ...graph.walk(identity, 'upstream').map(item => item.id)]);
+    if (coverage.reports.some(report => coverage.stale.has(report.scope) && report.records.some(item => related.has(item.id)))) {
+      return blocked('RECONCILE_REQUIRED', identity, revision.location, '相关范围待复核，请确认现行来源后重新审核');
+    }
+  }
   if (options) {
     const workflow = validation.workflow.workflow(identity ?? '');
     if (!workflow || workflow.lifecycle !== 'active') {
@@ -133,12 +146,8 @@ export async function readKnowledge(root: string, identity?: string, options?: {
   });
   if (reliability.failure) return reliability.failure;
   if (!identity) {
-    try {
-      return { ...summary, reliability: reliability.reliability, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}),
-        ...(data.coverage_digest ? { coverage_reports: await activeCoverageReports(root, revision) } : {}) };
-    } catch {
-      return blocked('COVERAGE_REPORT_MISMATCH', file, revision.location, '有效修订的覆盖报告缺失或摘要不一致');
-    }
+    return { ...summary, reliability: reliability.reliability, inventory: data.inventory, records: data.records, ...(documents ? { documents } : {}),
+      ...(coverage ? coverageStatus(revision, coverage) : {}) };
   }
   const record = validation.records.get(identity);
   if (!record) return blocked('OBJECT_NOT_FOUND', identity, '/records', '在当前知识修订中未找到该编号');

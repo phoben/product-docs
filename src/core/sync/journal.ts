@@ -1,4 +1,5 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { digest } from '../../adapters/sources/selection.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -7,6 +8,7 @@ import { readOptional, worktreePin, writeJsonOnce } from '../knowledge/transacti
 const area = '.product-docs/source-watch';
 const failure = area + '/gap.json';
 type RawChange = { source: string; path: string; project_path: string | null };
+type ReviewChange = Pick<RawChange, 'source' | 'path'> & { sequence: number };
 type MergedChange = RawChange & { state: 'present' | 'removed' | 'scope'; sha256: string | null };
 export type WatchManifest = { id: string; kind: 'git' | 'directory'; commit: string | null; branch: string | null;
   project_path: string | null; rules: string; staged: string; files: { path: string; hash: string; project_path: string | null }[] };
@@ -111,11 +113,17 @@ export async function openWatchJournal(root: string) {
         id INTEGER PRIMARY KEY CHECK(id = 1), state TEXT NOT NULL, code TEXT, attempts INTEGER NOT NULL DEFAULT 0,
         reconciled_at TEXT, reconciled_sequence INTEGER, manifests TEXT
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS review_checkpoint (id INTEGER PRIMARY KEY CHECK(id = 1), generation TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS review_change (
+        source TEXT NOT NULL, path TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY (source, path)
+      ) STRICT;
     `);
     db.prepare('INSERT OR IGNORE INTO progress(id, worktree, pid) VALUES (1, ?, 0)').run(worktree);
+    db.prepare('INSERT OR IGNORE INTO review_checkpoint(id, generation) VALUES (1, ?)').run(randomUUID());
     const insert = db.prepare('INSERT INTO event(source, path, project_path, kind, detected_at) VALUES (?, ?, ?, ?, ?)');
     const upsert = db.prepare('REPLACE INTO merged(source, path, project_path, state, sha256) VALUES (?, ?, ?, ?, ?)');
     const hasEvent = db.prepare('SELECT 1 FROM event WHERE sequence > ? AND sequence <= ? AND source = ? AND path = ? LIMIT 1');
+    const changedAt = db.prepare('REPLACE INTO review_change(source, path, sequence) VALUES (?, ?, ?)');
     return {
       start: () => db.prepare('UPDATE progress SET pid = ? WHERE id = 1').run(process.pid),
       stop: () => db.prepare('UPDATE progress SET pid = 0 WHERE id = 1').run(),
@@ -159,6 +167,8 @@ export async function openWatchJournal(root: string) {
             changes.push({ source, path, state });
           }
           const through = incremental ? sequence : readWindow(db).sequence;
+          // 同一路径恢复原样也属于一次变化。此记录与扫描基线一起提交。
+          for (const { source, path } of changes) changedAt.run(source, path, through);
           if (through !== window.merged_sequence) {
             const batch = { from_sequence: window.merged_sequence + 1, through_sequence: through,
               events: through - window.merged_sequence, changed_paths: changes.length, changes: changes.slice(0, 40) };
@@ -193,7 +203,7 @@ function alive(pid: number) {
 export const describeWatchManifests = (manifests: WatchManifest[]) => manifests.map(({ files, ...source }) => ({ ...source,
   files: files.length, manifest_sha256: digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash })))) }));
 
-export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>, changesAfter?: number) {
+export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>, changesAfter?: number, reviewSince?: number) {
   let window = empty;
   let status: 'not_started' | 'listening' | 'stopped' | 'degraded' = 'not_started';
   let code: string | undefined;
@@ -201,6 +211,7 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
   let last_batch: unknown;
   let recovery: Recovery | undefined;
   let changes: RawChange[] = [];
+  let review: { generation: string; changes: ReviewChange[] } | undefined;
   try {
     const gap = await readOptional(root, failure);
     const worktree = await worktreePin(root);
@@ -239,6 +250,12 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
           changes = db.prepare(`SELECT DISTINCT source, path, project_path FROM event
             WHERE sequence > ? AND sequence <= ? ORDER BY source, path, project_path`).all(changesAfter, window.merged_sequence) as RawChange[];
         }
+        if (reviewSince !== undefined && db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'review_checkpoint'").get()) {
+          const checkpoint = db.prepare('SELECT generation FROM review_checkpoint WHERE id = 1').get();
+          if (typeof checkpoint?.generation === 'string') review = { generation: checkpoint.generation,
+            changes: db.prepare('SELECT source, path, sequence FROM review_change WHERE sequence > ? ORDER BY source, path')
+              .all(reviewSince) as ReviewChange[] };
+        }
       } finally { db.close(); }
     }
   } catch {
@@ -253,5 +270,6 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
     reconciled_sequence: recovery?.reconciled_sequence ?? null,
     ...(!evidencePaths ? { last_batch, last_event_at, attempts: recovery?.attempts ?? 0,
       reconciled_at: recovery?.reconciled_at ?? null, sources: describeWatchManifests(manifests) } : {}),
-    ...(changesAfter === undefined ? {} : { changes }) };
+    ...(changesAfter === undefined ? {} : { changes }),
+    ...(review === undefined ? {} : { review }) };
 }

@@ -8,7 +8,7 @@ import { publishReviewedScope, queryRevisions } from './store.ts';
 import { assertCurrentReviewRoutes, pinReview, reviewCandidate, reviewInput, reviewScope, type ReviewBook, type ReviewedRecord, type ReviewInput, type ReviewScope } from './investigation-review.ts';
 import { checkKnowledgeQuality, loadQualityVersion, qualityCheckPin } from './quality.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from './transaction.ts';
-import { coverageCheckout, currentCoverage, pinCoverageReview } from './coverage.ts';
+import { assessCoverage, coverageCheckout, currentCoverage, pinCoverageReview, reviewWatch, sourceCheckpoint } from './coverage.ts';
 
 type Source = { source_id: string; path: string; locator: string };
 type Candidate = { findings: unknown[]; digest: string; submitted_by: string; submitted_at: string; review?: ReviewInput };
@@ -133,6 +133,7 @@ async function recheck(root: string, plan: Plan) {
   }
   const run = await inspectRun(root, plan.run_id);
   requireValue(digest(run.task.source_versions) === digest(plan.sources), '固定调查来源版本已变化');
+  if (base?.raw.coverage_digest && run.source_drift?.length) await reviewWatch(root, Number.MAX_SAFE_INTEGER, true);
   checkSource(run);
   return { run, base };
 }
@@ -310,6 +311,13 @@ export async function investigate(root: string, args: string[], input: Input) {
       const candidate = scope.result?.candidate;
       if (!candidate?.review) return { reply: { status: 'blocked', scope: target, dependencies, code: 'CANDIDATE_MISSING' } };
       if (command === 'released' && !scope.release) return { reply: { status: 'blocked', scope: target, code: 'SCOPE_NOT_PUBLISHED' } };
+      const coverage = plan.review.independent && base && (scope.release || scope.requires.length) &&
+        (command === 'released' || command === 'publish-scope') ? await assessCoverage(root, base, Date.now()) : undefined;
+      if (scope.release) {
+        const code = coverage?.stale.get(target);
+        if (code && (command === 'released' || code !== 'COVERAGE_QUALITY_CHANGED')) return { reply: { status: 'blocked', scope: target, code,
+          follow_up: '固定现行来源，建立新的调查计划后重新审核' } };
+      }
       const reviewBook = plan.review;
       const targets = scope.review;
       const input = { ...candidate.review, knowledge: scope.repaired_knowledge ?? candidate.review.knowledge,
@@ -321,6 +329,10 @@ export async function investigate(root: string, args: string[], input: Input) {
         if (prereq.release) dependencyRecords.push(...prereq.release.records);
         for (const parent of prereq.requires) related.add(parent);
       }
+      if ([...related].some(id => coverage?.stale.has(id))) return { reply: {
+        status: 'blocked', scope: target, code: 'COVERAGE_DEPENDENCY_CHANGED',
+        follow_up: '先重新审核当前范围所依赖的前置范围',
+      } };
       const answers = scope.corrected_answers ?? candidate.review.answers;
       const attemptDigest = (currentAnswers: ReviewInput['answers'], repaired = scope.repaired_knowledge, graph = scope.repaired_graph) =>
         digest({ candidate: candidate.digest, answers: currentAnswers, ...(repaired ? { knowledge: repaired } : {}), ...(graph ? { graph } : {}) });
@@ -427,11 +439,15 @@ export async function investigate(root: string, args: string[], input: Input) {
       } };
       const { questions, modeled, verified } = checked.report;
       if (plan.review.independent) {
+        const checkpoint = sourceCheckpoint(await reviewWatch(root, Number.MAX_SAFE_INTEGER, true));
+        if (!checkpoint) return { reply: { status: 'blocked', scope: target, code: 'COVERAGE_CHECKPOINT_UNAVAILABLE',
+          follow_up: '等待来源对账完成后重新运行发布' } };
         const pinned = await pinCoverageReview(root, base?.digest ?? null, {
           status: 'published', scope: target, plan_id: plan.id, run_id: plan.run_id, inventory_scope: plan.inventory.scope,
           inventory: checked.inventory, inventory_digest: plan.inventory.digest, questions_digest: reviewBook.digest,
           candidate_digest: candidate.digest, answer_digest: answerDigest, records: checked.records, sources: plan.sources,
           source_vector: (run.task.source_vector ?? []).map(({ origin_uri: _location, ...source }) => source),
+          source_checkpoint: checkpoint,
           quality: { check_set: quality.check_set, receipt: quality.receipt },
           applicable: targets.target_keys, verified: targets.target_keys,
           unresolved: checked.report.observations.filter(item => !item.passed).map(item =>
@@ -448,6 +464,8 @@ export async function investigate(root: string, args: string[], input: Input) {
             digest(saved.repaired_knowledge ?? null) === digest(scope.repaired_knowledge ?? null) &&
             digest(saved.repaired_graph ?? null) === digest(scope.repaired_graph ?? null), '调查范围状态已变化，请重新审核');
           const current = await recheck(root, plan);
+          requireValue(digest(sourceCheckpoint(await reviewWatch(root, Number.MAX_SAFE_INTEGER, false)) ?? null) === digest(checkpoint),
+            '来源检查点已变化，请重新对账并审核');
           requireValue((current.base?.digest ?? null) === (base?.digest ?? null), '有效知识修订已变化，请读回后重新发布');
           requireValue((await qualityCheckPin(root, 'delivery')).digest === quality.check_set.digest, '检查集版本已变化，请重新审核');
         });

@@ -86,6 +86,10 @@
         "requires": { "type": "object", "additionalProperties": { "$ref": "#/$defs/digest" } },
         "metrics": { "type": "object", "required": ["questions", "modeled", "verified"] },
         "reviewed_at": { "$ref": "#/$defs/text" },
+        "source_checkpoint": {
+          "type": "object", "additionalProperties": false, "required": ["generation", "sequence"],
+          "properties": { "generation": { "$ref": "#/$defs/text" }, "sequence": { "type": "integer", "minimum": 0 } }
+        },
         "models": { "type": "object", "required": ["core", "domains"] }
       }
     }
