@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { digest } from '../src/schema/knowledge.ts';
 
 const entry = process.env.OW24_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const legacyEntry = process.env.OW25_LEGACY_ENTRY ?? entry;
@@ -17,10 +18,39 @@ const featureId = 'feature_8a4c1098-957a-4757-872b-73134e90a742';
 const docs = '业务 资料';
 
 function cli(cwd: string, args: string[], exit = 0) {
-  const result = spawnSync(process.execPath, [entry, ...args, '--json'], { cwd, encoding: 'utf8' });
+  return cliWith(entry, cwd, args, exit);
+}
+
+function cliWith(binary: string, cwd: string, args: string[], exit = 0) {
+  const result = spawnSync(process.execPath, [binary, ...args, '--json'], { cwd, encoding: 'utf8' });
   assert.equal(result.status, exit, result.stderr || result.stdout);
   return JSON.parse(result.stdout);
 }
+
+test('KR-18 旧入口对未知知识格式拒绝写入并保留历史字节', async t => {
+  const root = await fixture(t);
+  assert.equal(cliWith(legacyEntry, root, ['knowledge', 'read', featureId]).schema_version, '1.0');
+  const { plan_id } = cli(root, ['migrate', 'plan']);
+  assert.equal(cliWith(legacyEntry, root, ['knowledge', 'read', featureId]).schema_version, '1.0');
+  const applied = cli(root, ['migrate', 'apply', plan_id, '--legacy-writers', 'paused']);
+  assert.equal(cliWith(legacyEntry, root, ['knowledge', 'read', featureId]).schema_version, '2.0');
+  const revisions = 'docs/knowledge/revisions';
+  const first = await readFile(join(root, revisions, '0000000000000001.json'));
+  const current = JSON.parse(first.toString());
+  const { digest: _saved, ...previous } = current;
+  const unknown = { ...previous, schema_version: '99.0', revision: 2, previous_digest: applied.revision_digest,
+    extension: { format: 'fixture' } };
+  await put(root, revisions + '/0000000000000002.json', { ...unknown, digest: digest(unknown) });
+  await put(root, '.product-docs/inputs/knowledge.json', { ...current, base_digest: applied.revision_digest });
+  const before = await fingerprint(root);
+  const rejected = cliWith(legacyEntry, root, ['knowledge', 'save'], 1);
+  assert.equal(rejected.diagnostics[0].code, 'UNKNOWN_VERSION');
+  assert.deepEqual(await fingerprint(root), before);
+  if (process.env.OW25_LEGACY_ENTRY) {
+    const oldNegotiation = cliWith(legacyEntry, root, ['context', '旧客户端', '--require-evidence-mode', 'strict'], 1);
+    assert.match(oldNegotiation.message, /未知参数 --require-evidence-mode/);
+  }
+});
 
 async function put(root: string, file: string, text: string | object) {
   const location = join(root, file);
@@ -253,6 +283,17 @@ test('回退先保全切换后新增修订，确认双宿主及锁可随知识�
   await put(root, '.product-docs/inputs/knowledge.json', candidate);
   const written = cli(root, ['knowledge', 'save']);
   assert.equal(written.revision, 2);
+  const pending = '.product-docs/inputs/task-stock.json';
+  const manual = 'docs/knowledge/content/人工稿.md';
+  const watch = '.product-docs/source-watch/gap.json';
+  await put(root, pending, { questions: [{ id: 'stock', text: newId, purpose: 'development' }] });
+  await put(root, manual, '# 人工补记\r\n\r\n尚待核对。\r\n');
+  await put(root, watch, { code: 'TEST_ORIGINAL_WORKTREE' });
+  const revisionFiles = ['0000000000000001.json', '0000000000000002.json'];
+  const historicalBytes = await Promise.all(revisionFiles.map(file => readFile(join(root, 'docs/knowledge/revisions', file))));
+  const pendingBytes = await readFile(join(root, pending));
+  const manualBytes = await readFile(join(root, manual));
+  assert.equal(cli(root, ['knowledge', 'rebuild-index']).index.status, 'ready');
   const rollback = ['migrate', 'rollback', plan.plan_id, '--legacy-writers', 'paused'];
   const probe = [
     "import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';",
@@ -274,10 +315,18 @@ test('回退先保全切换后新增修订，确认双宿主及锁可随知识�
   assert.deepEqual(cli(root, ['migrate', 'recover', plan.plan_id, '--legacy-writers', 'paused']), result);
   assert.deepEqual(await Promise.all(originals.map(file => readFile(join(root, file), 'utf8'))), bytes);
   assert.equal(cli(root, ['knowledge', 'read', featureId]).schema_version, '1.0');
+  assert.equal(cli(root, ['search', newId], 1).diagnostics[0].code, 'KNOWLEDGE_NOT_FOUND');
   await put(root, '.product-docs/inputs/knowledge.json', { ...candidate, base_digest: null });
   assert.ok(cli(root, ['knowledge', 'save'], 1).diagnostics.some((item: { code: string }) => item.code === 'MIGRATION_WRITE_PAUSED'));
   const fresh = join(dirname(root), '干净的接手目录');
   await cp(join(root, result.handoff), fresh, { recursive: true });
+  assert.deepEqual(await readFile(join(fresh, pending)), pendingBytes);
+  assert.deepEqual(await readFile(join(fresh, manual)), manualBytes);
+  assert.deepEqual(JSON.parse(await readFile(join(root, watch), 'utf8')), { code: 'TEST_ORIGINAL_WORKTREE' });
+  await assert.rejects(readFile(join(fresh, watch)), { code: 'ENOENT' });
+  assert.deepEqual(await Promise.all(revisionFiles.map(file => readFile(join(fresh, 'docs/knowledge/revisions', file)))), historicalBytes);
+  await assert.rejects(readFile(join(fresh, '.product-docs/cache/knowledge.sqlite')), { code: 'ENOENT' });
+  assert.equal(cli(fresh, ['knowledge', 'rebuild-index']).index.status, 'ready');
   assert.deepEqual(await Promise.all(originals.map(file => readFile(join(fresh, file), 'utf8'))), bytes);
   assert.equal(cli(fresh, ['validate']).status, 'completed');
   assert.equal(cli(fresh, ['search', newId]).results[0].record.id, newId);

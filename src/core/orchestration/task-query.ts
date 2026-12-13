@@ -8,6 +8,7 @@ import { compactHit } from '../query/answer.ts';
 import { cursorBinding, cursorError, paginate, validateBudget } from '../query/budget.ts';
 import { queryTaskEvidence, type QueryHost, type QueryRequest } from '../query/index.ts';
 import { judgeConfidence, runtimeVerification } from './task-confidence.ts';
+import { evidenceCapabilityRequired, evidenceMode } from './evidence-mode.ts';
 
 export type CheckScope = { report: string; action: string; phase: string; conditions: Record<string, unknown> };
 
@@ -153,8 +154,10 @@ async function verifyPurpose(root: string, question: Question, pin: KnowledgePin
 }
 
 export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost, declaredHost?: string) {
+  const mode = evidenceMode();
   const at = (host?.now?.() ?? new Date()).getTime();
-  const needsChecks = input.some(item => item.checks && (!host || host.checkReports?.some(grant => grant.id === item.checks?.report)));
+  const needsChecks = mode && mode !== 'rollback' &&
+    input.some(item => item.checks && (!host || host.checkReports?.some(grant => grant.id === item.checks?.report)));
   const book = needsChecks && pin ? await checkReports(root, pin) : undefined;
   const authority = book && (host ? host.evaluationAuthority : await localEvaluationAuthority(root));
   const questions = [], changes = [], plans = [];
@@ -163,6 +166,12 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
   for (const question of input) {
     const { id, text, lookup, purpose, domain, time } = question;
     const plan = planChecks(book, question, at, host);
+    if (!mode || mode === 'strict' && (!plan || !plan.known ||
+        plan.scope.judge_version !== '1' || plan.scope.retrieval_version !== '1')) {
+      questions.push({ id, purpose, status: 'gap', evidence: [], code: evidenceCapabilityRequired.code });
+      plans.push({ plan: undefined, coverage: coverage(undefined, [], new Set()), confidenceInput: undefined });
+      continue;
+    }
     const allowed = host || purpose !== 'delivery';
     const result = pin && allowed
       ? await queryTaskEvidence(root, { text: lookup ?? text, purpose: accessPurpose(purpose), domain, time, locate: true },
@@ -188,8 +197,8 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
     const unavailable = new Set(succeeded ? result.reconciliation?.changes?.map(item => item.id) : []);
     const needsReview = Boolean(health?.stale || hits.some(hit => hit.review_required));
     const report = { ...coverage(plan, hits, unavailable), ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}) };
-    const verification = await verifyPurpose(root, question, pin, plan, hits, at);
-    const confidenceInput = question.checks || purpose === 'runtime' ? { purpose, coverage: report,
+    const verification = mode === 'rollback' ? 'unknown' : await verifyPurpose(root, question, pin, plan, hits, at);
+    const confidenceInput = mode !== 'rollback' && (mode === 'observe' || question.checks || purpose === 'runtime') ? { purpose, coverage: report,
       pinned: Boolean(pin), scope: Boolean(plan && !plan.partial && (!plan.exclusions.length || exclusions)),
       evidence: excluded || Boolean(plan?.byRule.size && report.not_fetched === 0), excluded,
       ambiguous: status === 'ambiguous', conflict: Boolean(health?.conflict) || verification === 'failed', verification,
@@ -198,23 +207,29 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
     } : undefined;
     const assessment = confidenceInput && await assessEvaluation(authority, plan?.review, plan?.risk, at, declaredHost);
     const judged = confidenceInput && judgeConfidence(confidenceInput);
-    const confidence = judged && assessment && { ...judged, ...reuseDecision(judged.level, assessment, purpose),
-      ...(exclusions?.length ? { exclusions } : {}) };
+    const confidence = (mode === 'compatible' || mode === 'strict') && judged && assessment ? { ...judged, ...reuseDecision(judged.level, assessment, purpose),
+      ...(exclusions?.length ? { exclusions } : {}) } : undefined;
+    const observation = mode === 'observe' && judged && assessment
+      ? { level: judged.level, assessment: assessment.status, may_rely_on_scope: false as const } : undefined;
     questions.push({ id, purpose, status, evidence, ...(needsReview ? { code: 'RECONCILE_REQUIRED' }
       : status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
-      ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}) });
+      ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}), ...(observation ? { observation } : {}) });
     plans.push({ plan, coverage: report, confidenceInput });
   }
-  return { questions, plans, changes, index, source_check, at };
+  return { questions, plans, changes, index, source_check, at, mode };
 }
 
 export async function pageQuestions(root: string, id: string, goal: string, input: Question[], pin: KnowledgePin,
   options: TaskBudget, host?: QueryHost, declaredHost?: string, preview?: { gitHead: string | null }) {
   const invalid = validateBudget(options, host);
   if (invalid) return invalid;
-  const { questions, plans, index, source_check, at } = await queryQuestions(root, input, pin, host, declaredHost);
+  const { questions, plans, index, source_check, at, mode } = await queryQuestions(root, input, pin, host, declaredHost);
+  if (questions.every(question => question.code === evidenceCapabilityRequired.code)) {
+    return options.cursor ? cursorError() : evidenceCapabilityRequired;
+  }
+  const manual = mode === 'observe' || mode === 'rollback';
   const ranked = questions.flatMap(({ id, evidence }, i) => evidence.map(hit => {
-    const necessary = plans[i].plan?.byRule.get(hit.record.id);
+    const necessary = manual ? undefined : plans[i].plan?.byRule.get(hit.record.id);
     return { priority: priority(hit, Boolean(necessary), necessary?.priority === 0),
       item: { ...hit, question_id: id, ...(necessary ? { required_conditions: necessary.conditions } : {}) } };
   })).sort((a, b) => a.priority - b.priority);
@@ -226,6 +241,7 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
   };
   const seal = await cursorBinding(root, {}, host, permission && new Set(permission), pin ? [pin.digest] : [], [], at, {
     contract: 'task-questions-v1', id, goal, input, results, ...(preview && { preview }),
+    ...(mode !== 'compatible' && { mode }),
     plans: plans.map((item, i) => [item.plan?.digest, item.coverage, questions[i].confidence]),
     permissions: host && input.map(item => [...accessView(host, accessPurpose(item.purpose))!].sort()),
     report_grants: host?.checkReports?.map(grant => JSON.stringify([grant.id, grant.bundleDigest])).sort(),
@@ -241,20 +257,22 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
       waiting.set(hit.question_id, rules);
     }
     const summaries = questions.map(({ evidence: _evidence, ...question }, i) => {
+      if (question.code === evidenceCapabilityRequired.code) return question;
       const { plan, confidenceInput, coverage } = plans[i];
       const remainingRules = waiting.get(question.id);
       const notDelivered = Boolean(remainingRules && plan && [...plan.byRule.keys()].some(id => remainingRules.has(id)));
       const revised = confidenceInput && notDelivered && judgeConfidence({ ...confidenceInput, notDelivered });
       return { ...question, ...(preview && { lookup: input[i].lookup ?? input[i].text }),
         coverage: { ...coverage, not_delivered: counts.get(question.id) ?? 0 },
+        ...(revised && question.observation ? { observation: { ...question.observation, level: revised.level } } : {}),
         ...(revised && question.confidence ? { confidence: { ...question.confidence, ...revised,
           ...reuseDecision(revised.level, question.confidence.assessment, question.purpose) } } : {}) };
     });
     const more_required = next < results.length;
-    return { questions: summaries, more_required, status: more_required || preview?.gitHead === null || watch && watch.status !== 'checked' ||
+    return { questions: summaries, more_required, status: manual || more_required || preview?.gitHead === null || watch && watch.status !== 'checked' ||
       summaries.some(question => question.status !== 'hit' || question.confidence?.level === 'C' || question.confidence?.level === 'D' ||
       question.confidence?.assessment.status === 'suspended' || question.confidence?.level === 'A' && !question.confidence.may_rely_on_scope ||
-      question.coverage.not_built !== 0 || question.coverage.not_fetched !== 0 || question.coverage.code) ? 'needs_agent' : 'completed',
+      question.coverage?.not_built !== 0 || question.coverage?.not_fetched !== 0 || question.coverage?.code) ? 'needs_agent' : 'completed',
     ...(more_required ? { next_action: 'CONTINUE_QUERY' } : {}) };
   };
   const summary = { status: 'needs_agent', ...(host ? {} : { revision: pin?.revision, index,
