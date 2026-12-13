@@ -12,6 +12,8 @@ export type EvaluationAuthority = {
     scope_digest: string;
     report: unknown;
     visibility?: 'reference' | 'restricted';
+    review_digest?: string;
+    suspension?: { reason: 'CRITICAL_EVALUATION_FINDING' | 'EVALUATION_WITHDRAWN'; digest: string; trigger?: string };
   }[];
 };
 
@@ -35,7 +37,7 @@ type Assessment = { status: 'validated' | 'unverified' | 'suspended'; reason: st
   report?: ReturnType<typeof reportPin> };
 
 export async function assessEvaluation(authority: unknown, review: ScopeReport | undefined, risk: Risk | undefined,
-  at: number, declaredHost?: string): Promise<Assessment> {
+  at: number, declaredHost?: string, current?: EvaluationAuthority): Promise<Assessment> {
   const unverified = (reason: string): Assessment => ({ status: 'unverified', reason });
   if (!review || !risk) return unverified('EVALUATION_UNAVAILABLE');
   if (!object(authority) || authority.version !== 1 || !Array.isArray(authority.entries)) {
@@ -43,14 +45,28 @@ export async function assessEvaluation(authority: unknown, review: ScopeReport |
   }
   const { baseline, scope } = review;
   const scopeDigest = digest([scope, risk]);
+  const withinScope = (entry: unknown): entry is EvaluationAuthority['entries'][number] =>
+    object(entry) && object(entry.baseline) && entry.baseline.project_id === baseline.project_id && entry.scope_digest === scopeDigest;
+  const managed = current?.entries.filter(entry =>
+    withinScope(entry) && (entry.review_digest !== undefined || entry.suspension !== undefined)) ?? [];
+  if (current !== authority && (managed.length > 1 || managed.some(entry => entry.suspension !== undefined))) {
+    return { status: 'suspended', reason: 'EVALUATION_SUSPENDED' };
+  }
   if (scope.host && (digest(scope.host) !== digest(authority.host ?? null) || declaredHost && scope.host.id !== declaredHost)) {
     return unverified('EVALUATION_HOST_MISMATCH');
   }
-  const matching = authority.entries.filter(entry => object(entry) && object(entry.baseline) &&
-    entry.baseline.project_id === baseline.project_id && entry.scope_digest === scopeDigest);
+  const matching = authority.entries.filter(withinScope);
   if (!matching.length) return unverified('EVALUATION_MISSING');
   if (matching.length !== 1) return { status: 'suspended', reason: 'EVALUATION_AUTHORITY_CONFLICT' };
   const entry = matching[0];
+  if (current !== authority && (managed.length || entry.review_digest !== undefined) &&
+      !managed.some(active => digest([active.report, active.review_digest, active.baseline]) ===
+        digest([entry.report, entry.review_digest, entry.baseline]))) return unverified('EVALUATION_VERSION_MISMATCH');
+  if (entry.suspension !== undefined) {
+    const reason = object(entry.suspension) && entry.suspension.reason === 'CRITICAL_EVALUATION_FINDING'
+      ? 'CRITICAL_EVALUATION_FINDING' : 'EVALUATION_SUSPENDED';
+    return { status: 'suspended', reason };
+  }
   const report = await validateEvaluationReport(entry.report);
   if (!report || (entry.visibility !== undefined && entry.visibility !== 'reference' && entry.visibility !== 'restricted')) {
     return unverified('EVALUATION_FIELDS_INCOMPLETE');
@@ -65,12 +81,14 @@ export async function assessEvaluation(authority: unknown, review: ScopeReport |
   const { samples, adjudicated, critical_false_accepts, false_rejects } = report.statistics;
   if (report.status === 'suspended' || critical_false_accepts > 0) return suspended('EVALUATION_SUSPENDED');
   // 当前查询和第一层判定支持版本 1。评测和范围报告自报同一个未知版本也不能获得采用权限。
-  if (scope.judge_version !== '1' || scope.retrieval_version !== '1' || digest(entry.baseline) !== digest(baseline) || !review.evaluation ||
-    report.id !== review.evaluation.id || report.revision !== review.evaluation.revision ||
+  const matchesPin = review.evaluation && report.id === review.evaluation.id && report.revision === review.evaluation.revision;
+  const matchesManagedReview = !review.evaluation && entry.review_digest === review.digest && report.review_digest === review.digest;
+  if (scope.judge_version !== '1' || scope.retrieval_version !== '1' || digest(entry.baseline) !== digest(baseline) ||
+    !(matchesPin || matchesManagedReview) ||
     !review.inventory.questions || digest(report.benchmark) !== digest(review.inventory.questions)) {
     return unverified('EVALUATION_VERSION_MISMATCH');
   }
-  if (reportedDigest !== review.evaluation.digest) return suspended('EVALUATION_DIGEST_MISMATCH');
+  if (review.evaluation && reportedDigest !== review.evaluation.digest) return suspended('EVALUATION_DIGEST_MISMATCH');
   const opened = knowledgeInstant(report.published_at), expires = knowledgeInstant(report.expires_at);
   if (!(opened <= at && at < expires)) return { ...unverified('EVALUATION_OUTSIDE_VALIDITY'), ...reference };
   if (report.status !== 'validated' || ![samples, adjudicated, false_rejects].every(Number.isSafeInteger) ||

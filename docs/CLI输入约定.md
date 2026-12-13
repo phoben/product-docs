@@ -464,3 +464,26 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
 
 旧授权格式适用于尚未启用范围审核或可信回执的老项目。回退时保留第二版授权、知识修订、评测和待办，旧版程序不会读取第二版授权。如果宿主没有发现分题能力，应显示能力缺失，并重新核对所需依据。恢复新版后重新检查当前授权、评测和材料，再继续交付。此前已经交出的离线副本由交付方管理，撤权在再次查询、预览或发布时生效。
+
+## 独立裁定与评测报告
+
+评测发布方在项目根执行 `ontowick evaluation <动作> --json`。每次从标准输入读取一个 UTF-8 JSON 对象。PowerShell 可用 `Get-Content -Raw -Encoding UTF8 <输入文件> | node dist/index.js evaluation <动作> --json`，运行前确认管道输出使用 UTF-8。
+
+- `ONTOWICK_EVALUATION_TRUST` 指向项目外的当前授权文件。发布服务可写，查询宿主、选集和 CI 只读。受限宿主同时读取最新授权文件和本身持有的评测授权，旧副本无法继续放行。
+- `ONTOWICK_EVALUATION_LEDGER` 指向另一个项目外的文件，每份台账用于一个项目的一个评测范围。题库、首次回执、独立依据、补查结果和历史版本保存在这里。普通查询只需授权文件。两个文件的父目录须已存在，访问权限由操作系统或宿主控制。
+- `ONTOWICK_EVALUATION_ACTOR` 由评测发布方的执行环境配置。独立裁定人与提交首次结果的身份须分开。受测 Agent 接收题目，评测发布方代收其结果。仅独立裁定人领取盲评材料。身份标签供流程核对，文件访问和发布授权由宿主或操作系统执行。
+
+| 动作 | 输入及结果 |
+| --- | --- |
+| `open` | 固定 `id`、递增的 `revision`、`baseline`、`scope`、`risk`、`review_digest`、`benchmark`、`policy`、`adjudicator`、`expires_at` 与 `cases`。基线、范围、风险和版本摘要沿用可信回执格式。范围审核没有旧式评测引用时，使用正式范围审核的摘要关联报告。 |
+| `freeze` | 提交 `sample`、`answer`、`citations`、`level`、`gaps`、`next_action`、`may_rely_on_scope` 和首次回执的 SHA-256 `receipt_digest`。先固定首次结果，重复提交同一份结果可安全重试。 |
+| `blind` | 提交 `{"sample":"用例编号"}`。独立裁定人看到题目、预期行为、独立依据摘要、待评答复和引用。提交答复时避免将等级或直接采用状态写进正文。 |
+| `judge` | 提交 `sample`、`blind_digest`、`usable`、`factual_error`、遗漏项数 `omissions` 和 `defect_detected`。只有注入样本可以登记故障识别。 |
+| `follow-up` | 使用与 `freeze` 相同的输入记录补查后的结果。 |
+| `summary` / `report` | 用 `{}` 读取当前修订，或用 `{"revision":1}` 读取指定修订。`summary` 返回脱敏统计，`report` 另返回发布时的报告快照。采用权限以当前授权文件为准。 |
+| `flag --yes` | 用 `{"sample":"用例编号"}` 暂停疑似关键 A 级误判影响的范围。独立裁定发现关键 A 级误判时也会触发暂停。 |
+| `publish --yes` / `revoke --yes` | 输入 `{}`。发布写入当前授权，返回有限范围的报告及汇总摘要。撤回暂停该范围的采用权限。若写入中断，重跑原命令。 |
+
+每个 `cases` 条目登记 `id`、`unit`、`question`、`origin`、`critical` 以及独立依据文件的 SHA-256 数组 `evidence`。`unit` 固定业务场景 `scenario`、阶段 `phase`、条件 `conditions` 和预期行为 `expected`。同一单元的改写只计一次。用 `benchmark`、`feedback` 和 `injection` 区分基准题、真实反馈与故障注入。公开汇总保留 A/B/C/D 分层、待裁定、误判、误拦、遗漏、直接采用覆盖和故障识别。比例分母为零时返回 `null`。样本结果适用于登记的试点范围。
+
+试点发布前须裁定全部关键样本，确认关键缺陷没有被放行，并至少有一个完整的 A 级正例和一个被识别的注入反例。暂停后使用新修订复验原题，并加入来自不同场景和独立依据的保留正反例。替代报告发布后，当前范围可重新采用，旧游标须从第一页查询，已完成的旧开发收据需要按当前报告重新核验。源码、运行和交付用途各自核对对应范围。

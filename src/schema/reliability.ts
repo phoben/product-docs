@@ -35,6 +35,7 @@ export type ScopeReport = SealedReference & {
 export type EvaluationReport = SealedReference & {
   version: 1; project_id: string; scope: ReliabilityScope; inputs: VersionPin; policy: VersionPin; benchmark: VersionPin;
   adjudicator: string; published_at: string; expires_at: string; status?: string; limits: string[]; supersedes?: SealedReference;
+  summary_digest?: string; review_digest?: string;
   statistics: { samples: number; adjudicated: number; critical_false_accepts: number; false_rejects: number };
 };
 export type ReliabilityBundle = {

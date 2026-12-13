@@ -150,7 +150,8 @@
         "inputs": { "$ref": "#/$defs/pin" }, "policy": { "$ref": "#/$defs/pin" }, "benchmark": { "$ref": "#/$defs/pin" },
         "adjudicator": { "$ref": "#/$defs/name" }, "published_at": { "$ref": "#/$defs/name" }, "expires_at": { "$ref": "#/$defs/name" },
         "status": { "$ref": "#/$defs/name" }, "limits": { "$ref": "#/$defs/names" },
-        "supersedes": { "$ref": "#/$defs/sealed_reference" },
+        "supersedes": { "$ref": "#/$defs/sealed_reference" }, "summary_digest": { "$ref": "#/$defs/digest" },
+        "review_digest": { "$ref": "#/$defs/digest" },
         "statistics": {
           "type": "object", "additionalProperties": false, "required": ["samples", "adjudicated", "critical_false_accepts", "false_rejects"],
           "properties": {

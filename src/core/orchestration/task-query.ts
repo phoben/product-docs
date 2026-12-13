@@ -164,7 +164,8 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
   const needsChecks = mode && mode !== 'rollback' &&
     input.some(item => item.checks && (!host || host.checkReports?.some(grant => grant.id === item.checks?.report)));
   const book = needsChecks && pin ? await checkReports(root, pin) : undefined;
-  const authority = book && (host ? host.evaluationAuthority : await localEvaluationAuthority(root));
+  const localAuthority = book && await localEvaluationAuthority(root);
+  const authority = host ? host.evaluationAuthority : localAuthority;
   const questions = [], changes = [], plans = [];
   let index: { status: string } = { status: 'unavailable' };
   let source_check: Extract<Answer, { ambiguous: boolean }>['source_check'];
@@ -211,7 +212,7 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
       invalid: Boolean(health?.invalid || health?.exclusion === 'failed'), stale: needsReview,
       optional: Boolean(health?.optional),
     } : undefined;
-    const assessment = confidenceInput && await assessEvaluation(authority, plan?.review, plan?.risk, at, declaredHost);
+    const assessment = confidenceInput && await assessEvaluation(authority, plan?.review, plan?.risk, at, declaredHost, localAuthority);
     const judged = confidenceInput && judgeConfidence(confidenceInput);
     const confidence = (mode === 'compatible' || mode === 'strict') && judged && assessment ? { ...judged, ...reuseDecision(judged.level, assessment, purpose),
       ...(exclusions?.length ? { exclusions } : {}) } : undefined;

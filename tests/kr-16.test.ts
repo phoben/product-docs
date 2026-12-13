@@ -262,6 +262,17 @@ test('V14 独立评测发现误放或撤回授权后，旧开发收据不能绕�
     statistics: { ...evaluated.statistics, critical_false_accepts: 1 } });
   publish(suspended);
   assert.equal(p.check(sha).report.code, 'TASK_EVALUATION_SUSPENDED');
+  const replacement = seal({ ...evaluated, revision: 3, supersedes: { id: suspended.id, revision: suspended.revision, digest: suspended.digest } });
+  const updated = seal({ ...scoped, evaluation: { id: replacement.id, revision: replacement.revision, digest: replacement.digest } });
+  p.write('docs/knowledge/reliability/0000000000000001.json', JSON.stringify(seal({
+    ...bundle, scope_reports: [updated, runtime], evaluations: [replacement],
+  })));
+  // 独立评测恢复了范围，之前的 CI 收据仍固定在当时采用的报告。
+  const newer = p.commit('登记替代评测报告');
+  p.grant(newer);
+  p.receipt(newer, finish);
+  publish(replacement);
+  assert.equal(p.check(newer).report.code, 'TASK_EVALUATION_VERSION_CHANGED');
   rmSync(p.evaluations);
-  assert.equal(p.check(sha).report.code, 'TASK_EVALUATION_REVIEW');
+  assert.equal(p.check(newer).report.code, 'TASK_EVALUATION_REVIEW');
 });

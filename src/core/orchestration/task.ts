@@ -211,11 +211,27 @@ async function currentQuestionDecision(root: string, context: Pick<Context, 'sco
   return { questions, pending };
 }
 
-export async function checkReceiptAssessment(root: string, id: string, { goal, ...submitted }: Record<string, unknown>) {
+function evaluationPins(questions: Context['questions']) {
+  return Object.fromEntries((questions ?? []).flatMap(({ id, confidence }) =>
+    confidence?.assessment.status === 'validated' && confidence.assessment.report ? [[id, confidence.assessment.report]] as const : []));
+}
+
+function evaluationPinsChanged(recorded: unknown, current: Context['questions']) {
+  if (!object(recorded)) return false;
+  const active = evaluationPins(current);
+  return Object.entries(recorded).some(([id, pin]) => digest(pin) !== digest(active[id] ?? null));
+}
+
+export async function checkReceiptAssessment(root: string, id: string, { goal, ...submitted }: Record<string, unknown>,
+  pins?: unknown, receiptQuestions?: unknown) {
   requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请核对收据固定的任务目标');
   const { scope } = scopeRequest(id, goal, submitted);
   const decision = await currentQuestionDecision(root, { scope, questions: undefined }, true);
-  return decision?.pending?.code;
+  const previous = pins ?? (Array.isArray(receiptQuestions) && Object.fromEntries(receiptQuestions.flatMap(question =>
+    object(question) && isText(question.id, 128) && object(question.confidence) &&
+    object(question.confidence.assessment) && question.confidence.assessment.status === 'validated' && object(question.confidence.assessment.report)
+      ? [[question.id, question.confidence.assessment.report]] : [])));
+  return decision?.pending?.code ?? (evaluationPinsChanged(previous, decision?.questions) ? 'TASK_EVALUATION_VERSION_CHANGED' : undefined);
 }
 type Check = { path: string; expected: string; actual: string };
 type Submission = { checkpoint: number; status: Status; summary: string; files: FilePins; checks: Check[] };
@@ -223,6 +239,7 @@ type Change = { path: string; before: string | null; after: string | null };
 type FinishReport = Report & {
   checkpoint: number; changes: Change[]; checks: Check[]; separate_pending: string[];
   rule_verification?: Awaited<ReturnType<typeof verifyRules>>;
+  evaluation_pins?: ReturnType<typeof evaluationPins>;
 };
 type Entry = { attempt: string; request_digest: string; context_digest: string; report: FinishReport };
 
@@ -424,7 +441,7 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
     user_summary: request.summary, ...(rule_verification ? { rule_verification } : {}) };
 }
 
-async function finish(root: string, context: Context, attempt: string) {
+async function finish(root: string, context: Context, attempt: string, decision?: Awaited<ReturnType<typeof currentQuestionDecision>>) {
   requireTask(validSubmissionId(attempt), 'TASK_ATTEMPT_INVALID', '无效的收尾提交编号');
   const id = context.task_id;
   const inputPath = requestPath(id) + '.' + attempt + '.json';
@@ -436,6 +453,8 @@ async function finish(root: string, context: Context, attempt: string) {
     if (existing) {
       requireTask(raw === undefined || digest(raw) === existing.request_digest,
         'TASK_ATTEMPT_CONFLICT', '同一提交编号已有不同的输入，请使用新编号');
+      requireTask(!evaluationPinsChanged(existing.report.evaluation_pins ?? evaluationPins(context.questions), decision?.questions),
+        'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
       return context.scope.rule_verification ? currentReport(root, context, existing.report) : { ...context, ...existing.report };
     }
     requireTask(context.scope.mode === 'change', 'TASK_READ_ONLY', '只读任务可直接结束');
@@ -443,13 +462,21 @@ async function finish(root: string, context: Context, attempt: string) {
     requireTask(entries.at(-1)?.report.status !== 'completed', 'TASK_ALREADY_COMPLETED', '任务已完成，请读取原收据');
     const request = parseSubmission(raw, context);
     requireTask(request.checkpoint === entries.length, 'TASK_CHECKPOINT_CONFLICT', '检查点已更新，请读回当前任务后接续');
-    const report = await evaluate(root, context, request);
+    const report: FinishReport = await evaluate(root, context, request);
+    if (decision) report.evaluation_pins = evaluationPins(decision.questions);
     const body: Entry = { attempt, request_digest: digest(raw), context_digest, report };
     if (await writeJsonOnce(root, checkpointsPath(id) + '/' + numberName(report.checkpoint),
-      { version: 1, digest: seal(body), body }, report.rule_verification ? async () => {
-        const current = await currentReport(root, context, report);
-        requireTask(current.rule_verification?.receipt_state === 'current' && current.status === report.status,
-          'TASK_RULE_EVIDENCE_STALE', '核验期间工作树已变化，恢复稳定后使用原检查点重试');
+      { version: 1, digest: seal(body), body }, report.rule_verification || decision ? async () => {
+        if (report.rule_verification) {
+          const current = await currentReport(root, context, report);
+          requireTask(current.rule_verification?.receipt_state === 'current' && current.status === report.status,
+            'TASK_RULE_EVIDENCE_STALE', '核验期间工作树已变化，恢复稳定后使用原检查点重试');
+        }
+        if (decision) {
+          const current = await currentQuestionDecision(root, context);
+          requireTask(!current?.pending && seal(evaluationPins(current?.questions)) === seal(report.evaluation_pins),
+            current?.pending?.code ?? 'TASK_EVALUATION_VERSION_CHANGED', '核验期间评测状态已变化，请从当前范围重新核对');
+        }
       } : undefined)) return { ...context, ...report };
   }
   return fail('TASK_CHECKPOINT_CONFLICT', '收尾期间检查点已更新，请读回当前任务后接续');
@@ -529,13 +556,17 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
         next: next('context', context.scope.goal) });
     }
     const refresh = <T extends object>(value: T) => decision ? { ...value, questions: decision.questions } : value;
-    if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt)));
+    if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt, decision || undefined)));
     const entries = await checkpoints(root, context);
     const latest = entries.at(-1)?.report;
     if (recovery === 'deferred') {
       return report(refresh({ ...context, ...latest, status: 'blocked',
         pending: [installationPending, ...(latest?.pending ?? context.pending).filter(item => item.code !== installationPending.code)],
         next: next('recover') }));
+    }
+    if (decision && latest?.status === 'completed') {
+      requireTask(!evaluationPinsChanged(latest.evaluation_pins ?? evaluationPins(context.questions), decision.questions),
+        'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
     }
     const current = await currentReport(root, context, latest);
     if (decision && !latest && current.status === 'needs_agent' &&

@@ -63,6 +63,7 @@ export async function run(args: string[]) {
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
+      '独立评测：evaluation open|freeze|blind|judge|follow-up|summary|report；publish|flag|revoke 需要 --yes。授权和标准输入格式见 CLI 输入约定。',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
       '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
@@ -118,7 +119,7 @@ export async function run(args: string[]) {
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
       locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
-      select: [], media: [], artifact: [], produce: [],
+      select: [], media: [], artifact: [], produce: [], evaluation: ['--yes'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -167,6 +168,12 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'evaluation': {
+        if (rest.length !== 1) throw new Error('评测命令只接受一个子命令，评测输入使用标准输入');
+        const { evaluationCommand } = await import('../core/knowledge/evaluation-run.ts');
+        result = await evaluationCommand(root, rest[0], used.has('--yes'));
+        break;
+      }
       case 'produce': {
         const { productionCommand } = await import('../adapters/production/index.ts');
         result = await productionCommand(root, rest);
