@@ -102,7 +102,8 @@ function planChecks(book: Awaited<ReturnType<typeof checkReports>>, question: Qu
 
 function coverage(plan: ReturnType<typeof planChecks>, hits: Hit[], unavailable: ReadonlySet<string>) {
   const byId = new Map(hits.map(hit => [hit.record.id, hit]));
-  if (!plan?.known) return { expected: null, not_built: null, not_fetched: null, code: plan?.boundary ?? 'UNKNOWN_DENOMINATOR' };
+  if (!plan?.known) return { expected: null, not_built: null, not_fetched: null,
+    code: plan?.boundary ?? 'UNKNOWN_DENOMINATOR', missing_checks: [] };
   const notBuilt = plan.checks.filter(item => !item.rules.length);
   const notFetched = plan.checks.filter(({ check, rules }) => rules.length &&
     (check.leads.some(item => unavailable.has(item.id)) || rules.some(id => {
@@ -113,7 +114,11 @@ function coverage(plan: ReturnType<typeof planChecks>, hits: Hit[], unavailable:
           (item.perspective ?? hit.record.perspective) === kind));
     })));
   return { expected: plan.checks.length, not_built: notBuilt.length, not_fetched: notFetched.length,
-    ...(plan.partial ? { code: 'CHECKS_INCOMPLETE' } : {}) };
+    ...(plan.partial ? { code: 'CHECKS_INCOMPLETE' } : {}),
+    missing_checks: [
+      ...notBuilt.map(({ check }) => ({ check: check.id, code: 'CHECK_NOT_BUILT' })),
+      ...notFetched.map(({ check }) => ({ check: check.id, code: 'CHECK_EVIDENCE_REQUIRED' })),
+    ] };
 }
 
 function priority(hit: Hit, necessary: boolean, preferred: boolean) {
@@ -177,7 +182,8 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
     }
     const unavailable = new Set(succeeded ? result.reconciliation?.changes?.map(item => item.id) : []);
     const needsReview = Boolean(health?.stale || hits.some(hit => hit.review_required));
-    const report = { ...coverage(plan, hits, unavailable), ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}) };
+    const { missing_checks, ...counts } = coverage(plan, hits, unavailable);
+    const report = { ...counts, ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}) };
     const verification = await verifyPurpose(root, question, pin, plan, hits, at);
     const confidenceInput = question.checks || purpose === 'runtime' ? { purpose, coverage: report,
       pinned: Boolean(pin), scope: Boolean(plan && !plan.partial && (!plan.exclusions.length || exclusions)),
@@ -193,7 +199,7 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
     questions.push({ id, purpose, status, evidence, ...(needsReview ? { code: 'RECONCILE_REQUIRED' }
       : status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
       ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}) });
-    plans.push({ plan, coverage: report, confidenceInput });
+    plans.push({ plan, coverage: report, confidenceInput, missing_checks });
   }
   return { questions, plans, changes, index, source_check, at };
 }

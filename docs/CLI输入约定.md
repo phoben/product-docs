@@ -173,6 +173,18 @@
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
 
+### 分题补查跨会话接续
+
+用户允许登记本地任务检查点时，把 `questions` 写进任务输入，用 `context "<目标>" --task-id <任务编号> --json` 固定任务。纯只读会话可以直接使用 `context --read-only` 的回执和游标。补查台账保存在当前工作树，持有台账或令牌无法修改团队知识。
+
+1. 使用 `review status --task-id <任务编号> --json` 列出缺口及关联题号。独立清单已给出具体检查项时也返回 `check`。同基线、问题、权限和缺口复用同一项。来源、知识版本、工作树或分支变化时，旧回执和令牌不能用于当前补查。
+2. 使用 `review claim codex <缺口> --task-id <任务编号> --json` 或将宿主换为 `claude`。有活动租约时只显示持有者及到期时间。认领默认 300 秒，可在缺口后填 1–900 秒。新会话先看 `previous` 和 `review`，再接续尚未核对的内容。
+3. 把结果写入认领回执给出的路径，包含 `disposition` 和 `reason`。填 `checked` 时记录核对的依据与结果，填 `deferred` 时记录已查部分和下一处待查位置。运行 `review submit <缺口> <令牌> --task-id <任务编号> --json` 提交。租约到期后，原输入仍可供人工查看，旧令牌不能写入新结果。
+4. 必须请用户决定时，填 `disposition: "decision_required"`，同时填 `decision`。允许的理由是 `business_conflict`（业务争议）、`permission`（额外权限）、`cost`（新增费用）和 `unrecoverable_dependency`（外部依赖无法恢复）。此项等待明确答复，其余项可继续。将实际答复写为 `{"answer":"…"}`，文件名为 `review-decision-<缺口>.json`。使用 `review resolve <缺口> <待决回执摘要> --task-id <任务编号> --yes --json` 保存决定并恢复该项。
+5. 原任务明确允许提交知识建议时，在初次登记的 `mode: "change"` 任务输入中用 `supplement_authorization` 引用授权出处。可提交 `disposition: "candidate"`。独立复核人核对原件后，从另一个宿主角色执行 `review accept <缺口> <候选回执摘要> <codex|claude> --task-id <任务编号> --yes --json`。宿主名是本地审计标记，独立复核由执行人落实。候选获准交给现有调查审核，例如使用 `knowledge retry` 补齐对应问题，再按独立审核和发布流程采纳。
+
+补查收据记录宿主的核对结果和断点。实际规则、运行证据及成品交付仍分别按查询、收尾和发布的各自条件核验。缺少其中任何一项时，在结论中保留对应待办。
+
 ## Agent 任务分流
 
 用户可直接说「切换协作模式」「先暂停」「继续」「现在做到哪了」或「先帮我处理普通仓超收」。宿主在当前项目运行 `ontowick flow status --json` 找到原分流，技术参数由宿主填写。项目内各工作树单独保留清单、检查点、答复及提醒。

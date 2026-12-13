@@ -8,6 +8,8 @@ import { recoverInterruptedInstallation, registeredPlatforms } from '../install.
 import { queryRevisions, validateReplayRequest } from '../knowledge/store.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
+import { describeWatchManifests } from '../sync/journal.ts';
+import { captureWatchManifests, watchSources } from '../sync/reconcile.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
 import { queryLocalKnowledge, type QueryHost } from '../query/index.ts';
 import { pageQuestions, queryQuestions, type KnowledgePin, type Question, type TaskBudget } from './task-query.ts';
@@ -25,7 +27,7 @@ type Todo = { code: string; message: string };
 type Next = { action: 'locate' | 'context' | 'finish' | 'recover' | 'decision'; args: string[] };
 type FilePins = Record<string, string | null>;
 type Scope = { goal: string; mode: 'read' | 'change'; paths: string[]; purpose: 'development'; host?: 'codex' | 'claude';
-  questions?: Question[]; rule_verification?: VerificationPlan };
+  questions?: Question[]; rule_verification?: VerificationPlan; supplement_authorization?: string };
 type Report = { status: Status; pending: Todo[]; next: Next | null; user_summary?: string };
 type Source = ReturnType<typeof sourceLocation>;
 type Basis = Source & { roots?: Source[] };
@@ -125,9 +127,10 @@ async function prepare(root: string, allowUnpinned = false) {
 function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; summary?: string } {
   requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请提供简短的任务目标或已有任务编号');
   const value = raw === undefined ? {} : raw;
-  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions', 'rule_verification'].includes(key)),
+  requireTask(object(value) && Object.keys(value).every(key =>
+    ['mode', 'purpose', 'host', 'paths', 'summary', 'questions', 'rule_verification', 'supplement_authorization'].includes(key)),
     'TASK_INPUT_INVALID', '任务输入包含未支持的字段');
-  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions, rule_verification } = value;
+  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions, rule_verification, supplement_authorization } = value;
   const validPath = (path: unknown): path is string => isText(path, 240) && path.split('/').every(part => part
     && !/[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part) && !windowsDevice.test(part))
     && !/^\.git(?:\/|$)/i.test(path)
@@ -159,7 +162,10 @@ function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; s
     'TASK_QUESTION_ID_DUPLICATE', '同一任务中的子问题编号不能重复（忽略大小写）');
   requireTask(rule_verification === undefined || mode === 'change' && isVerificationPlan(rule_verification, validPath),
     'TASK_RULE_PLAN_INVALID', '请在开发前固定授权、至少一条必要规则及其影响路径和测试用例');
+  requireTask(supplement_authorization === undefined || mode === 'change' && questions && isText(supplement_authorization, 512),
+    'TASK_REVIEW_AUTHORIZATION_INVALID', '只有获准的分题变更任务可登记知识候选授权依据');
   return { scope: { goal: goal.trim(), mode, purpose, paths, ...(host ? { host } : {}), ...(questions ? { questions } : {}),
+    ...(supplement_authorization ? { supplement_authorization } : {}),
     ...(rule_verification ? { rule_verification } : {}) }, summary };
 }
 
@@ -290,6 +296,57 @@ async function readContext(root: string, id: string): Promise<Context | undefine
     && saved.body.task_id === id && object(saved.body.project) && saved.body.project.worktree_id === await worktreePin(root),
   'TASK_RECEIPT_INVALID', '任务收据损坏或不属于当前工作树');
   return saved.body as Context;
+}
+
+export async function taskReviewGaps(root: string, id: string) {
+  requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号无效');
+  const context = await readContext(root, id);
+  requireTask(context?.scope.questions, 'REVIEW_TASK_NOT_FOUND', '请先用 context 登记分题任务');
+  const { mode, paths, supplement_authorization } = context.scope;
+  const input = async () => {
+    const raw = await readJson(root, requestPath(id) + '.json');
+    requireTask(raw !== undefined || !supplement_authorization, 'REVIEW_TASK_INPUT_CHANGED', '原任务的候选授权无法复核');
+    if (raw !== undefined) {
+      const current = scopeRequest(id, context.scope.goal, raw);
+      requireTask(seal(current.scope) === seal(context.scope), 'REVIEW_TASK_INPUT_CHANGED', '任务范围或授权已变化，请登记新任务');
+    }
+  };
+  await input();
+  const pin = async () => {
+    const [project, manifests] = await Promise.all([prepare(root),
+      watchSources(root).then(sources => captureWatchManifests(root, sources))]);
+    return { worktree: project.worktree_id, head: project.git_head, branch: project.git_ref,
+      configuration: project.configuration, knowledge: project.knowledge, sources: seal(describeWatchManifests(manifests)) };
+  };
+  const baseline = await pin();
+  requireTask(baseline.head === context.project.git_head && baseline.branch === context.project.git_ref,
+    'REVIEW_BASELINE_CHANGED', 'Git 版本或分支已变化，请登记新任务');
+  const { questions, plans } = await queryQuestions(root, context.scope.questions, baseline.knowledge, undefined, context.scope.host);
+  requireTask(seal(baseline) === seal(await pin()), 'REVIEW_BASELINE_CHANGED', '补查准备期间来源或知识已变化，请重试');
+  await input();
+  const gaps = new Map<string, { id: string; question_ids: string[]; check?: string; code: string }>();
+  const permissions = { mode, paths: [...paths].sort(), supplement_authorization };
+  for (const [index, { id: question_id, ...question }] of context.scope.questions.entries()) {
+    const { status, code, confidence } = questions[index];
+    const { plan, coverage, missing_checks } = plans[index];
+    const reasons: { check?: string; code: string }[] = [...missing_checks ?? []];
+    const questionGap = status === 'ambiguous' ? 'EVIDENCE_CONFLICT'
+      : code === 'RECONCILE_REQUIRED' ? code : question.checks && coverage.code;
+    if (questionGap) reasons.push({ code: questionGap });
+    if (!reasons.length && (status === 'gap' || needsEvidenceReview(confidence))) {
+      reasons.push({ code: code ?? confidence?.reason ?? 'EVIDENCE_REQUIRED' });
+    }
+    for (const reason of reasons) {
+      // 独立检查项已固定业务范围，检索短词和题号变化不产生新缺口。
+      const scope = reason.check ? { purpose: question.purpose, domain: question.domain, checks: question.checks }
+        : { question, evidence: questions[index].evidence, confidence };
+      const key = seal({ version: 1, baseline, permissions, scope, report: plan?.digest, reason });
+      const existing = gaps.get(key);
+      if (existing) existing.question_ids.push(question_id);
+      else gaps.set(key, { id: key, question_ids: [question_id], ...reason });
+    }
+  }
+  return { baseline: seal(baseline), versions: baseline, gaps: [...gaps.values()], authorization: supplement_authorization };
 }
 
 const checkpointsPath = (id: string) => area(id) + '/checkpoints';
