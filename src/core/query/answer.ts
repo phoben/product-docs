@@ -1,5 +1,6 @@
-import { digest, knowledgeInstant, normalizeKnowledgeRatio, object, type KnowledgeRecord } from '../../schema/knowledge.ts';
+import { digest, knowledgeInstant, normalizeKnowledgeRatio, object, type Claim, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import type { Evidence } from '../../schema/knowledge-evidence.ts';
+import { conditionMatch } from '../knowledge/relation-expansion.ts';
 
 export function sourceLocation(record: Evidence) {
   const { id, revision, path, locator, source_id, source_version, sha256, method, collected_at, perspective } = record;
@@ -37,20 +38,20 @@ function validWindow(record: KnowledgeRecord) {
     to: object(period) && typeof period.to === 'string' ? knowledgeInstant(period.to) : Infinity };
 }
 
-function claimGroup(record: KnowledgeRecord) {
+function claimGroup(record: KnowledgeRecord, compareScope: boolean) {
   const { subject, predicate, conditions, calculation, model_versions } = record;
   return record.kind === 'claim' && typeof subject === 'string'
-    ? digest({ subject, predicate, conditions, calculation, model_versions }) : undefined;
+    ? digest({ subject, predicate, conditions: compareScope ? undefined : conditions, calculation, model_versions }) : undefined;
 }
 
 function comparableValue(value: unknown) {
   return digest(object(value) ? normalizeKnowledgeRatio(value as Parameters<typeof normalizeKnowledgeRatio>[0]) : value);
 }
 
-export function describeClaims(records: ReadonlyMap<string, KnowledgeRecord>, at: number) {
+export function describeClaims(records: ReadonlyMap<string, KnowledgeRecord>, at: number, facts?: Record<string, unknown>) {
   const groups = new Map<string, KnowledgeRecord[]>();
   for (const record of records.values()) {
-    const group = claimGroup(record);
+    const group = claimGroup(record, facts !== undefined);
     if (!group) continue;
     const entries = groups.get(group) ?? [];
     entries.push(record);
@@ -60,11 +61,13 @@ export function describeClaims(records: ReadonlyMap<string, KnowledgeRecord>, at
     if (record.kind !== 'claim') return {};
     const { from, to } = validWindow(record);
     const basis = claimBasis(record, records);
-    const group = claimGroup(record);
+    const group = claimGroup(record, facts !== undefined);
     const competing = group ? groups.get(group) ?? [] : [];
     const value = comparableValue(record.value);
     const conflicting_claims = competing.filter(other => {
       if (other.id === record.id) return false;
+      if (facts && (other.perspective !== record.perspective || conditionMatch(
+        [(record as Claim).conditions ?? {}, (other as Claim).conditions ?? {}], facts) === undefined)) return false;
       const window = validWindow(other);
       return from < window.to && window.from < to && comparableValue(other.value) !== value;
     }).map(other => {

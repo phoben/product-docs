@@ -141,7 +141,7 @@ function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; s
       && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time', 'checks'].includes(key))
       && typeof item.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) && isText(item.text, 512)
       && (item.lookup === undefined || isText(item.lookup, 512))
-      && (item.purpose === 'development' || item.purpose === 'delivery')
+      && (item.purpose === 'development' || item.purpose === 'delivery' || item.purpose === 'runtime')
       && (item.domain === undefined || isText(item.domain, 64))
       && (item.checks === undefined || object(item.checks)
         && Object.keys(item.checks).every(key => ['report', 'action', 'phase', 'conditions'].includes(key))
@@ -203,7 +203,10 @@ async function makeContext(root: string, id: string, goal: string) {
   requireTask(digest(await prepare(root, allowUnpinned)) === digest(project) && digest(await pinFiles(root, scope.paths)) === digest(files),
     'TASK_INPUT_CHANGED', '准备期间项目输入已变化，请重试');
   const pending: Todo[] = [];
-  if (!evidence.length) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
+  if (!evidence.length && !questions?.every(question => question.confidence?.level === 'A' &&
+      question.confidence.dimensions.verification === 'not_applicable')) {
+    pending.push({ code: 'EVIDENCE_REQUIRED', message: '请核对原始依据，补齐当前目标的知识缺口' });
+  }
   else if (questions?.some(question => question.status === 'gap')) pending.push({ code: 'EVIDENCE_REQUIRED', message: '请补查缺少可用依据的子问题' });
   if (questions?.some(({ coverage }) => coverage && (coverage.code || coverage.not_built !== 0 || coverage.not_fetched !== 0))) {
     pending.push({ code: 'CHECKS_INCOMPLETE', message: '请核对分题的独立检查清单及依据缺口' });
@@ -212,11 +215,12 @@ async function makeContext(root: string, id: string, goal: string) {
   else if (source_check?.status === 'review_required' || source_check?.status === 'degraded' || source_check?.status === 'unknown') {
     pending.push({ code: 'RECONCILE_REQUIRED', message: '存在尚未确认的来源变化或监听缺口，请补查后再使用知识' });
   }
-  if (ambiguity || evidence.some(hit => 'conflict' in hit && hit.conflict || 'freshness' in hit && hit.freshness !== 'effective')) {
-    pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: '请核对适用范围、时效或冲突说法' });
+  const confidenceGap = questions?.find(question => question.confidence?.level === 'C' || question.confidence?.level === 'D');
+  if (confidenceGap || ambiguity || evidence.some(hit => 'conflict' in hit && hit.conflict || 'freshness' in hit && hit.freshness !== 'effective')) {
+    pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: confidenceGap?.confidence?.next_action ?? '请核对适用范围、时效或冲突说法' });
   }
   const investigate = pending.length > 0;
-  const unresolved = questions?.find(question => question.status !== 'hit');
+  const unresolved = confidenceGap ?? questions?.find(question => question.status !== 'hit');
   const followup = scope.questions?.find(question => question.id === unresolved?.id);
   if (project.git_head_status === 'unavailable') pending.push(gitUnavailable);
   if (scope.mode === 'change') pending.push({ code: 'TASK_RESULT_REQUIRED', message: '请提交本任务经核验的结果' });
@@ -402,7 +406,8 @@ export async function readAuthorizedTaskContext(root: string, id: string, goal: 
     if (digest(await knowledgePin(root).catch(() => null)) !== digest(pin)) {
       return fail('TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
     }
-    return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code)
+    return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
+      question.confidence?.level !== 'C' && question.confidence?.level !== 'D')
       ? 'completed' : 'needs_agent', questions };
   } catch (error) {
     if (error instanceof TaskError && error.code !== 'TASK_JSON_INVALID') return fail(error.code, error.message);

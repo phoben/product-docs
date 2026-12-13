@@ -2,6 +2,7 @@ import { type Claim, knowledgeInstant, object, parseWorkflowTrace, type Domain, 
 import type { Evidence } from '../../schema/knowledge-evidence.ts';
 import { WorkflowModel, type Workflow, type TraceRequest } from '../../schema/workflow.ts';
 import { traceOperation } from '../knowledge/trace.ts';
+import { conditionMatch } from '../knowledge/relation-expansion.ts';
 import {
   inspectQueryRevision, queryRevisions, replayKnowledge, validateReplayRequest,
   type PublishedRevision, type ReplayRequest,
@@ -161,7 +162,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     // 本次检查途中发生变化，旧结果与游标均不得作为现行依据返回。
     if (request.cursor) return { status: 'blocked', code: 'CURSOR_INVALID', message: '续查期间来源已变化，请从第一页重新查询' };
     return { ...summary, ambiguous: false, results: [], total: 0, source_check: sourceCheck(currentWatch, true),
-      reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED', changes: reviewChanges ?? [] } };
+      reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED', changes: reviewChanges ?? [] },
+      ...(task ? { task_health: { invalid: false, conflict: false, stale: true, optional: false, exclusion: 'unknown' } } : {}) };
   };
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
     snapshots.map(snapshot => snapshot.digest), selectedRecords, now, !watched || watched.status === 'not_started'
@@ -191,22 +193,25 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const at = request.time ? knowledgeInstant(request.time.valid_at) : now;
   const known = request.time ? knowledgeInstant(request.time.known_at) : now;
   const changed = new Set(current?.changes.map(item => item.id));
-  const historicalChanges = new Map<string, Set<string>>();
+  const historicalChanges = new Map<string, Awaited<ReturnType<typeof reconcileSources>>>();
   if (taskEvidence && request.time) {
     for (const [key, projection] of projections) {
       const check = await reconcileSources(root, projection.records, host?.sourceVersions);
-      historicalChanges.set(key, new Set(check.changes.map(item => item.id)));
+      historicalChanges.set(key, check);
     }
   }
   const graphs = new Map([...projections].map(([key, projection]) => {
     const graph = traceProjection(projection);
     const workflow = request.operation ? new WorkflowModel() : undefined;
     if (workflow) for (const record of graph.records.values()) workflow.add(record, '');
-    const materials = request.receipt || taskEvidence ? receiptMaterialState(new Map((pins.get(key)!.raw.records as KnowledgeRecord[])
-      .filter((item): item is Evidence => item.kind === 'evidence').map(item => [item.id, item])), graph.records, known,
-    historicalChanges.get(key) ?? changed) : undefined;
-    return [key, { ...graph, workflow, materials,
-      details: view || budgeted || request.purpose || request.receipt ? describeClaims(graph.records, at) : undefined }];
+    const originals = new Map((pins.get(key)!.raw.records as KnowledgeRecord[])
+      .filter((item): item is Evidence => item.kind === 'evidence').map(item => [item.id, item]));
+    const historyCheck = historicalChanges.get(key);
+    const materials = request.receipt || taskEvidence ? receiptMaterialState(originals, graph.records, known,
+      historyCheck ? new Set(historyCheck.changes.map(item => item.id)) : changed) : undefined;
+    const invalid = taskEvidence ? receiptMaterialState(originals, graph.records, known, historyCheck?.invalid ?? current?.invalid ?? new Set()) : undefined;
+    return [key, { ...graph, workflow, materials, invalid,
+      details: view || budgeted || request.purpose || request.receipt ? describeClaims(graph.records, at, task?.facts) : undefined }];
   }));
   let impact;
   if (request.impactFrom) {
@@ -237,12 +242,14 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     }
     const related = budgeted && reviewChanges?.length ? new Set([record.id, ...walk(record.id, 'upstream').map(item => item.id)]) : undefined;
     const source_review = related ? reviewChanges!.filter(item => related.has(item.id)) : [];
-    const currentBasis = taskEvidence && detail?.basis && materials ? {
-      basis: detail.basis.filter(item => materials(item.id) === 'current'),
-      conflicting_claims: detail.conflicting_claims.map(item => ({
+    const taskBasis = taskEvidence && detail?.basis && materials ? detail.basis.filter(item => materials(item.id) === 'current') : undefined;
+    const competing = taskBasis && materials ? detail!.conflicting_claims!.map(item => ({
         ...item, basis: item.basis.filter(source => materials(source.id) === 'current'),
-      })),
-    } : {};
+      })).filter(item => !task?.facts || taskBasis.some(source => source.relation === 'supports') &&
+        item.basis.some(source => source.relation === 'supports')) : undefined;
+    const currentBasis: { basis?: typeof taskBasis; conflicting_claims?: typeof competing; conflict?: boolean } =
+      taskBasis && competing ? { basis: taskBasis, conflicting_claims: competing,
+      ...(task?.facts ? { conflict: competing.length > 0 || taskBasis.some(item => item.relation === 'refutes') } : {}) } : {};
     const common = { ...pin(snapshot), match: required ? 'required_relation' as const : matchNames[match.rank],
       record, ...detail, ...currentBasis, ...(decision ? { decision } : {}),
       ...(source_review.length ? { source_review } : {}) };
@@ -266,7 +273,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       operation: { ...operation, verification: operation.decision === 'duplicate' ? 'recorded_observation' : 'unverified' } };
   };
   const hits = [];
-  const matchesDomain = (record: KnowledgeRecord) => !request.domain || domainOf(record) === request.domain;
+  const matchesScope = (record: KnowledgeRecord) => (!request.domain || domainOf(record) === request.domain) &&
+    !task?.excludedRules?.has(record.id) && (!task?.facts || record.kind !== 'claim' ||
+      conditionMatch([(record as Claim).conditions ?? {}], task.facts) !== undefined);
   if (request.time) {
     const candidates = new Map<string, Map<string, Match>>();
     for (const [key, entries] of matches) {
@@ -289,7 +298,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
         const key = String(replay.digest);
         const match = versions.get(key);
         const record = view ? graphs.get(key)?.records.get(id) : replay.record;
-        if (match && record && matchesDomain(record)) hits.push({ rank: match.rank,
+        if (match && record && matchesScope(record)) hits.push({ rank: match.rank,
           result: { ...makeHit(pins.get(key)!, match, record),
             evidence_trace: replay.evidence_trace } });
       }
@@ -300,14 +309,14 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     const candidates = matches.get(selected.digest)!;
     for (const match of candidates) {
       const record = graph.records.get(match.id);
-      if (!record || request.kind && record.kind !== request.kind || !matchesDomain(record)
+      if (!record || request.kind && record.kind !== request.kind || !matchesScope(record)
           || taskEvidence && record.kind === 'evidence') continue;
       hits.push({ rank: match.rank, result: makeHit(selected, match, record) });
     }
     const matched = new Set(hits.map(({ result }) => result.record.id));
     for (const id of task?.rules ?? []) {
       const record = graph.records.get(id);
-      if (record?.kind === 'claim' && !matched.has(id) && matchesDomain(record)) {
+      if (record?.kind === 'claim' && !matched.has(id) && matchesScope(record)) {
         hits.push({ rank: matchNames.length, result: makeHit(selected, { id, rank: matchNames.length }, record, true) });
       }
     }
@@ -316,6 +325,23 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const best = hits.find(hit => hit.result.match !== 'required_relation')?.rank;
   const strongest = hits.filter(hit => hit.rank === best);
   const recalled = hits.filter(hit => hit.rank === best || task?.rules?.has(hit.result.record.id));
+  const selectedGraph = graphs.get(selected.digest);
+  const taskHealth = task && {
+    invalid: recalled.some(({ result }) => {
+      if (result.record.kind !== 'claim' || result.basis?.some(item => item.relation === 'supports')) return false;
+      const support = selectedGraph?.details?.(result.record)?.basis?.filter(item => item.relation === 'supports');
+      return !request.time && Boolean(support?.length && support.every(item => selectedGraph?.invalid?.(item.id) === 'changed'));
+    }),
+    conflict: recalled.some(({ result }) => 'conflict' in result && result.conflict),
+    stale: scopeReview || !request.time && recalled.some(({ result }) =>
+      selectedGraph?.details?.(result.record)?.basis?.some(item => item.relation === 'refutes' &&
+        selectedGraph.materials?.(item.id) !== 'current')),
+    optional: !request.time && recalled.some(({ result }) => task.rules?.has(result.record.id) &&
+      selectedGraph?.details?.(result.record)?.basis?.some(item => item.relation === 'supports' &&
+        selectedGraph.materials?.(item.id) === 'changed')),
+    exclusion: task.exclusionSources?.some(id => selectedGraph?.invalid?.(id) === 'changed') ? 'failed'
+      : task.exclusionSources?.every(id => selectedGraph?.materials?.(id) === 'current') ? 'met' : 'unknown',
+  };
   // 必查规则只剩反例时也要交还依据，由分题回执继续标出支持材料缺失。
   const eligible = taskEvidence ? recalled.filter(({ result }) => result.record.kind === 'claim'
     ? result.basis?.some(item => item.relation === 'supports') || task?.rules?.has(result.record.id) && result.basis?.length
@@ -327,6 +353,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     'limit' in hit.decision! && 'limit' in other.decision! &&
     (hit.decision.limit !== other.decision.limit || hit.decision.status !== other.decision.status)));
   const outcome = { ...summary, ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
+    ...(taskHealth ? { task_health: taskHealth } : {}),
     ambiguous: Boolean(query) && eligible.length > 0 && strongest.length > 1,
     ...(impact ? { impact } : {}),
     ...(request.receipt || request.operation ? { match_status: results.length ? 'matched' : 'unmatched' } : {}),
@@ -348,7 +375,8 @@ export function queryLocalKnowledge(root: string, request: QueryRequest) {
   return executeQuery(root, request);
 }
 
-type TaskEvidencePin = { at: number; digest: string; rules?: ReadonlySet<string> };
+type TaskEvidencePin = { at: number; digest: string; rules?: ReadonlySet<string>; facts?: Record<string, unknown>;
+  excludedRules?: ReadonlySet<string>; exclusionSources?: string[] };
 
 export function queryTaskEvidence(root: string, request: QueryRequest, pin: TaskEvidencePin, host?: QueryHost) {
   return executeQuery(root, request, host, pin).catch(unavailable);

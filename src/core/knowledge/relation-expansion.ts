@@ -38,7 +38,7 @@ function conditionValue(value: unknown) {
       typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return value;
 }
 
-function conditionMatch(layers: Conditions[], facts: Conditions) {
+export function conditionMatch(layers: Conditions[], facts: Conditions) {
   const unknown = new Set<string>();
   const exact = new Map<string, string | number | boolean>();
   const wildcards = new Set<string>();

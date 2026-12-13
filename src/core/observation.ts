@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { HttpJourneyPlan } from '../adapters/runners/http.ts';
@@ -92,6 +92,15 @@ function planMismatch(plan: Record<string, unknown>, target: Target): string | n
 
 const recordPath = (id: string) => `.product-docs/observations/${id}.json`;
 
+export async function readRegisteredObservation(root: string, id: string, sha256?: string) {
+  if (!/^observation_[0-9a-f-]{36}$/.test(id)) throw new Error('观察编号无效。');
+  const bytes = await readFile(await canonicalProjectPath(root, recordPath(id)));
+  if (sha256 && createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('观察摘要与登记不符。');
+  const observation: Observation = JSON.parse(bytes.toString('utf8'));
+  if (observation.schema_version !== '1.0' || observation.id !== id) throw new Error('历史观察版本或编号不匹配。');
+  return observation;
+}
+
 function applicability(observation: Observation, target: Target) {
   const { build: oldBuild, sources: oldSources, ...oldScope } = observation.target;
   const { build, sources, ...scope } = target;
@@ -109,8 +118,7 @@ export async function verifyObservation(root: string, runner: string, input: Rec
       throw new Error('历史复核只接受已登记的观察编号和当前核验目标。');
     }
     const file = recordPath(id);
-    const observation: Observation = JSON.parse(await readFile(await canonicalProjectPath(root, file), 'utf8'));
-    if (observation.schema_version !== '1.0' || observation.id !== id) throw new Error('历史观察版本或编号不匹配。');
+    const observation = await readRegisteredObservation(root, id);
     return { ...applicability(observation, target), file, observation };
   }
   const observation: Observation = {
