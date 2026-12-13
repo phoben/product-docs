@@ -217,7 +217,8 @@ export async function readQueryChecks(root: string, snapshot: PublishedRevision)
   });
   const report = checked.reliability;
   if (report && 'checks' in report) return {
-    report, records: validation.records, rules: [...validation.claims.values()].filter(rule => rule.lifecycle === 'active'),
+    report, scopeReports: checked.scopeReports, records: validation.records,
+    rules: [...validation.claims.values()].filter(rule => rule.lifecycle === 'active'),
   };
 }
 

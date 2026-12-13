@@ -1,6 +1,7 @@
 import type { Claim, KnowledgeRecord, NavigationRecord } from '../../schema/knowledge.ts';
 import type { Evidence, EvidenceTrace } from '../../schema/knowledge-evidence.ts';
 import type { Workflow } from '../../schema/workflow.ts';
+import type { EvaluationAuthority } from '../knowledge/evaluation.ts';
 import type { Projection } from './projection.ts';
 
 type RecordPin = { id: string; revision: number };
@@ -19,6 +20,7 @@ export type QueryHost = {
   checkProfile?: string;
   // 宿主单独核发检查项和关系元数据的授权，固定到报告编号及整份关系包的摘要。
   checkReports?: readonly { id: string; bundleDigest: string }[];
+  evaluationAuthority?: EvaluationAuthority;
   now?: () => Date;
 };
 

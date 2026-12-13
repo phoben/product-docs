@@ -160,7 +160,7 @@ function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; s
 
 async function queryContext(root: string, scope: Scope, pin: KnowledgePin) {
   if (scope.questions) {
-    const { questions, changes, index, source_check } = await queryQuestions(root, scope.questions, pin);
+    const { questions, changes, index, source_check } = await queryQuestions(root, scope.questions, pin, undefined, scope.host);
     const evidence = questions.flatMap(question => question.evidence);
     return { ...await pinEvidence(root, evidence, changes), questions, index, source_check, evidence,
       ambiguity: questions.some(question => question.status === 'ambiguous') };
@@ -215,9 +215,12 @@ async function makeContext(root: string, id: string, goal: string) {
   else if (source_check?.status === 'review_required' || source_check?.status === 'degraded' || source_check?.status === 'unknown') {
     pending.push({ code: 'RECONCILE_REQUIRED', message: '存在尚未确认的来源变化或监听缺口，请补查后再使用知识' });
   }
-  const confidenceGap = questions?.find(question => question.confidence?.level === 'C' || question.confidence?.level === 'D');
+  const suspended = questions?.find(question => question.confidence?.assessment.status === 'suspended');
+  const confidenceGap = suspended ?? questions?.find(question => needsEvidenceReview(question.confidence));
   if (confidenceGap || ambiguity || evidence.some(hit => 'conflict' in hit && hit.conflict || 'freshness' in hit && hit.freshness !== 'effective')) {
-    pending.push({ code: 'TASK_EVIDENCE_REVIEW', message: confidenceGap?.confidence?.next_action ?? '请核对适用范围、时效或冲突说法' });
+    const message = confidenceGap?.confidence?.next_action ?? '请核对适用范围、时效或冲突说法';
+    if (suspended) pending.unshift({ code: 'TASK_EVALUATION_SUSPENDED', message });
+    else pending.push({ code: 'TASK_EVIDENCE_REVIEW', message });
   }
   const investigate = pending.length > 0;
   const unresolved = confidenceGap ?? questions?.find(question => question.status !== 'hit');
@@ -237,6 +240,26 @@ async function makeContext(root: string, id: string, goal: string) {
 }
 
 type Context = Awaited<ReturnType<typeof makeContext>>;
+type QuestionConfidence = NonNullable<Awaited<ReturnType<typeof queryQuestions>>['questions'][number]['confidence']>;
+
+function needsEvidenceReview(confidence?: QuestionConfidence) {
+  return confidence && (confidence.assessment?.status === 'suspended' || confidence.level === 'C' ||
+    confidence.level === 'D' || confidence.level === 'A' && !confidence.may_rely_on_scope);
+}
+
+async function currentQuestionDecision(root: string, context: Context) {
+  if (!context.scope.questions?.some(question => question.checks)) return;
+  const pin = await knowledgePin(root);
+  const { questions } = await queryQuestions(root, context.scope.questions, pin, undefined, context.scope.host);
+  const suspended = questions.find(question => question.confidence?.assessment.status === 'suspended');
+  const previous = new Map(context.questions?.map(question => [question.id, question.confidence]));
+  const unavailable = questions.find(question => previous.get(question.id)?.may_rely_on_scope &&
+    question.confidence?.assessment.status !== 'validated');
+  const blocking = suspended ?? unavailable;
+  const pending = blocking && { code: suspended ? 'TASK_EVALUATION_SUSPENDED' : 'TASK_EVALUATION_REVIEW',
+    message: blocking.confidence?.next_action ?? '请重新查询并独立核对本次操作的关键原件。' };
+  return { questions, pending };
+}
 type Check = { path: string; expected: string; actual: string };
 type Submission = { checkpoint: number; status: Status; summary: string; files: FilePins; checks: Check[] };
 type Change = { path: string; before: string | null; after: string | null };
@@ -401,13 +424,13 @@ export async function readAuthorizedTaskContext(root: string, id: string, goal: 
     const { scope } = scopeRequest(id, goal, await readJson(root, requestPath(id) + '.json'));
     requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
     const pin = await knowledgePin(root).catch(() => null);
-    const result = budget ? await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, host) : undefined;
-    const questions = result ? undefined : (await queryQuestions(root, scope.questions, pin, host)).questions;
+    const result = budget ? await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, host, scope.host) : undefined;
+    const questions = result ? undefined : (await queryQuestions(root, scope.questions, pin, host, scope.host)).questions;
     if (digest(await knowledgePin(root).catch(() => null)) !== digest(pin)) {
       return fail('TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
     }
     return result ?? { status: questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
-      question.confidence?.level !== 'C' && question.confidence?.level !== 'D')
+      !needsEvidenceReview(question.confidence))
       ? 'completed' : 'needs_agent', questions };
   } catch (error) {
     if (error instanceof TaskError && error.code !== 'TASK_JSON_INVALID') return fail(error.code, error.message);
@@ -439,11 +462,12 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
       const { scope } = scopeRequest(id, args[0], await readJson(root, requestPath(id) + '.json'));
       requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
       const pin = await knowledgePin(root);
-      const result = await pageQuestions(root, id, scope.goal, scope.questions, pin, budget);
+      const result = await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, undefined, scope.host);
       requireTask(digest(await knowledgePin(root)) === digest(pin), 'TASK_QUERY_CHANGED', '查询期间知识修订已变化，请重试');
       return result;
     }
     let context = await readContext(root, id);
+    const resumed = Boolean(context);
     requireTask(context || command === 'context' && args.length, 'TASK_NOT_FOUND', '当前工作树没有此任务收据');
     recovery = await recoverInterruptedInstallation(root);
     if (!context && command === 'context' && args.length) {
@@ -468,15 +492,31 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
           'TASK_ID_CONFLICT', '该编号已有不同的任务范围或摘要');
       }
     }
-    if (attempt !== undefined && recovery !== 'deferred') return report(await finish(root, context, attempt));
+    const decision = resumed && await currentQuestionDecision(root, context);
+    if (decision && decision.pending && recovery !== 'deferred') {
+      const latest = (await checkpoints(root, context)).at(-1)?.report;
+      return report({ ...context, ...latest, questions: decision.questions, status: 'blocked',
+        pending: [decision.pending, ...(latest?.pending ?? context.pending)], next: next('context', context.scope.goal) });
+    }
+    const refresh = <T extends object>(value: T) => decision ? { ...value, questions: decision.questions } : value;
+    if (attempt !== undefined && recovery !== 'deferred') return report(refresh(await finish(root, context, attempt)));
     const entries = await checkpoints(root, context);
     const latest = entries.at(-1)?.report;
     if (recovery === 'deferred') {
-      return report({ ...context, ...latest, status: 'blocked',
+      return report(refresh({ ...context, ...latest, status: 'blocked',
         pending: [installationPending, ...(latest?.pending ?? context.pending).filter(item => item.code !== installationPending.code)],
-        next: next('recover') });
+        next: next('recover') }));
     }
-    return report(await currentReport(root, context, latest));
+    const current = await currentReport(root, context, latest);
+    if (decision && !latest && current.status === 'needs_agent' &&
+      decision.questions.every(question => question.status === 'hit' && !needsEvidenceReview(question.confidence))) {
+      const pending = current.pending.filter(item => item.code !== 'TASK_EVIDENCE_REVIEW' && item.code !== 'TASK_EVALUATION_SUSPENDED');
+      if (pending.length !== current.pending.length && pending.every(item => item.code === 'TASK_RESULT_REQUIRED')) {
+        return report(refresh({ ...current, pending, status: pending.length ? 'needs_agent' : 'completed',
+          next: pending.length ? next('finish', id) : null }));
+      }
+    }
+    return report(refresh(current));
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', (error as Error).message);

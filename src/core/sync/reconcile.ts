@@ -14,7 +14,8 @@ export const isOutside = (path: string) => path === '..' || path.startsWith('../
 export async function watchSources(root: string) {
   const [output, settings] = await Promise.all([documentationDirectory(root), sourceSettings(root)]);
   const sources = [...new Map(settings.map(source => [source.path, source])).values()];
-  const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs'), resolve(root, 'docs/knowledge/content')];
+  const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs'),
+    resolve(root, 'docs/knowledge/content'), resolve(root, 'docs/knowledge/reliability')];
   return sources.map(({ path, includeDirectories }) => {
     const rules = sourceScanRules(path, { includeDirectories, excludeDirectories: generated });
     const generatedParents = new Set<string>();

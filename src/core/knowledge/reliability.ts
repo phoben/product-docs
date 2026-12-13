@@ -221,6 +221,7 @@ export async function readReliability(root: string, file: string, knowledge: Kno
   const { version, digest, baseline, risks, phases, checks, relations } = bundle;
   const now = Date.now();
   return {
+    scopeReports: bundle.scope_reports,
     reliability: { version, digest, baseline, risks, phases, checks, relations,
       questions: bundle.scope_reports.map(report => scopeReceipt(bundle, report, knowledge.evidence, knowledge.claims, now)) },
   };

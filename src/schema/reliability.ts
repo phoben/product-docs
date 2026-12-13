@@ -50,6 +50,13 @@ function loadValidator() {
 
 let validator: ReturnType<typeof loadValidator> | undefined;
 let graphValidator: Promise<import('ajv').ValidateFunction<RelationGraph>> | undefined;
+let evaluationValidator: Promise<import('ajv').ValidateFunction<EvaluationReport>> | undefined;
+
+export async function validateEvaluationReport(raw: unknown) {
+  const validate = await (evaluationValidator ??= schema.then(value =>
+    new Ajv({ ownProperties: true }).compile<EvaluationReport>({ ...value, $ref: '#/$defs/evaluation' })));
+  return validate(raw) ? raw : undefined;
+}
 
 export async function parseRelationGraph(raw: unknown) {
   const validate = await (graphValidator ??= schema.then(value =>
