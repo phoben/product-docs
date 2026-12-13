@@ -83,6 +83,7 @@ export async function run(args: string[]) {
       '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
+      '阶段回放：knowledge replay <动作编号或名称> <阶段> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
@@ -259,13 +260,18 @@ export async function run(args: string[]) {
         if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
           const { investigate } = await import('../core/knowledge/investigation.ts');
           result = await investigate(root, rest, readInput);
-        } else if (rest[0] === 'replay' && rest.length === 2) {
+        } else if (rest[0] === 'replay' && (rest.length === 2 || rest.length === 3)) {
           const now = new Date().toISOString();
           const conditions = option('--conditions');
-          result = await replayKnowledge(root, rest[1], {
+          const request = {
             valid_at: option('--valid-at', now)!, known_at: option('--known-at', now)!,
             conditions: conditions === undefined ? undefined : JSON.parse(conditions),
-          });
+          };
+          if (rest.length === 2) result = await replayKnowledge(root, rest[1], request);
+          else {
+            const { replayPhase } = await import('../core/knowledge/phase-replay.ts');
+            result = await replayPhase(root, rest[1], rest[2], request);
+          }
         } else if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
         else if (rest[0] === 'quality' && rest.length === 1) {
           const { checkKnowledgeQuality } = await import('../core/knowledge/quality.ts');

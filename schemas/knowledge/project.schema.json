@@ -106,6 +106,15 @@
         "predicate": { "$ref": "#/$defs/name" },
         "model_versions": { "$ref": "#/$defs/versions" },
         "conditions": { "type": "object" },
+        "atomic_rule": {
+          "type": "object",
+          "required": ["phase", "severity"],
+          "additionalProperties": false,
+          "properties": {
+            "phase": { "$ref": "#/$defs/identifier" },
+            "severity": { "enum": ["blocking", "warning", "informational"] }
+          }
+        },
         "perspective": { "enum": ["required", "implemented", "observed"] },
         "valid_time": {
           "oneOf": [

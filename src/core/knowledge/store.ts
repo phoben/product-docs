@@ -193,6 +193,10 @@ export async function inspectQueryRevision(root: string, snapshot: PublishedRevi
 export async function replayKnowledge(root: string, id: string, request: ReplayRequest, options?: {
   snapshots: PublishedRevision[];
   projectTrace?: (snapshot: PublishedRevision, trace: EvidenceTrace) => EvidenceTrace | undefined;
+  atomic?: {
+    matches: (claim: Claim, snapshot: PublishedRevision) => boolean;
+    validate: (snapshot: PublishedRevision) => ReturnType<typeof validateKnowledge>;
+  };
 }) {
   const invalid = validateReplayRequest(id, request);
   if (invalid) return invalid;
@@ -218,40 +222,49 @@ export async function replayKnowledge(root: string, id: string, request: ReplayR
     if (!claim || claim.revision === previousClaim?.revision) continue;
     const begin = knowledgeInstant(claim.record_time.from);
     if (previousClaim && begin <= knowledgeInstant(previousClaim.record_time.from) && begin <= knownAt) {
-      return unknown('record_time_conflict', snapshot.location);
+      if (!options?.atomic || options.atomic.matches(claim, snapshot) ||
+          selected && options.atomic.matches(selected.claim, selected.snapshot)) return unknown('record_time_conflict', snapshot.location);
     }
     previousClaim = claim;
     if (begin <= knownAt) {
       selected = { claim, snapshot, to: claim.record_time.to };
-    } else if (selected && (selected.to === null || knowledgeInstant(selected.to) > begin)) {
+    } else if (!options?.atomic && selected && (selected.to === null || knowledgeInstant(selected.to) > begin)) {
       selected.to = claim.record_time.from;
     }
   }
   if (!selected || selected.to !== null && knownAt >= knowledgeInstant(selected.to)) return unknown('no_record_at_time');
   const { claim, snapshot, to } = selected;
-  if (claim.lifecycle !== 'active' || object(conditions) && !matchesScope(claim.conditions, conditions)) return unknown('no_applicable_record');
+  if (claim.lifecycle !== 'active' || (options?.atomic
+    ? !options.atomic.matches(claim, snapshot)
+    : object(conditions) && !matchesScope(claim.conditions, conditions))) return unknown('no_applicable_record');
+  if (claim.atomic_rule && !options?.atomic) return unknown('phase_replay_required');
+  const pinned = { ...receipt(snapshot.raw, snapshot.digest), location: snapshot.location,
+    record: { ...claim, record_time: { ...claim.record_time, to } } };
   const effective = claim.valid_time;
-  if ('state' in effective) return unknown('valid_time_unknown', snapshot.location);
+  if ('state' in effective) return options?.atomic
+    ? { ...unknown('valid_time_unknown'), ...pinned }
+    : unknown('valid_time_unknown', snapshot.location);
   if (validAt < knowledgeInstant(effective.from) || effective.to !== null && validAt >= knowledgeInstant(effective.to)) {
     return unknown('no_applicable_record');
   }
   if (!object(snapshot.raw.models) || digest(snapshot.raw.models) !== digest(pins(snapshot.raw as unknown as ProjectData))) {
     return unknown('history_gap', snapshot.location);
   }
-  // 历史查询核对已登记的依据链，工作区中的同名文件可能属于别的来源版本。
-  const validation = await validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false });
+  // 阶段规则按所选快照校验依据字节。原编号回放兼容既有的历史依据链查询。
+  const validation = await (options?.atomic?.validate(snapshot) ?? validateKnowledge(root, snapshot.raw, { verifyEvidenceFiles: false }));
   const issues = validation.diagnostics.filter(item => !item.affected_claims || item.affected_claims.includes(id));
-  if (issues.length) return { ...unknown('historical_evidence_unavailable', snapshot.location), diagnostics: issues };
+  const unavailable = unknown('historical_evidence_unavailable', snapshot.location);
+  if (issues.length) return options?.atomic ? { ...unavailable, ...pinned, diagnostics: issues } : { ...unavailable, diagnostics: issues };
   const originalTrace = validation.evidenceTraces.get(id);
   const trace = originalTrace && options?.projectTrace ? options.projectTrace(snapshot, originalTrace) : originalTrace;
-  if (!trace?.links.some(link => link.relation === 'supports' && link.perspective === claim.perspective) ||
-      trace.links.some(link => link.materials.some(source => knowledgeInstant(source.collected_at) > knownAt))) {
-    return unknown('historical_evidence_unavailable', snapshot.location);
+  if (!trace || trace.links.some(link => link.materials.some(source => knowledgeInstant(source.collected_at) > knownAt))) {
+    return options?.atomic ? { ...unavailable, ...pinned } : unavailable;
+  }
+  if (!trace.links.some(link => link.relation === 'supports' && link.perspective === claim.perspective)) {
+    return options?.atomic ? { ...unavailable, ...pinned, evidence_trace: trace } : unavailable;
   }
   return {
-    ...receipt(snapshot.raw, snapshot.digest), answer: 'known' as const, query, location: snapshot.location,
-    record: { ...claim, record_time: { ...claim.record_time, to } },
-    evidence_trace: trace,
+    ...pinned, answer: 'known' as const, query, evidence_trace: trace,
   };
 }
 

@@ -19,7 +19,8 @@ export type NavigationRecord = KnowledgeRecord & {
 };
 export type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
-  conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval | { state: 'unknown' }; record_time: Interval; evidence_ids: string[];
+  value: unknown; conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval | { state: 'unknown' }; record_time: Interval; evidence_ids: string[];
+  atomic_rule?: { phase: string; severity: 'blocking' | 'warning' | 'informational' };
 };
 type Interval = { from: string; to: string | null };
 type Ratio = { amount: string; base: string; unit: string };
@@ -245,6 +246,9 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
       report('MODEL_VERSION_MISMATCH', target, '/model_versions', '规则指定的模型版本与固定定义不符');
     }
     if (records.get(claim.subject)?.kind !== definition.subject_kind) report('INVALID_SUBJECT', target, '/subject', '主体不存在或类型不符');
+    if (claim.atomic_rule && (definition.range !== 'boolean' || records.get(claim.subject)?.kind !== 'action')) {
+      report('INVALID_ATOMIC_RULE', target, '/atomic_rule', '阶段规则须关联动作，且每条只登记一个布尔结论');
+    }
     checkDimensions(claim.conditions, definition.qualifiers, target, '/conditions');
     if (definition.range === 'boolean') {
       if (typeof claim.value !== 'boolean') report('INVALID_VALUE', target, '/value', '谓词需要布尔值');
