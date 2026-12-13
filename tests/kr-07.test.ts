@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { queryKnowledge, queryTaskEvidence } from '../src/core/query/index.ts';
 import exampleKnowledge from '../examples/knowledge-reliability/knowledge.json' with { type: 'json' };
 import exampleReliability from '../examples/knowledge-reliability/reliability.json' with { type: 'json' };
 
@@ -16,14 +17,35 @@ const views = ['menu', 'permission', 'interface', 'configuration', 'background',
 const checks = ['permission', 'filter', 'freshness', 'visible_result'];
 const manual = '人工编辑的正文\n';
 
-function project(t: TestContext, { omitConfirmation = false, relation = false, gitHistory = false, managedDraft = false } = {}) {
+function project(t: TestContext, { omitConfirmation = false, relation = false, gitHistory = false, managedDraft = false,
+  separateSources = false, emptyCollection = false, clock = false, offlineGuard = false } = {}) {
   const workspace = mkdtempSync(join(tmpdir(), 'KR-07 发布 '));
   const root = gitHistory ? join(workspace, 'project') : workspace;
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   mkdirSync(join(root, '.product-docs/inputs/investigation-results'), { recursive: true });
   const input = (path: string, value: unknown) => writeFileSync(join(root, path), JSON.stringify(value));
+  let now = '2026-12-13T12:00:00Z';
+  const guard = `import { Socket } from 'node:net';
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { promisify } from 'node:util';
+    const stop = () => { process.stderr.write('后台查询尝试外部调用'); process.exit(97); };
+    Socket.prototype.connect = globalThis.fetch = stop;
+    for (const name of ['execFile', 'execFileSync', 'spawn', 'spawnSync']) {
+      const original = child[name];
+      child[name] = (command, ...args) => command === 'git' ? original(command, ...args) : stop();
+      if (original[promisify.custom]) child[name][promisify.custom] = (command, ...args) =>
+        command === 'git' ? original[promisify.custom](command, ...args) : stop();
+    }
+    child.exec = child.execSync = child.fork = stop;
+    syncBuiltinESMExports();`;
   const cli = (args: string[], code = 0) => {
-    const result = spawnSync(process.execPath, [entry, ...args, '--json'], { cwd: root, encoding: 'utf8' });
+    const fixed = "globalThis.Date = class extends Date { constructor(...args) { super(...(args.length ? args : [" +
+      JSON.stringify(now) + "])); } static now() { return new Date().getTime(); } };";
+    const preloads = [...(clock ? [fixed] : []), ...(offlineGuard ? [guard] : [])]
+      .flatMap(script => ['--import', 'data:text/javascript,' + encodeURIComponent(script)]);
+    const result = spawnSync(process.execPath, [...preloads,
+      entry, ...args, '--json'], { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, code, result.stderr || result.stdout);
     return JSON.parse(result.stdout || result.stderr);
   };
@@ -37,7 +59,7 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
   };
   const scopes = ['stock', 'sales'].map((id, scope) => ({
     id, clues: checks.map((check, index) => ({
-      id: id + '-' + check, view: 'menu', path: 'rules.txt', locator: id + ' 核对 ' + check,
+      id: id + '-' + check, view: 'menu', path: separateSources ? id + '.txt' : 'rules.txt', locator: id + ' 核对 ' + check,
       note: '固定原文', goal: id, object: '仓储单', action: id, phase: '页面', dimension: 'entry',
       operation_kind: omitConfirmation && id === 'stock' ? 'write' : 'read', ...(omitConfirmation && id === 'stock' ? {} : { check }),
       record: { schema_version: '2.0', id: 'action_03dd3207-61ea-4af9-b21d-' + String(scope * 10 + index + 1).padStart(12, '0'),
@@ -45,14 +67,16 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
     })),
   }));
   const graph = { risks: exampleReliability.risks, phases: exampleReliability.phases,
-    checks: exampleReliability.checks, relations: exampleReliability.relations.slice(0, 1) };
+    checks: exampleReliability.checks, relations: clock ? exampleReliability.relations : exampleReliability.relations.slice(0, 1) };
   const example = structuredClone(exampleKnowledge);
   if (relation) {
     const seed = scopes[0].clues[0];
     for (const record of example.records) scopes[0].clues.push({ ...seed,
       id: record.key ?? record.kind + '-check', locator: record.name, check: 'visible_result', record });
   }
-  writeFileSync(join(root, 'rules.txt'), scopes.flatMap(scope => scope.clues.map(clue => clue.locator)).join('\n'));
+  const paths = new Set(scopes.flatMap(scope => scope.clues.map(clue => clue.path)));
+  for (const path of paths) writeFileSync(join(root, path), scopes.flatMap(scope => scope.clues.filter(clue => clue.path === path)
+    .map(clue => clue.locator)).join('\n'));
   writeFileSync(join(root, 'manual.md'), manual);
   if (managedDraft) {
     const request = { ...candidate([]), submission_id: 'prior-manual', dependencies: [],
@@ -73,7 +97,18 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
     git('add', 'project/rules.txt', 'project/manual.md');
     git('-c', 'user.name=测试', '-c', 'user.email=test@example.invalid', 'commit', '-m', '固定材料');
   }
-  const run = cli(['run', 'create']);
+  let run = cli(['run', 'create']);
+  if (emptyCollection) {
+    const source = run.task.source_versions;
+    const { id, revision } = scopes[0].clues[0].record;
+    input('.product-docs/inputs/knowledge.json', { ...candidate([scopes[0].clues[0].record]), submission_id: 'empty-collection',
+      scopes: [{ id: 'legacy-stock', inventory_revision: '1', sources: source, completeness: 'complete', pending: [] }],
+      dependencies: [{ kind: 'collection', owner: { id, revision }, scope_id: 'legacy-stock', object_kind: 'claim',
+        sources: source, conditions: {}, results: [], valid_time: { from: '2026-12-01T00:00:00Z', to: null }, reason: '盘点例外' }],
+    });
+    assert.equal(knowledge(['submit']).status, 'prepared');
+    assert.equal(knowledge(['publish', 'empty-collection']).status, 'completed');
+  }
   if (relation) {
     const evidence = example.records.find(record => record.kind === 'evidence')!;
     evidence.source_id = run.source.source_id;
@@ -82,20 +117,16 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
     evidence.locator = evidence.name;
     evidence.sha256 = createHash('sha256').update(readFileSync(join(root, 'rules.txt'))).digest('hex');
   }
+  const heads = new Map<string, string>();
   const inventory = (kind: string, value: object) => {
-    input('.product-docs/inputs/inventory.json', { scope: 'warehouse', base_digest: null, ...value });
-    return cli(['inventory', 'save', kind]);
+    input('.product-docs/inputs/inventory.json', { scope: 'warehouse', base_digest: heads.get(kind) ?? null, ...value });
+    const result = cli(['inventory', 'save', kind]);
+    heads.set(kind, result.digest);
+    return result;
   };
   const all = scopes.flatMap(scope => scope.clues);
-  const route = { run_id: run.run_id, views: views.map(view => ({ view, status: 'inspected', reason: '固定样例' })), unavailable_sources: [] };
   const original = ({ record: _record, ...clue }: (typeof all)[number]) => ({ ...clue, source_id: run.source.source_id });
-  const entryRoute = inventory('entry', { ...route, clues: all.map(original) });
-  const writeRoute = inventory('write', { ...route, clues: [] });
   const pin = ({ revision, digest }: { revision: number; digest: string }) => ({ revision, digest });
-  const candidates = inventory('candidates', { reviewer: 'fixture-reviewer', routes: { entry: pin(entryRoute), write: pin(writeRoute) },
-    decisions: all.map(({ id }) => ({ id, disposition: 'included', reason: '固定原件' })) });
-  const expected = inventory('expected', { candidates_revision: candidates.revision,
-    targets: all.map(clue => ({ id: clue.record.id, key: clue.id, kind: clue.record.kind, clue_id: clue.id })) });
   const questionId = (id: string) => 'q-' + id;
   const question = (scope: (typeof scopes)[number]) => ({
     id: questionId(scope.id), revision: 1, domain: 'warehouse', target_keys: scope.clues.map(clue => clue.id),
@@ -108,10 +139,21 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
       expected: [{ id: 'confirm-limit', conditions: graph.checks[0].conditions }],
     } } : {}),
   });
-  const questions = inventory('questions', { expected_revision: expected.revision, questions: scopes.map(question) });
-  input('.product-docs/inputs/investigation.json', { run_id: run.run_id, inventory_scope: 'warehouse', questions_revision: questions.revision,
-    max_items: 3, lease_seconds: 600, scopes: scopes.map(scope => ({ id: scope.id, title: scope.id, target_keys: question(scope).target_keys })) });
-  knowledge(['create']);
+  function startReview() {
+    const route = { run_id: run.run_id, views: views.map(view => ({ view, status: 'inspected', reason: '固定样例' })), unavailable_sources: [] };
+    const entryRoute = inventory('entry', { ...route, clues: all.map(original) });
+    const writeRoute = inventory('write', { ...route, clues: [] });
+    const candidates = inventory('candidates', { reviewer: 'fixture-reviewer', routes: { entry: pin(entryRoute), write: pin(writeRoute) },
+      decisions: all.map(({ id }) => ({ id, disposition: 'included', reason: '固定原件' })) });
+    const expected = inventory('expected', { candidates_revision: candidates.revision,
+      targets: all.map(clue => ({ id: clue.record.id, key: clue.id, kind: clue.record.kind, clue_id: clue.id })) });
+    const questions = inventory('questions', { expected_revision: expected.revision, questions: scopes.map(question) });
+    input('.product-docs/inputs/investigation.json', { run_id: run.run_id, inventory_scope: 'warehouse', questions_revision: questions.revision,
+      max_items: 3, lease_seconds: 600, scopes: scopes.map(scope => ({ id: scope.id, title: scope.id, target_keys: question(scope).target_keys })) });
+    assert.equal(knowledge(['create']).status, 'created');
+    return { candidates: pin(candidates), expected: pin(expected), questions: pin(questions) };
+  }
+  const books = startReview();
   function submit(omit?: string) {
     const claim = knowledge(['claim', 'codex']);
     const scope = scopes.find(item => item.id === claim.scope.id)!;
@@ -130,8 +172,9 @@ function project(t: TestContext, { omitConfirmation = false, relation = false, g
     const result = knowledge(['submit', scope.id, claim.token]);
     return { result, claim, payload };
   }
-  const books = { candidates: pin(candidates), expected: pin(expected), questions: pin(questions) };
-  return { root, input, cli, knowledge, scopes, candidate, submit, books, git, sources: run.task.source_versions };
+  const rebuildReview = () => { run = cli(['run', 'create']); return startReview(); };
+  return { root, input, cli, knowledge, scopes, candidate, submit, books, git, sources: run.task.source_versions, rebuildReview,
+    setTime: (value: string) => { now = value; } };
 }
 
 test('KR-07 审核通过的范围与知识修订同时生效，旧入口无法直接保存', t => {
@@ -165,6 +208,103 @@ test('KR-07 审核通过的范围与知识修订同时生效，旧入口无法�
   p.input('.product-docs/inputs/knowledge.json', { ...p.candidate(current.records, current.digest), submission_id: 'bypass' });
   assert.equal(p.knowledge(['submit'], 1).diagnostics[0].code, 'SCOPE_REVIEW_REQUIRED');
   assert.equal(readFileSync(join(p.root, 'manual.md'), 'utf8'), manual);
+});
+
+test('KR-12 已映射的拒绝分支只暂停相关范围，未映射的新增写入扩大重盘', async t => {
+  const p = project(t, { separateSources: true });
+  p.submit();
+  p.submit();
+  p.knowledge(['publish-scope', 'stock']);
+  p.knowledge(['publish-scope', 'sales']);
+  const read = () => p.knowledge(['read']).coverage_reports.map((report: { scope: string }) => report.scope);
+  const locate = (term: string) => p.cli(['locate', term]);
+  const digest = p.knowledge(['read']).digest;
+  const salesRule = p.scopes[1].clues[1].record.id;
+  const salesTask = async () => {
+    const answer = await queryTaskEvidence(p.root, { text: salesRule },
+      { at: Date.now(), digest, rules: new Set([salesRule]) });
+    assert.ok('task_health' in answer);
+    return answer.task_health?.stale;
+  };
+  assert.deepEqual(read(), ['stock', 'sales']);
+  writeFileSync(join(p.root, 'stock.txt'), '拒绝未完成预占的请求\n', { flag: 'a' });
+  assert.equal(locate('stock-permission').reconciliation?.status, 'review_required');
+  assert.equal(locate('sales-permission').source_check.status, 'checked');
+  assert.equal(await salesTask(), false);
+  assert.deepEqual(read(), ['sales']);
+  const salesOnly = () => queryKnowledge(p.root, { text: 'sales-permission' }, {
+    subject: '销售读者', permissionVersion: '1', cursorKey: Buffer.alloc(32, 1), records: [p.scopes[1].clues[0].record],
+  });
+  const visible = await salesOnly();
+  assert.ok('results' in visible && visible.results[0]?.record.id === p.scopes[1].clues[0].record.id);
+  assert.equal('reconciliation' in visible, false);
+  writeFileSync(join(p.root, 'new-write.ts'), 'export const submit = () => false;\n');
+  assert.equal(locate('sales-permission').reconciliation?.status, 'review_required');
+  assert.equal(await salesTask(), true);
+  const broadened = await salesOnly();
+  assert.ok('reconciliation' in broadened && broadened.reconciliation?.code === 'RECONCILE_REQUIRED');
+  assert.equal('source_check' in broadened, false);
+  assert.deepEqual(read(), []);
+  p.knowledge(['rebuild-index']);
+  assert.equal(locate('stock-permission').reconciliation?.status, 'review_required');
+});
+
+test('KR-12 已登记的空例外集合遇到来源新增时仍须重新盘点', t => {
+  const p = project(t, { separateSources: true, emptyCollection: true });
+  p.submit();
+  p.submit();
+  p.knowledge(['publish-scope', 'stock']);
+  p.knowledge(['publish-scope', 'sales']);
+  assert.deepEqual(p.knowledge(['read']).dependencies[0].results, []);
+  assert.equal(p.cli(['locate', 'stock-permission']).source_check.status, 'checked');
+  writeFileSync(join(p.root, 'sales.txt'), '\n新增仓库例外', { flag: 'a' });
+  assert.equal(p.cli(['locate', 'stock-permission']).reconciliation?.status, 'review_required');
+  assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
+});
+
+test('KR-12 离线删除后恢复原件仍待复核，重新盘点和发布后恢复', t => {
+  const p = project(t, { separateSources: true, offlineGuard: true });
+  p.submit();
+  p.submit();
+  const first = p.knowledge(['publish-scope', 'stock']);
+  p.knowledge(['publish-scope', 'sales']);
+  const path = join(p.root, 'stock.txt');
+  const original = readFileSync(path);
+  rmSync(path);
+  const current = () => p.cli(['locate', 'stock-permission']);
+  const removed = current();
+  assert.equal(removed.source_check.status, 'review_required');
+  assert.equal(removed.source_check.compensation, 'complete');
+  assert.equal(current().source_check.sequence, removed.source_check.sequence);
+  writeFileSync(path, original);
+  assert.equal(current().source_check.status, 'review_required');
+  assert.deepEqual(p.knowledge(['read']).coverage_pending, [{ scope: 'stock', code: 'COVERAGE_SOURCE_CHANGED' }]);
+  assert.equal(p.knowledge(['released', 'stock'], 1).code, 'COVERAGE_SOURCE_CHANGED');
+  p.rebuildReview();
+  p.submit();
+  const next = p.knowledge(['publish-scope', 'stock']);
+  assert.notEqual(next.knowledge_digest, first.knowledge_digest);
+  assert.ok(next.source_checkpoint.sequence > first.source_checkpoint.sequence);
+  assert.equal(current().source_check.status, 'checked');
+});
+
+test('KR-12 时间跨过有效期即待复核，历史查询仍按指定时点回放', t => {
+  const p = project(t, { relation: true, clock: true });
+  p.submit();
+  p.knowledge(['publish-scope', 'stock']);
+  const rule = exampleKnowledge.records.find(record => record.kind === 'claim')!.id;
+  const baseline = p.cli(['locate', rule]);
+  assert.equal(baseline.source_check.status, 'checked');
+  p.setTime('2026-12-31T16:00:00Z');
+  const expired = p.cli(['locate', rule]);
+  assert.equal(expired.source_check.sequence, baseline.source_check.sequence);
+  assert.equal(expired.source_check.status, 'review_required');
+  assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
+  assert.equal(p.knowledge(['read', rule], 1).diagnostics[0].code, 'RECONCILE_REQUIRED');
+  assert.equal(p.knowledge(['released', 'stock'], 1).code, 'COVERAGE_VALIDITY_CHANGED');
+  const historical = p.cli(['locate', rule, '--valid-at', '2026-12-15T00:00:00Z', '--known-at', '2026-12-15T00:00:00Z']);
+  assert.equal(historical.results[0].record.id, rule);
+  assert.equal(historical.results[0].review_required, undefined);
 });
 
 test('KR-07 发布到已有项目时保留人工稿及已采纳正文', t => {
@@ -317,11 +457,13 @@ test('KR-07 两个进程争用同一知识基线只有一个发布成功', { tim
   p.submit();
   const a = stopAtPublication(t, p.root, 'stock', 'race');
   const b = stopAtPublication(t, p.root, 'sales', 'race');
-  await Promise.all([a.stopped, b.stopped]);
-  a.continue();
-  b.continue();
-  const results = await Promise.all([a.exited, b.exited]);
-  assert.deepEqual(results.map(result => result.code).sort(), [0, 1], JSON.stringify(results));
+  try {
+    await Promise.all([a.stopped, b.stopped]);
+    a.continue();
+    b.continue();
+    const results = await Promise.all([a.exited, b.exited]);
+    assert.deepEqual(results.map(result => result.code).sort(), [0, 1], JSON.stringify(results));
+  } finally { a.kill(); b.kill(); }
   const current = p.knowledge(['read']);
   assert.equal(current.revision, 1);
   assert.equal(current.coverage_reports.length, 1);
@@ -340,14 +482,14 @@ test('KR-07 离线改源、同提交换分支、复制工作树时旧报告不�
   assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
   assert.match(p.knowledge(['released', 'stock'], 1).message, /固定调查来源已变化/);
   writeFileSync(file, original);
-  assert.deepEqual(p.knowledge(['read']).coverage_reports, baseline.coverage_reports);
+  assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
   const firstCommit = p.git('rev-parse', 'HEAD');
   p.git('switch', '-c', 'parallel');
   assert.equal(p.git('rev-parse', 'HEAD'), firstCommit);
   assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
   assert.match(p.knowledge(['released', 'stock'], 1).message, /当前分支或提交已变化/);
   p.git('switch', 'main');
-  assert.deepEqual(p.knowledge(['read']).coverage_reports, baseline.coverage_reports);
+  assert.deepEqual(p.knowledge(['read']).coverage_reports, []);
   const copied = mkdtempSync(join(tmpdir(), 'KR-07 另一工作树 '));
   t.after(() => rmSync(copied, { recursive: true, force: true }));
   cpSync(p.root, copied, { recursive: true });

@@ -172,18 +172,20 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
       index = { status: 'degraded' };
     }
     const unavailable = new Set(succeeded ? result.reconciliation?.changes?.map(item => item.id) : []);
-    const report = coverage(plan, hits, unavailable);
+    const needsReview = Boolean(health?.stale || hits.some(hit => hit.review_required));
+    const report = { ...coverage(plan, hits, unavailable), ...(needsReview ? { code: 'RECONCILE_REQUIRED' } : {}) };
     const verification = await verifyPurpose(root, question, pin, plan, hits, at);
     const confidenceInput = question.checks || purpose === 'runtime' ? { purpose, coverage: report,
       pinned: Boolean(pin), scope: Boolean(plan && !plan.partial && (!plan.exclusions.length || exclusions)),
       evidence: excluded || Boolean(plan?.byRule.size && report.not_fetched === 0), excluded,
       ambiguous: status === 'ambiguous', conflict: Boolean(health?.conflict) || verification === 'failed', verification,
-      invalid: Boolean(health?.invalid || health?.exclusion === 'failed'), stale: Boolean(health?.stale),
+      invalid: Boolean(health?.invalid || health?.exclusion === 'failed'), stale: needsReview,
       optional: Boolean(health?.optional),
     } : undefined;
     const confidence = confidenceInput && { ...judgeConfidence(confidenceInput),
       ...(exclusions?.length ? { exclusions } : {}) };
-    questions.push({ id, purpose, status, evidence, ...(status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
+    questions.push({ id, purpose, status, evidence, ...(needsReview ? { code: 'RECONCILE_REQUIRED' }
+      : status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
       ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}) });
     plans.push({ plan, coverage: report, confidenceInput });
   }

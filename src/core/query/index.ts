@@ -17,6 +17,7 @@ import { decideReceipt, invalidReceipt, receiptMaterialState, validReceipt, type
 import { queryImpact } from './impact.ts';
 import { readSourceWatch } from '../sync/journal.ts';
 import { reconcileStoppedWatch } from '../sync/reconcile.ts';
+import { assessCoverage } from '../knowledge/coverage.ts';
 
 export type QueryRequest = {
   text?: string; domain?: string; kind?: string; locate?: boolean; overview?: boolean;
@@ -126,11 +127,21 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
   const selectedRecords = projections.get(selected.digest)!.records;
   const live = !request.time && !request.revision;
+  const coverage = live && selected.raw.coverage_digest ? await assessCoverage(root, selected, now) : undefined;
+  function coveredRecords(value: typeof coverage) {
+    const records = new Map<string, boolean>();
+    if (value) for (const report of value.reports) {
+      for (const { id } of report.records) records.set(id, Boolean(records.get(id) || value.stale.has(report.scope)));
+    }
+    return records;
+  }
+  const covered = coveredRecords(coverage);
+  const visibleReview = (records: ReadonlyMap<string, boolean>) => selectedRecords.filter(record => records.get(record.id)).map(record => record.id);
   const paths = new Set(selectedRecords.filter(record => record.kind === 'evidence')
     .map(record => (record as Evidence).path));
   const readWatch = () => readSourceWatch(root, paths);
-  let watched = live && !view ? await readWatch() : undefined;
-  const refresh = watched && !watched.writer_active && await reconcileStoppedWatch(root);
+  let watched = live && (!view || coverage) ? await readWatch() : undefined;
+  const refresh = !coverage && watched && !watched.writer_active && await reconcileStoppedWatch(root);
   const compensationStatus = async () => {
     const value = await readWatch();
     if (refresh && (value.status === 'not_started' || refresh === 'busy' && !value.writer_active)) return { ...value, status: 'stopped' as const,
@@ -140,34 +151,43 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   if (refresh) watched = await compensationStatus();
   const current = request.time || request.revision ? undefined : await reconcileSources(root, selectedRecords, host?.sourceVersions);
   const reviewChanges = view ? current?.changes.map(({ current_sha256: _current, ...item }) => item) : current?.changes;
-  const scopeReview = Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.compensation === 'pending');
+  const scopeReview = !coverage && Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.compensation === 'pending');
   const watchKey = (value: Awaited<ReturnType<typeof readWatch>>) =>
     [value.sequence, value.merged_sequence, value.status, value.compensation, value.code, value.uncovered].join(':');
   const sourceCheck = (value: Awaited<ReturnType<typeof readWatch>>, raced = false) => ({
     status: value.compensation === 'pending' ? 'unknown' : value.status === 'degraded' ? 'degraded'
-      : raced || value.uncovered || reviewChanges?.length ? 'review_required' : 'checked',
+      : raced || scopeReview || reviewChanges?.length ? 'review_required' : 'checked',
     checked_at: new Date().toISOString(), sequence: value.sequence, merged_sequence: value.merged_sequence,
     compensation: value.compensation, reconciled_sequence: value.reconciled_sequence,
     ...(value.compensation === 'pending' || value.status === 'degraded' ? { freshness: 'unknown' } : {}),
     ...(value.code ? { code: value.code } : {}),
   });
   const summary = { status: 'completed', project_id: selected.raw.project_id, ...pin(selected), index: indexStatus,
-    ...(watched && watched.status !== 'not_started' ? { source_check: sourceCheck(watched) } : {}),
+    ...(watched && !view && watched.status !== 'not_started' ? { source_check: sourceCheck(watched) } : {}),
     ...(reviewChanges?.length || scopeReview ? { reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED',
       ...(!budgeted ? { changes: reviewChanges ?? [] } : {}) } } : {}) };
   const finalize = async <T>(answer: T) => {
     if (!watched) return answer;
     const currentWatch = await compensationStatus();
     if (watchKey(watched) === watchKey(currentWatch)) return answer;
+    if (view && coverage) {
+      const after = coveredRecords(await assessCoverage(root, selected, now));
+      if (JSON.stringify(visibleReview(covered)) === JSON.stringify(visibleReview(after))) return answer;
+    }
     // 本次检查途中发生变化，旧结果与游标均不得作为现行依据返回。
     if (request.cursor) return { status: 'blocked', code: 'CURSOR_INVALID', message: '续查期间来源已变化，请从第一页重新查询' };
-    return { ...summary, ambiguous: false, results: [], total: 0, source_check: sourceCheck(currentWatch, true),
+    return { ...summary, ambiguous: false, results: [], total: 0, ...(!view ? { source_check: sourceCheck(currentWatch, true) } : {}),
       reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED', changes: reviewChanges ?? [] },
       ...(task ? { task_health: { invalid: false, conflict: false, stale: true, optional: false, exclusion: 'unknown' } } : {}) };
   };
+  const review = (required: boolean) => required ? {
+    ...(watched && !view ? { source_check: sourceCheck(watched, true) } : {}),
+    reconciliation: { status: 'review_required', code: 'RECONCILE_REQUIRED', ...(!budgeted ? { changes: reviewChanges ?? [] } : {}) },
+  } : {};
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
-    snapshots.map(snapshot => snapshot.digest), selectedRecords, now, !watched || watched.status === 'not_started'
-      ? current?.observed : [current?.observed, watchKey(watched)]) : undefined;
+    snapshots.map(snapshot => snapshot.digest), selectedRecords, now, [current?.observed,
+      watched && !view && watched.status !== 'not_started' ? watchKey(watched) : undefined,
+      visibleReview(covered)]) : undefined;
   if (request.overview) {
     const { records } = projections.get(selected.digest)!;
     const objectCounts: Record<string, number> = {};
@@ -185,10 +205,11 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       .map(({ namespace, version }) => ({ namespace, version }));
     const sourceList = [...sources].map(([id, versions]) => ({ id, versions: [...versions] }));
     const scopes = view ? [] : selected.raw.scopes ?? [];
-    if (!seal) return finalize({ ...summary, domains, counts: objectCounts, sources: sourceList, scopes });
+    const overview = { ...summary, ...review(records.some(record => covered.get(record.id))) };
+    if (!seal) return finalize({ ...overview, domains, counts: objectCounts, sources: sourceList, scopes });
     const entries = [...domains.map(domain => ({ domain })), ...sourceList.map(source => ({ source })),
       ...Object.entries(objectCounts).map(([kind, count]) => ({ kind, count })), ...(scopes as unknown[]).map(scope => ({ scope }))];
-    return finalize(paginate<unknown>(summary, entries, hit => hit, request.maxTokens, request.cursor, seal));
+    return finalize(paginate<unknown>(overview, entries, hit => hit, request.maxTokens, request.cursor, seal));
   }
   const at = request.time ? knowledgeInstant(request.time.valid_at) : now;
   const known = request.time ? knowledgeInstant(request.time.known_at) : now;
@@ -223,6 +244,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   }
   const makeHit = (snapshot: PublishedRevision, match: Match, record: KnowledgeRecord, required = false) => {
     const { records, walk, details, workflow, materials } = graphs.get(snapshot.digest)!;
+    const reviewIds = [record.id, ...(coverage ? walk(record.id, 'upstream').map(item => item.id) : [])];
+    const needsReview = scopeReview || reviewIds.some(id => covered.get(id)) || Boolean(!view && coverage && watched?.uncovered &&
+      !reviewIds.some(id => covered.has(id)));
     const detail = details?.(record);
     let decision = request.receipt && materials && record.kind === 'claim'
       ? decideReceipt(record as Claim, detail?.basis ?? [], request.receipt, at, known, materials) : undefined;
@@ -237,7 +261,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
         }
       }
     }
-    if (decision && scopeReview && (decision.status === 'allowed' || decision.status === 'rejected')) {
+    if (decision && needsReview && (decision.status === 'allowed' || decision.status === 'rejected')) {
       decision = { status: 'unknown', code: 'RECONCILE_REQUIRED', verification: 'unverified' };
     }
     const related = budgeted && reviewChanges?.length ? new Set([record.id, ...walk(record.id, 'upstream').map(item => item.id)]) : undefined;
@@ -252,6 +276,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       ...(task?.facts ? { conflict: competing.length > 0 || taskBasis.some(item => item.relation === 'refutes') } : {}) } : {};
     const common = { ...pin(snapshot), match: required ? 'required_relation' as const : matchNames[match.rank],
       record, ...detail, ...currentBasis, ...(decision ? { decision } : {}),
+      ...(coverage && needsReview ? { review_required: true as const } : {}),
       ...(source_review.length ? { source_review } : {}) };
     if (!request.locate && !request.operation) return common;
     const upstream = walk(record.id, 'upstream'), downstream = walk(record.id, 'downstream');
@@ -266,7 +291,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     const grantSources = grant ? walk(grant.id, 'upstream').flatMap(item =>
       item.kind === 'evidence' ? [sourceLocation(records.get(item.id) as Evidence)] : []) : [];
     const relevantSources = [...new Map([...sources, ...grantSources].map(source => [source.id, source])).values()];
-    const operation = scopeReview || relevantSources.some(source => changed.has(source.id)) ? { decision: 'unknown', reason: 'RECONCILE_REQUIRED' }
+    const operation = needsReview || relevantSources.some(source => changed.has(source.id)) ? { decision: 'unknown', reason: 'RECONCILE_REQUIRED' }
       : view && result.decision === 'denied' ? { decision: 'unknown', reason: 'AUTHORIZATION_SCOPE_UNCONFIRMED' }
       : result;
     return { ...common, upstream, downstream, sources: relevantSources,
@@ -326,6 +351,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const strongest = hits.filter(hit => hit.rank === best);
   const recalled = hits.filter(hit => hit.rank === best || task?.rules?.has(hit.result.record.id));
   const selectedGraph = graphs.get(selected.digest);
+  const requiredReview = hits.some(hit => hit.result.review_required) || Boolean(task?.rules && [...task.rules].some(id => covered.get(id)));
   const taskHealth = task && {
     invalid: recalled.some(({ result }) => {
       if (result.record.kind !== 'claim' || result.basis?.some(item => item.relation === 'supports')) return false;
@@ -333,7 +359,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       return !request.time && Boolean(support?.length && support.every(item => selectedGraph?.invalid?.(item.id) === 'changed'));
     }),
     conflict: recalled.some(({ result }) => 'conflict' in result && result.conflict),
-    stale: scopeReview || !request.time && recalled.some(({ result }) =>
+    stale: scopeReview || requiredReview || !request.time && recalled.some(({ result }) =>
       selectedGraph?.details?.(result.record)?.basis?.some(item => item.relation === 'refutes' &&
         selectedGraph.materials?.(item.id) !== 'current')),
     optional: !request.time && recalled.some(({ result }) => task.rules?.has(result.record.id) &&
@@ -352,7 +378,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     hit.record.predicate === other.record.predicate && hit.record.perspective !== other.record.perspective &&
     'limit' in hit.decision! && 'limit' in other.decision! &&
     (hit.decision.limit !== other.decision.limit || hit.decision.status !== other.decision.status)));
-  const outcome = { ...summary, ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
+  const outcome = { ...summary, ...review(requiredReview),
+    ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
     ...(taskHealth ? { task_health: taskHealth } : {}),
     ambiguous: Boolean(query) && eligible.length > 0 && strongest.length > 1,
     ...(impact ? { impact } : {}),

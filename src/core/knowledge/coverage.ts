@@ -1,15 +1,22 @@
 import { execFile } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Ajv } from 'ajv';
-import { digest, object } from '../../schema/knowledge.ts';
-import { readInventory } from '../inventory.ts';
+import { digest, knowledgeInstant, object, type KnowledgeRecord } from '../../schema/knowledge.ts';
+import { digest as sourceIdentity } from '../../adapters/sources/selection.ts';
+import { readInventory, type Clue, type Target } from '../inventory.ts';
 import { inspectRun } from '../runs.ts';
+import { readSourceWatch } from '../sync/journal.ts';
+import { reconcileStoppedWatch, slash } from '../sync/reconcile.ts';
+import { projectKnowledge, traceProjection } from '../query/projection.ts';
+import { activeAt, timeImpact } from '../query/semantic-impact.ts';
 import { qualityCheckPin } from './quality.ts';
 import { readOptional, worktreePin, writeJsonOnce } from './transaction.ts';
 import type { ReviewedRecord } from './investigation-review.ts';
 import type { RelationGraph } from '../../schema/reliability.ts';
+import type { PublishedRevision } from './store.ts';
 
 type Pin = { revision: number; digest: string };
 export type CoverageReview = {
@@ -24,6 +31,7 @@ export type CoverageReview = {
   metrics: { questions: { passed: number; total: number; checks_passed: number; checks_total: number };
     modeled: { passed: number; total: number }; verified: { passed: number; total: number } };
   reviewed_at: string;
+  source_checkpoint?: { generation: string; sequence: number };
 };
 type ModelPin = { namespace: string; version: string; digest: string };
 export type CoverageReport = CoverageReview & { models: { core: ModelPin; domains: ModelPin[]; workflow?: ModelPin } };
@@ -91,31 +99,155 @@ export async function currentCoverage(root: string, revision: { raw: Record<stri
   return data;
 }
 
-export async function activeCoverageReports(root: string, revision: { raw: Record<string, unknown>; digest: string }) {
-  const coverage = await currentCoverage(root, revision);
-  if (!coverage?.reports.length) return [];
+export async function reviewWatch(root: string, since: number, refresh: boolean) {
+  const read = () => readSourceWatch(root, new Set(), undefined, since);
+  const state = await read();
+  if (!refresh || state.writer_active) return state;
+  const deadline = AbortSignal.timeout(5500);
+  // 两个离线查询或发布共用同一把对账锁。等在先的扫描释放锁，再取得可靠检查点。
+  do {
+    const result = await reconcileStoppedWatch(root);
+    const latest = await read();
+    if (result === 'complete' || latest.writer_active) return latest;
+    if (result === 'failed' || deadline.aborted) return { ...latest, review: undefined };
+    await delay(50);
+  } while (true);
+}
+
+export function sourceCheckpoint(state: Awaited<ReturnType<typeof reviewWatch>>) {
+  if (state.review && state.compensation === 'complete' && state.status !== 'degraded' && state.sequence === state.merged_sequence) {
+    return { generation: state.review.generation, sequence: state.sequence };
+  }
+}
+
+export async function assessCoverage(root: string, revision: PublishedRevision, at: number) {
+  const coverage = await readCoverage(root, revision);
+  if (!coverage?.reports.length) return;
+  const reports = coverage.reports;
+  const stale = new Map<string, string>();
+  const invalidate = (code: string) => { for (const report of reports) stale.set(report.scope, code); };
+  const sameWorktree = coverage.worktree === await worktreePin(root);
+  if (!sameWorktree || coverage.checkout !== await coverageCheckout(root)) {
+    invalidate('COVERAGE_WORKTREE_CHANGED');
+    if (sameWorktree) await reviewWatch(root, Number.MAX_SAFE_INTEGER, true);
+    return { reports, stale };
+  }
+  const since = Math.min(...reports.map(report => report.source_checkpoint?.sequence ?? 0));
+  const watch = await reviewWatch(root, since, true);
+  const checkpoint = sourceCheckpoint(watch);
   const checkSet = await qualityCheckPin(root, 'delivery').catch(() => undefined);
-  const plans = new Map<string, Promise<boolean>>();
-  function inputsMatch(report: CoverageReport) {
+  const graph = traceProjection(projectKnowledge(revision, []));
+  const timed = new Map<number, Set<string>>();
+  function timeAffected(reviewed: number) {
+    let result = timed.get(reviewed);
+    if (!result) {
+      result = new Set(timeImpact(revision, reviewed, at, true).causes.flatMap(cause =>
+        [cause, ...cause.scopes].flatMap(item => item.affected.map(record => record.id))));
+      timed.set(reviewed, result);
+    }
+    return result;
+  }
+  const plans = new Map<string, ReturnType<typeof loadInputs>>();
+  async function loadInputs(report: CoverageReport) {
+    const [run, candidates, expected, questions, entry, write] = await Promise.all([
+      inspectRun(root, report.run_id), ...(['candidates', 'expected', 'questions', 'entry', 'write'] as const)
+        .map(kind => readInventory(root, kind, report.inventory_scope)),
+    ] as const);
+    if (run.content_status !== 'available' || digest(run.task.source_versions) !== digest(report.sources) ||
+      candidates.digest !== report.inventory.candidates.digest || expected.digest !== report.inventory.expected.digest ||
+      questions.digest !== report.inventory.questions.digest || !object(candidates.routes) ||
+      !object(candidates.routes.entry) || candidates.routes.entry.digest !== entry.digest ||
+      !object(candidates.routes.write) || candidates.routes.write.digest !== write.digest) return;
+    return { run, clues: candidates.clues as Clue[], targets: expected.targets as Target[] };
+  }
+  function inputs(report: CoverageReport) {
     const key = digest([report.run_id, report.inventory_scope, report.inventory, report.sources]);
     let result = plans.get(key);
     if (!result) {
-      result = Promise.all([inspectRun(root, report.run_id), ...(['candidates', 'expected', 'questions', 'entry', 'write'] as const)
-        .map(kind => readInventory(root, kind, report.inventory_scope))]).then(([run, candidates, expected, questions, entry, write]) =>
-        !run.source_drift?.length && run.content_status === 'available' && digest(run.task.source_versions) === digest(report.sources) &&
-        candidates.digest === report.inventory.candidates.digest && expected.digest === report.inventory.expected.digest &&
-        questions.digest === report.inventory.questions.digest && object(candidates.routes) &&
-        object(candidates.routes.entry) && candidates.routes.entry.digest === entry.digest &&
-        object(candidates.routes.write) && candidates.routes.write.digest === write.digest).catch(() => false);
+      result = loadInputs(report).catch(() => undefined);
       plans.set(key, result);
     }
     return result;
   }
-  const reports = await Promise.all(coverage.reports.map(async report =>
-    report.quality.check_set.digest === checkSet?.digest && await inputsMatch(report) ? {
-      ...report, knowledge_digest: revision.digest, knowledge_revision: revision.raw.revision,
-    } : undefined));
-  return reports.filter(report => report !== undefined);
+  await Promise.all(reports.map(async report => {
+    const pin = report.source_checkpoint;
+    if (!checkpoint || !pin || checkpoint.generation !== pin.generation || checkpoint.sequence < pin.sequence) {
+      stale.set(report.scope, 'COVERAGE_CHECKPOINT_UNAVAILABLE');
+      return;
+    }
+    const driftMarker = '.product-docs/source-watch/drift-' + digest(report) + '.json';
+    if (await readOptional(root, driftMarker) !== undefined) {
+      stale.set(report.scope, 'COVERAGE_SOURCE_CHANGED');
+      return;
+    }
+    const input = await inputs(report);
+    if (!input) {
+      stale.set(report.scope, 'COVERAGE_INPUT_CHANGED');
+      return;
+    }
+    const ids = new Set(report.records.flatMap(record => [record.id, ...graph.walk(record.id, 'upstream').map(item => item.id)]));
+    const reviewed = knowledgeInstant(report.reviewed_at);
+    if (!Number.isFinite(reviewed) || reviewed > at || [...timeAffected(reviewed)].some(id => ids.has(id))) {
+      stale.set(report.scope, 'COVERAGE_VALIDITY_CHANGED');
+      return;
+    }
+    const targetScopes = new Map<string, string[]>();
+    for (const other of reports.filter(item => item.plan_id === report.plan_id)) {
+      for (const target of input.targets.filter(target => other.applicable.includes(target.key))) {
+        targetScopes.set(target.clue_id, [...targetScopes.get(target.clue_id) ?? [], other.scope]);
+      }
+    }
+    const affected = (source: string, path: string) => {
+      if (path === '.') return true;
+      const collections = (revision.raw.dependencies ?? []) as Array<{ kind: string; owner: { id: string };
+        sources?: Record<string, string>; valid_time: { from: string; to: string | null } }>;
+      if (collections.some(item => item.kind === 'collection' && ids.has(item.owner.id) && item.sources &&
+        Object.hasOwn(item.sources, source) && (activeAt(item.valid_time, at) || activeAt(item.valid_time, reviewed)))) return true;
+      const known = input.clues.filter(clue => clue.source_id === source && clue.path === path);
+      if (known.some(clue => targetScopes.get(clue.into ?? clue.id)?.includes(report.scope))) return true;
+      const sourceRoot = input.run.sources.find(item => item.source_id === source)?.root;
+      const projectPath = sourceRoot && slash(relative(root, resolve(sourceRoot, path)));
+      if ((revision.raw.records as KnowledgeRecord[]).some(record => ids.has(record.id) && record.kind === 'evidence' &&
+        record.source_id === source && record.path === projectPath)) return true;
+      // 只在完整路径已映射到其他已审核范围时保留本范围。
+      return !known.length || known.some(clue => !targetScopes.has(clue.into ?? clue.id));
+    };
+    const sources = new Map(input.run.sources.filter(source => source.capture_mode !== 'git_object')
+      .map(source => [sourceIdentity(source.root), source.source_id]));
+    const changed = watch.review?.changes.some(item => item.sequence > pin.sequence &&
+      (sources.has(item.source) ? affected(sources.get(item.source)!, item.path) : sources.size > 0));
+    const drifted = input.run.source_drift?.some(item => item.coverage === 'source' ||
+      item.changed_paths.some(path => affected(item.source_id, path)));
+    if (changed || drifted) {
+      stale.set(report.scope, 'COVERAGE_SOURCE_CHANGED');
+      // 固定输入核对也可能早于监听合并发现漂移，保留这次发现供重启后的查询复查。
+      if (!changed) await writeJsonOnce(root, driftMarker, { code: 'COVERAGE_SOURCE_CHANGED' }).catch(() => undefined);
+    } else if (report.quality.check_set.digest !== checkSet?.digest) stale.set(report.scope, 'COVERAGE_QUALITY_CHANGED');
+  }));
+  const finalWatch = sourceCheckpoint(await reviewWatch(root, since, false));
+  if (digest(finalWatch ?? null) !== digest(checkpoint ?? null)) invalidate('COVERAGE_CHECKPOINT_UNAVAILABLE');
+  if (coverage.checkout !== await coverageCheckout(root)) invalidate('COVERAGE_WORKTREE_CHANGED');
+  const byScope = new Map(reports.map(report => [report.scope, report]));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const report of reports) if (!stale.has(report.scope) && Object.entries(report.requires).some(([scope, sha]) =>
+      stale.has(scope) || byScope.get(scope)?.quality.receipt !== sha)) {
+      stale.set(report.scope, 'COVERAGE_DEPENDENCY_CHANGED');
+      changed = true;
+    }
+  }
+  return { reports, stale };
+}
+
+export function coverageStatus(revision: PublishedRevision, result: Awaited<ReturnType<typeof assessCoverage>>) {
+  const coverage_reports = result?.reports.filter(report => !result.stale.has(report.scope)).map(report => ({
+    ...report, knowledge_digest: revision.digest, knowledge_revision: revision.raw.revision,
+  })) ?? [];
+  const coverage_pending = result?.reports.flatMap(report => {
+    const code = result.stale.get(report.scope);
+    return code ? [{ scope: report.scope, code }] : [];
+  }) ?? [];
+  return { coverage_reports, ...(coverage_pending.length ? { coverage_pending } : {}) };
 }
 
 export async function pinCoverageReview(root: string, base: string | null, review: Omit<CoverageReview, 'reviewed_at'>) {
