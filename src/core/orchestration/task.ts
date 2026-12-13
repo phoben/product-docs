@@ -260,18 +260,27 @@ function needsEvidenceReview(confidence?: QuestionConfidence) {
     confidence.level === 'D' || confidence.level === 'A' && !confidence.may_rely_on_scope);
 }
 
-async function currentQuestionDecision(root: string, context: Context) {
-  if (!context.scope.questions?.some(question => question.checks)) return;
+async function currentQuestionDecision(root: string, context: Pick<Context, 'scope' | 'questions'>, requireAssessment = false) {
+  const declared = context.scope.questions;
+  const checked = new Set(declared?.filter(question => question.checks).map(question => question.id));
+  if (!declared || !checked.size) return;
   const pin = await knowledgePin(root);
-  const { questions } = await queryQuestions(root, context.scope.questions, pin, undefined, context.scope.host);
+  const { questions } = await queryQuestions(root, declared, pin, undefined, context.scope.host);
   const suspended = questions.find(question => question.confidence?.assessment.status === 'suspended');
   const previous = new Map(context.questions?.map(question => [question.id, question.confidence]));
-  const unavailable = questions.find(question => previous.get(question.id)?.may_rely_on_scope &&
+  const unavailable = questions.find(question => (previous.get(question.id)?.may_rely_on_scope || requireAssessment && checked.has(question.id)) &&
     question.confidence?.assessment.status !== 'validated');
   const blocking = suspended ?? unavailable;
   const pending = blocking && { code: suspended ? 'TASK_EVALUATION_SUSPENDED' : 'TASK_EVALUATION_REVIEW',
     message: blocking.confidence?.next_action ?? '请重新查询并独立核对本次操作的关键原件。' };
   return { questions, pending };
+}
+
+export async function checkReceiptAssessment(root: string, id: string, { goal, ...submitted }: Record<string, unknown>) {
+  requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请核对收据固定的任务目标');
+  const { scope } = scopeRequest(id, goal, submitted);
+  const decision = await currentQuestionDecision(root, { scope, questions: undefined }, true);
+  return decision?.pending?.code;
 }
 type Check = { path: string; expected: string; actual: string };
 type Submission = { checkpoint: number; status: Status; summary: string; files: FilePins; checks: Check[] };
