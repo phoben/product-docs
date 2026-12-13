@@ -79,9 +79,22 @@ function historicalProjection(projection: Projection, time: ReplayRequest): Proj
     ids.has(edge.from) && ids.has(edge.to) && (!edge.valid_time || contains(edge.valid_time, valid))) };
 }
 
+function matchTaskEvidence(projection: Projection, query: string): Match[] {
+  const matches = new Map(matchProjection(projection, query).map(match => [match.id, match.rank]));
+  // 来源命中只反查在本次视图内可读且适用的对象。
+  for (const record of projection.records) {
+    if (record.kind !== 'evidence') continue;
+    const source = record as Evidence;
+    if (matches.get(source.id) !== 3 && normalizeQuery(source.source_id) !== query) continue;
+    for (const id of source.supports) matches.set(id, Math.min(3, matches.get(id) ?? 3));
+  }
+  return [...matches].map(([id, rank]) => ({ id, rank }));
+}
+
 async function searchSnapshots(root: string, request: QueryRequest, snapshots: PublishedRevision[],
   selected: PublishedRevision, access: { host?: QueryHost; view?: ReadonlySet<string>; now: number },
-  index: QueryIndex | undefined, reason?: string, recovery?: { attempts: 1; status: 'recovered' | 'deferred'; reason: string }) {
+  index: QueryIndex | undefined, reason?: string, recovery?: { attempts: 1; status: 'recovered' | 'deferred'; reason: string },
+  taskEvidence = false) {
   const { view, host, now } = access;
   const query = normalizeQuery(request.text ?? '');
   const pins = new Map(snapshots.map(snapshot => [snapshot.digest, snapshot]));
@@ -93,15 +106,19 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const relevant = request.time ? snapshots : [selected];
   for (const snapshot of relevant) {
     let projection;
-    if (index) projection = index.projection(snapshot, Boolean(view || request.time));
+    if (index) projection = index.projection(snapshot, Boolean(view || request.time || taskEvidence));
     else {
       const checked = await inspectQueryRevision(root, snapshot);
       if (checked.failure) return view ? unavailable() : checked.failure;
       projection = projectKnowledge(snapshot, checked.documents);
     }
-    if (request.time) projection = historicalProjection(projection, request.time);
+    if (request.time || taskEvidence) {
+      const instant = new Date(now).toISOString();
+      projection = historicalProjection(projection, request.time ?? { valid_at: instant, known_at: instant });
+    }
     if (view) projection = authorizedProjection(projection, view, request.purpose ?? 'development');
-    matches.set(snapshot.digest, index && !view && !request.time ? index.matches(snapshot, query) : matchProjection(projection, query));
+    matches.set(snapshot.digest, taskEvidence ? matchTaskEvidence(projection, query)
+      : index && !view && !request.time ? index.matches(snapshot, query) : matchProjection(projection, query));
     projections.set(snapshot.digest, projection);
   }
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
@@ -173,12 +190,20 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const at = request.time ? knowledgeInstant(request.time.valid_at) : now;
   const known = request.time ? knowledgeInstant(request.time.known_at) : now;
   const changed = new Set(current?.changes.map(item => item.id));
+  const historicalChanges = new Map<string, Set<string>>();
+  if (taskEvidence && request.time) {
+    for (const [key, projection] of projections) {
+      const check = await reconcileSources(root, projection.records, host?.sourceVersions);
+      historicalChanges.set(key, new Set(check.changes.map(item => item.id)));
+    }
+  }
   const graphs = new Map([...projections].map(([key, projection]) => {
     const graph = traceProjection(projection);
     const workflow = request.operation ? new WorkflowModel() : undefined;
     if (workflow) for (const record of graph.records.values()) workflow.add(record, '');
-    const materials = request.receipt ? receiptMaterialState(new Map((pins.get(key)!.raw.records as KnowledgeRecord[])
-      .filter((item): item is Evidence => item.kind === 'evidence').map(item => [item.id, item])), graph.records, known, changed) : undefined;
+    const materials = request.receipt || taskEvidence ? receiptMaterialState(new Map((pins.get(key)!.raw.records as KnowledgeRecord[])
+      .filter((item): item is Evidence => item.kind === 'evidence').map(item => [item.id, item])), graph.records, known,
+    historicalChanges.get(key) ?? changed) : undefined;
     return [key, { ...graph, workflow, materials,
       details: view || budgeted || request.purpose || request.receipt ? describeClaims(graph.records, at) : undefined }];
   }));
@@ -211,14 +236,20 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     }
     const related = budgeted && reviewChanges?.length ? new Set([record.id, ...walk(record.id, 'upstream').map(item => item.id)]) : undefined;
     const source_review = related ? reviewChanges!.filter(item => related.has(item.id)) : [];
-    const common = { ...pin(snapshot), match: matchNames[match.rank], record, ...detail, ...(decision ? { decision } : {}),
+    const currentBasis = taskEvidence && detail?.basis && materials ? {
+      basis: detail.basis.filter(item => materials(item.id) === 'current'),
+      conflicting_claims: detail.conflicting_claims.map(item => ({
+        ...item, basis: item.basis.filter(source => materials(source.id) === 'current'),
+      })),
+    } : {};
+    const common = { ...pin(snapshot), match: matchNames[match.rank], record, ...detail, ...currentBasis, ...(decision ? { decision } : {}),
       ...(source_review.length ? { source_review } : {}) };
     if (!request.locate && !request.operation) return common;
     const upstream = walk(record.id, 'upstream'), downstream = walk(record.id, 'downstream');
     const ids = new Set([record.id, ...upstream.map(item => item.id), ...downstream.map(item => item.id)]);
     const sources = [...ids].flatMap(id => {
       const item = records.get(id)!;
-      return item.kind === 'evidence' ? [sourceLocation(item as Evidence)] : [];
+      return item.kind === 'evidence' && (!taskEvidence || materials?.(id) === 'current') ? [sourceLocation(item as Evidence)] : [];
     });
     if (!request.operation || !workflow || record.kind !== 'workflow') return { ...common, upstream, downstream, sources };
     const result = traceOperation(workflow, record as Workflow, request.operation);
@@ -245,9 +276,12 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       }
     }
     for (const [id, versions] of candidates) {
-      const replay = await replayKnowledge(root, id, request.time, { snapshots, projectTrace: view ? (snapshot, trace) => {
-        const visible = graphs.get(snapshot.digest)?.records;
-        return visible?.has(id) ? authorizedTrace(trace, visible) : undefined;
+      const replay = await replayKnowledge(root, id, request.time, { snapshots, projectTrace: view || taskEvidence ? (snapshot, trace) => {
+        const graph = graphs.get(snapshot.digest);
+        if (!graph?.records.has(id)) return;
+        const visible = taskEvidence ? new Map([...graph.records].filter(([key, record]) =>
+          record.kind !== 'evidence' || graph.materials?.(key) === 'current')) : graph.records;
+        return authorizedTrace(trace, visible);
       } : undefined });
       if ('answer' in replay && replay.answer === 'known') {
         const key = String(replay.digest);
@@ -263,20 +297,24 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     const graph = graphs.get(selected.digest)!;
     for (const match of matches.get(selected.digest)!) {
       const record = graph.records.get(match.id);
-      if (!record || request.kind && record.kind !== request.kind || !matchesDomain(record)) continue;
+      if (!record || request.kind && record.kind !== request.kind || !matchesDomain(record)
+          || taskEvidence && record.kind === 'evidence') continue;
       hits.push({ rank: match.rank, result: makeHit(selected, match, record) });
     }
   }
   hits.sort((a, b) => a.rank - b.rank || compareText(a.result.record.id, b.result.record.id));
   const best = hits[0]?.rank;
-  const results = hits.map(hit => hit.result);
+  const strongest = hits.filter(hit => hit.rank === best);
+  const eligible = taskEvidence ? strongest.filter(({ result }) => result.record.kind === 'claim'
+    ? result.basis?.some(item => item.relation === 'supports') : 'sources' in result && result.sources.length) : hits;
+  const results = eligible.map(hit => hit.result);
   const judged = results.filter(hit => hit.decision?.status === 'allowed' || hit.decision?.status === 'rejected');
   const compared = judged.some(hit => judged.some(other => hit.record.subject === other.record.subject &&
     hit.record.predicate === other.record.predicate && hit.record.perspective !== other.record.perspective &&
     'limit' in hit.decision! && 'limit' in other.decision! &&
     (hit.decision.limit !== other.decision.limit || hit.decision.status !== other.decision.status)));
   const outcome = { ...summary, ...(request.time ? { time: request.time, answer: hits.length ? 'known' : 'unknown' } : {}),
-    ambiguous: Boolean(query) && hits.filter(hit => hit.rank === best).length > 1, ...(impact ? { impact } : {}),
+    ambiguous: Boolean(query) && eligible.length > 0 && strongest.length > 1, ...(impact ? { impact } : {}),
     ...(request.receipt || request.operation ? { match_status: results.length ? 'matched' : 'unmatched' } : {}),
     ...(request.receipt ? { comparison: compared ? 'deviation' : 'none',
       verification: results.some(hit => hit.decision?.verification === 'recorded_observation') ? 'recorded_observation' : 'unverified' } : {}) };
@@ -296,7 +334,11 @@ export function queryLocalKnowledge(root: string, request: QueryRequest) {
   return executeQuery(root, request);
 }
 
-async function executeQuery(root: string, request: QueryRequest, host?: QueryHost) {
+export function queryTaskEvidence(root: string, request: QueryRequest, pin: { at: number; digest: string }, host?: QueryHost) {
+  return executeQuery(root, request, host, pin).catch(unavailable);
+}
+
+async function executeQuery(root: string, request: QueryRequest, host?: QueryHost, task?: { at: number; digest: string }) {
   if (request.impactFrom !== undefined) {
     if (host || request.role !== undefined || request.purpose === 'delivery') return unavailable();
     if (typeof request.impactFrom !== 'string' || !/^run_[0-9a-f-]{36}$/.test(request.impactFrom) || !request.locate ||
@@ -324,7 +366,7 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
     return { status: 'blocked', code: 'INVALID_QUERY_VERSION', message: '请指定一个固定修订或一对历史时点' };
   }
   const access = { host, view: accessView(host, request.purpose ?? 'development', request.role),
-    now: (host?.now?.() ?? new Date()).getTime() };
+    now: task?.at ?? (host?.now?.() ?? new Date()).getTime() };
   const { view } = access;
   if (request.time) {
     const invalid = validateReplayRequest(view ? 'project' : request.text ?? 'project', request.time);
@@ -338,8 +380,9 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
   const { snapshots } = history;
   const selected = request.revision ? snapshots.find(snapshot => snapshot.raw.revision === request.revision) : snapshots.at(-1);
   if (!selected) return view ? unavailable() : { status: 'blocked', code: 'REVISION_NOT_FOUND', revision: request.revision, message: '未找到指定的已采纳修订' };
+  if (task && selected.digest !== task.digest) return unavailable();
   const runIndexed = async (index: QueryIndex, recovery?: { attempts: 1; status: 'recovered'; reason: string }) => {
-    try { return await searchSnapshots(root, request, snapshots, selected, access, index, undefined, recovery); }
+    try { return await searchSnapshots(root, request, snapshots, selected, access, index, undefined, recovery, Boolean(task)); }
     catch (error) { if (!(error instanceof QueryIndexReadError)) throw error; }
     finally { index.close(); }
   };
@@ -350,7 +393,7 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
   }
   const reason = index.reason ?? 'unavailable';
   // 受限调用入口维持只读，不以共享索引恢复扩张其访问范围。
-  if (host) return searchSnapshots(root, request, snapshots, selected, access, undefined, reason);
+  if (host) return searchSnapshots(root, request, snapshots, selected, access, undefined, reason, undefined, Boolean(task));
   const deadline = performance.now() + 2_000;
   const checkBudget = () => {
     if (performance.now() >= deadline) throw new Error('查询索引恢复预算已耗尽');
@@ -366,5 +409,6 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
       if (answer) return answer;
     }
   }
-  return searchSnapshots(root, request, snapshots, selected, access, undefined, reason, { attempts: 1, status: 'deferred', reason });
+  return searchSnapshots(root, request, snapshots, selected, access, undefined, reason,
+    { attempts: 1, status: 'deferred', reason }, Boolean(task));
 }
