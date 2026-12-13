@@ -59,6 +59,7 @@ export async function run(args: string[]) {
       '只读分题续查：context <目标> [短词1 短词2 …] --read-only [--max-tokens 预算] [--cursor 游标]；已有分题文件可用 --task-id 编号',
       '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
+      '分题补查：review status | claim <宿主> <缺口> [租约秒数] | submit <缺口> <令牌>，附加 --task-id 编号。确认候选或人工决定见输入指南。',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
@@ -106,7 +107,7 @@ export async function run(args: string[]) {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
       prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only'], finish: ['--attempt'],
-      'check-receipt': ['--commit'], review: [], flow: ['--attempt', '--artifacts'],
+      'check-receipt': ['--commit'], review: ['--task-id', '--yes'], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
@@ -242,6 +243,14 @@ export async function run(args: string[]) {
         break;
       }
       case 'review': {
+        const taskId = option('--task-id');
+        if (taskId !== undefined) {
+          const { projectDirectory } = await import('../core/onboard.ts');
+          const { taskReviewCommand } = await import('../core/orchestration/task-review.ts');
+          result = await taskReviewCommand((await projectDirectory(root)).root, taskId, rest, used.has('--yes'));
+          break;
+        }
+        if (used.has('--yes')) throw new Error('复核确认须指定 --task-id');
         const { reviewCommand } = await import('../core/orchestration/review.ts');
         result = await reviewCommand(root, rest);
         break;

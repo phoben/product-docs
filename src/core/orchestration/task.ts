@@ -7,6 +7,8 @@ import { documentationDirectory, sourceSettings } from '../config.ts';
 import { recoverInterruptedInstallation, registeredPlatforms } from '../install.ts';
 import { validSubmissionId, worktreePin, writeJsonOnce } from '../knowledge/transaction.ts';
 import { canonicalProjectPath } from '../paths.ts';
+import { describeWatchManifests } from '../sync/journal.ts';
+import { captureWatchManifests, watchSources } from '../sync/reconcile.ts';
 import { compactHit, type sourceLocation } from '../query/answer.ts';
 import { queryLocalKnowledge } from '../query/index.ts';
 import { pageQuestions, queryQuestions, type KnowledgePin, type TaskBudget } from './task-query.ts';
@@ -213,6 +215,57 @@ async function readContext(root: string, id: string): Promise<Context | undefine
     && saved.body.task_id === id && object(saved.body.project) && saved.body.project.worktree_id === await worktreePin(root),
   'TASK_RECEIPT_INVALID', '任务收据损坏或不属于当前工作树');
   return saved.body as Context;
+}
+
+export async function taskReviewGaps(root: string, id: string) {
+  requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '任务编号无效');
+  const context = await readContext(root, id);
+  requireTask(context?.scope.questions, 'REVIEW_TASK_NOT_FOUND', '请先用 context 登记分题任务');
+  const { mode, paths, supplement_authorization } = context.scope;
+  const input = async () => {
+    const raw = await readJson(root, requestPath(id) + '.json');
+    requireTask(raw !== undefined || !supplement_authorization, 'REVIEW_TASK_INPUT_CHANGED', '原任务的候选授权无法复核');
+    if (raw !== undefined) {
+      const current = scopeRequest(id, context.scope.goal, raw);
+      requireTask(seal(current.scope) === seal(context.scope), 'REVIEW_TASK_INPUT_CHANGED', '任务范围或授权已变化，请登记新任务');
+    }
+  };
+  await input();
+  const pin = async () => {
+    const [project, manifests] = await Promise.all([prepare(root),
+      watchSources(root).then(sources => captureWatchManifests(root, sources))]);
+    return { worktree: project.worktree_id, head: project.git_head, branch: project.git_ref,
+      configuration: project.configuration, knowledge: project.knowledge, sources: seal(describeWatchManifests(manifests)) };
+  };
+  const baseline = await pin();
+  requireTask(baseline.head === context.project.git_head && baseline.branch === context.project.git_ref,
+    'REVIEW_BASELINE_CHANGED', 'Git 版本或分支已变化，请登记新任务');
+  const { questions, plans } = await queryQuestions(root, context.scope.questions, baseline.knowledge, undefined, context.scope.host);
+  requireTask(seal(baseline) === seal(await pin()), 'REVIEW_BASELINE_CHANGED', '补查准备期间来源或知识已变化，请重试');
+  await input();
+  const gaps = new Map<string, { id: string; question_ids: string[]; check?: string; code: string }>();
+  const permissions = { mode, paths: [...paths].sort(), supplement_authorization };
+  for (const [index, { id: question_id, ...question }] of context.scope.questions.entries()) {
+    const { status, code, confidence } = questions[index];
+    const { plan, coverage, missing_checks } = plans[index];
+    const reasons: { check?: string; code: string }[] = [...missing_checks ?? []];
+    const questionGap = status === 'ambiguous' ? 'EVIDENCE_CONFLICT'
+      : code === 'RECONCILE_REQUIRED' ? code : question.checks && coverage.code;
+    if (questionGap) reasons.push({ code: questionGap });
+    if (!reasons.length && (status === 'gap' || needsEvidenceReview(confidence))) {
+      reasons.push({ code: code ?? confidence?.reason ?? 'EVIDENCE_REQUIRED' });
+    }
+    for (const reason of reasons) {
+      // 独立检查项已固定业务范围，检索短词和题号变化不产生新缺口。
+      const scope = reason.check ? { purpose: question.purpose, domain: question.domain, checks: question.checks }
+        : { question, evidence: questions[index].evidence, confidence };
+      const key = seal({ version: 1, baseline, permissions, scope, report: plan?.digest, reason });
+      const existing = gaps.get(key);
+      if (existing) existing.question_ids.push(question_id);
+      else gaps.set(key, { id: key, question_ids: [question_id], ...reason });
+    }
+  }
+  return { baseline: seal(baseline), versions: baseline, gaps: [...gaps.values()], authorization: supplement_authorization };
 }
 
 const checkpointsPath = (id: string) => area(id) + '/checkpoints';

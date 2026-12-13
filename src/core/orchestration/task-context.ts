@@ -13,7 +13,7 @@ export const isText = (value: unknown, max: number): value is string =>
 export const windowsDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
 export type Scope = { goal: string; mode: 'read' | 'change'; paths: string[]; purpose: 'development'; host?: 'codex' | 'claude';
-  questions?: Question[]; rule_verification?: VerificationPlan };
+  questions?: Question[]; rule_verification?: VerificationPlan; supplement_authorization?: string };
 
 export const fail = (code: string, message: string) => ({ status: 'blocked', code, message });
 
@@ -52,9 +52,9 @@ export async function knowledgePin(root: string): Promise<KnowledgePin> {
 export function scopeRequest(id: string, goal: string, raw: unknown): { scope: Scope; summary?: string } {
   requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请提供简短的任务目标或已有任务编号');
   const value = raw === undefined ? {} : raw;
-  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions', 'rule_verification'].includes(key)),
-    'TASK_INPUT_INVALID', '任务输入仅接受模式、用途、宿主、文件范围、简短摘要、子问题和规则核验计划');
-  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions, rule_verification } = value;
+  requireTask(object(value) && Object.keys(value).every(key => ['mode', 'purpose', 'host', 'paths', 'summary', 'questions', 'rule_verification', 'supplement_authorization'].includes(key)),
+    'TASK_INPUT_INVALID', '任务输入仅接受模式、用途、宿主、文件范围、简短摘要、子问题、规则核验计划和补查授权');
+  const { mode = 'read', purpose = 'development', host, paths = [], summary, questions, rule_verification, supplement_authorization } = value;
   const validPath = (path: unknown): path is string => isText(path, 240) && path.split('/').every(part => part
     && !/[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part) && !windowsDevice.test(part))
     && !/^\.git(?:\/|$)/i.test(path)
@@ -82,8 +82,11 @@ export function scopeRequest(id: string, goal: string, raw: unknown): { scope: S
     'TASK_QUESTION_ID_DUPLICATE', '同一任务中的子问题编号不能重复（忽略大小写）');
   requireTask(rule_verification === undefined || mode === 'change' && isVerificationPlan(rule_verification, validPath),
     'TASK_RULE_PLAN_INVALID', '请在开发前固定授权、至少一条必要规则及其影响路径和测试用例');
+  requireTask(supplement_authorization === undefined || mode === 'change' && questions && isText(supplement_authorization, 512),
+    'TASK_REVIEW_AUTHORIZATION_INVALID', '只有获准的分题变更任务可登记知识候选授权依据');
   return { scope: { goal: goal.trim(), mode, purpose, paths, ...(host ? { host } : {}), ...(questions ? { questions } : {}),
-    ...(rule_verification ? { rule_verification } : {}) }, summary };
+    ...(rule_verification ? { rule_verification } : {}),
+    ...(supplement_authorization ? { supplement_authorization } : {}) }, summary };
 }
 
 type QuestionConfidence = NonNullable<Awaited<ReturnType<typeof queryQuestions>>['questions'][number]['confidence']>;
