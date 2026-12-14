@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -53,4 +53,29 @@ test('KR-22 无工具试次只交付本题原件和问题，原件漂移后拒�
   assert.doesNotMatch(result.stdout, /独立裁定专用材料|其他题原件|查询回执|source-only/);
   writeFileSync(join(project, 'confirm.md'), '已漂移');
   assert.notEqual(command('packet', stateFile, 'packet-test', trial.id).status, 0);
+});
+
+test('KR-22 揭盲前冻结裁定，题级答对与引用缺项分别保留', t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'ontowick kr-22 blind '));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const review = join(scratch, 'review');
+  mkdirSync(review);
+  writeFileSync(join(review, 'anonymous.json'), JSON.stringify({ answers: [{
+    id: 'P02', claims: [{ statement: '待核对引用', citations: [] }], firstDecision: 'adopt', gaps: [],
+  }] }));
+  const marks = join(scratch, 'marks.json');
+  writeFileSync(marks, JSON.stringify([{
+    blind: 'anonymous', id: 'P02', missing: [2], withoutSupport: [3], unsupportedClaims: [1], errors: [], critical: false,
+  }]));
+  const scorer = fileURLToPath(new URL('../experiments/kr-22/codex-results.mjs', import.meta.url));
+  const freeze = () => spawnSync(process.execPath, [scorer, 'freeze', scratch, marks], { encoding: 'utf8' });
+  const result = freeze();
+  assert.equal(result.status, 0, result.stderr);
+  const [judgment] = JSON.parse(readFileSync(join(scratch, 'judgments.json'), 'utf8'));
+  assert.equal(judgment.ready, false);
+  assert.equal(judgment.points, 3);
+  assert.equal(judgment.cited, 2);
+  assert.equal(judgment.supportedClaims, 0);
+  assert.equal(judgment.decision, 'adopt');
+  assert.notEqual(freeze().status, 0);
 });
