@@ -292,18 +292,22 @@ async function create(root: string, raw: unknown, previous?: Plan) {
   return { plan, reply: { status: 'created', ...report(plan, Date.now()) } };
 }
 
+export function readMaintenancePublicationStatus(root: string, receipt: string, readOnly = false) {
+  return maintenancePublicationStatus(root, receipt, async candidate => {
+    const plan = await load(root);
+    const scope = plan?.scopes.find(scope => (scope.maintenance_scope ?? scope.id) === candidate.scope_id &&
+      scope.result?.candidate.maintenance?.receipt_id === candidate.receipt_id);
+    return !scope ? 'submitted' : plan?.paused || scope.maintenance_blocked ? 'blocked' : 'awaiting_review';
+  }, readOnly);
+}
+
 export async function investigate(root: string, args: string[], input: Input) {
   const [command, target, token] = args;
   const counts: Record<string, number[]> = { create: [1], prioritize: [1], pause: [1], resume: [1],
     claim: [2], renew: [3], submit: [3], investigation: [1, 2], check: [2], retry: [3], 'publish-scope': [2], released: [2],
     'review-maintenance': [3], 'maintenance-status': [2] };
   requireValue(counts[command]?.includes(args.length), '领域调查命令参数不完整或包含多余参数');
-  if (command === 'maintenance-status') return maintenancePublicationStatus(root, target, async candidate => {
-    const plan = await load(root);
-    const scope = plan?.scopes.find(scope => (scope.maintenance_scope ?? scope.id) === candidate.scope_id &&
-      scope.result?.candidate.maintenance?.receipt_id === candidate.receipt_id);
-    return !scope ? 'submitted' : plan?.paused || scope.maintenance_blocked ? 'blocked' : 'awaiting_review';
-  });
+  if (command === 'maintenance-status') return readMaintenancePublicationStatus(root, target);
   if (command === 'review-maintenance') {
     const raw = await input('maintenance-scope-review', false, root);
     return withMaintenanceCandidate(root, token, 'read', async ({ candidate, required_tests, sourceCurrent }) => mutate(root, async plan => {

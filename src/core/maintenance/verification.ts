@@ -9,8 +9,8 @@ import { withWriteOnceLock } from '../knowledge/write-once-lock.ts';
 import { readDevelopmentCloseout } from '../orchestration/task.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { readRun } from '../runs.ts';
-import { finalizeMaintenanceBudget, withMaintenanceAuthorization } from './authorization.ts';
-import { matchingPins, readMaintenanceCloseout } from './closeout.ts';
+import { finalizeMaintenanceBudget, withMaintenanceAuthorization, withReadOnlyMaintenanceAuthorization } from './authorization.ts';
+import { matchingPins, readMaintenanceCloseoutBatch } from './closeout.ts';
 import { mergeEvidence, readCall, readEvidence, type MaterialVersion, type VerificationCall, type VerificationEvidence,
   type VerificationHandoff, type VerificationHost, type VerificationHostResult } from './verification-contract.ts';
 
@@ -23,9 +23,8 @@ const sha256 = (value: string | Buffer) => createHash('sha256').update(value).di
 
 async function lookup(project: string, batchId: string, requestId: string) {
   const root = await canonicalProjectPath(project, '.');
-  const result = await readMaintenanceCloseout(root, batchId);
-  if (result.status !== 'completed') return;
-  const batch = result.batch!;
+  const batch = await readMaintenanceCloseoutBatch(root, batchId);
+  if (!batch) return;
   const item = batch.items.find(entry => entry.status === 'processing' && entry.request?.id === requestId);
   if (!item?.request) return;
   const { authorization, materials, model, reservation } = item.request;
@@ -123,10 +122,11 @@ async function permits(job: Job, action: 'claim' | 'read' | 'submit') {
   return withMaintenanceAuthorization(job.root, { ...job.access, action }, () => true);
 }
 
-export async function readMaintenanceVerification(project: string, batchId: string, requestId: string) {
+export async function readMaintenanceVerification(project: string, batchId: string, requestId: string, readOnly = false) {
   const job = await lookup(project, batchId, requestId);
   if (!job) return blocked('VERIFICATION_REQUEST_NOT_FOUND');
-  const access = await withMaintenanceAuthorization(job.root, { ...job.access, action: 'read' }, async () => {
+  const authorize = readOnly ? withReadOnlyMaintenanceAuthorization : withMaintenanceAuthorization;
+  const access = await authorize(job.root, { ...job.access, action: 'read' }, async () => {
     const now = Date.now();
     return view(job, await readState(job), now, await hasPeerLease(job, now));
   });
@@ -145,14 +145,15 @@ type CandidateAccess = {
 
 // 发布回调与撤权共用一把锁，来源仍须在正式切换前再次复核。
 export async function withMaintenanceCandidate<T>(project: string, receipt: string, action: 'read' | 'publish',
-  use: (binding: CandidateAccess) => T | Promise<T>) {
+  use: (binding: CandidateAccess) => T | Promise<T>, readOnly = false) {
   if (!receiptPattern.test(receipt)) return blocked('VERIFICATION_RECEIPT_INVALID');
   const root = await canonicalProjectPath(project, '.');
   const saved = await loadState(root, receipt);
   if (!saved) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
   const job = await lookup(root, saved.batch_id, saved.request_id);
   if (!job || job.receipt !== receipt || job.batch.worktree_id !== saved.worktree_id) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
-  const access = await withMaintenanceAuthorization(root, { ...job.access, action }, async () => {
+  const authorize = readOnly ? withReadOnlyMaintenanceAuthorization : withMaintenanceAuthorization;
+  const access = await authorize(root, { ...job.access, action }, async () => {
     const state = await readState(job);
     if (!state?.settled || !state.candidate) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
     const candidate = state.candidate;

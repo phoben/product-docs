@@ -225,6 +225,18 @@ export async function readMaintenanceAuthorization(project: string) {
   return state ? summary(state) : pending;
 }
 
+/** 只读视图复核操作前后的授权，避免为显示状态建立写锁。 */
+export async function withReadOnlyMaintenanceAuthorization<T>(project: string, request: MaintenanceRequest,
+  operation: () => T | Promise<T>) {
+  if (request.action !== 'read') return denied('action_not_allowed');
+  const root = await canonicalPath(project);
+  if (request.authorization && request.authorization.project_id !== projectIdentity(root)) return denied('project_mismatch');
+  const initial = refusal(await readAuthorization(root), request);
+  if (initial) return initial;
+  const value = await operation();
+  return refusal(await readAuthorization(root), request) ?? { status: 'allowed' as const, value };
+}
+
 async function withApprovedState<T>(
   project: string, request: MaintenanceRequest, operation: (root: string, state: AuthorizationState) => T | Promise<T>,
 ) {

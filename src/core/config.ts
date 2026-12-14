@@ -2,6 +2,19 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { canonicalPath, canonicalProjectPath } from './paths.ts';
 import { normalizedDirectories } from '../adapters/sources/selection.ts';
+import { object } from '../schema/knowledge.ts';
+import { readOptional } from './knowledge/transaction.ts';
+
+export async function deliverySummaryPreference(root: string) {
+  try {
+    const config: unknown = JSON.parse(await readOptional(root, 'product-docs.config.json') ?? '{}');
+    if (object(config) && (config.delivery_summary === 'risks' || config.delivery_summary === 'off')) return config.delivery_summary;
+    if (object(config) && (config.delivery_summary === undefined || config.delivery_summary === 'helpful')) return 'helpful';
+  } catch {
+    // 项目偏好暂不可读时保留主答复的缺口提示。
+  }
+  return 'off';
+}
 
 export async function documentationDirectory(project: string) {
   const root = await canonicalPath(project);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readOptional, worktreePin } from '../knowledge/transaction.ts';
+import { worktreePin } from '../knowledge/transaction.ts';
+import { deliverySummaryPreference } from '../config.ts';
 import type { QueryHost } from '../query/access.ts';
 import { digest, object } from '../../schema/knowledge.ts';
 import { summarizeTaskContribution, type ContributionDeliveryReceipt, type ContributionQueryReceipt,
@@ -10,24 +11,13 @@ export type DeliveryTask = Pick<TaskContextRequest, 'taskId' | 'goal'>;
 type ReceiptInput<T> = T extends ContributionDeliveryReceipt ? Omit<T, 'id' | 'scope'> : never;
 export type DeliveryReceipt = ReceiptInput<ContributionDeliveryReceipt>;
 
-async function preference(root: string) {
-  try {
-    const config: unknown = JSON.parse(await readOptional(root, 'product-docs.config.json') ?? '{}');
-    if (object(config) && (config.delivery_summary === 'risks' || config.delivery_summary === 'off')) return config.delivery_summary;
-    if (object(config) && (config.delivery_summary === undefined || config.delivery_summary === 'helpful')) return 'helpful';
-  } catch {
-    // 项目偏好暂不可读时保留主答复的缺口提示。
-  }
-  return 'off';
-}
-
 function plainQuestion(text: string) {
   const chars = Array.from(text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim());
   return (chars.length <= 64 ? chars.join('') : chars.slice(0, 63).join('') + '…')
     .replace(/[\\`*_{}\[\]<>~]/gu, '\\$&');
 }
 
-function render({ counts, items }: ContributionSummary, mode: Awaited<ReturnType<typeof preference>>) {
+function render({ counts, items }: ContributionSummary, mode: Awaited<ReturnType<typeof deliverySummaryPreference>>) {
   const pending = items.find(item => item.purpose === 'runtime' && item.code === 'RUNTIME_OBSERVATION_REQUIRED') ??
     items.find(item => item.status === 'pending');
   const summary: string[] = [];
@@ -91,7 +81,7 @@ export function createDeliverySession(root: string, includeDevelopmentTasks = fa
 
   return { context, record, details, clear: () => receipts.clear(),
     async prepare(task: DeliveryTask, authorization: QueryHost, draft?: DeliveryReceipt) {
-      const [contribution, mode] = await Promise.all([details(task, authorization, draft), preference(root)]);
+      const [contribution, mode] = await Promise.all([details(task, authorization, draft), deliverySummaryPreference(root)]);
       return render(contribution, mode);
     } };
 }

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const entry = process.env.KU06_ENTRY ? resolve(process.env.KU06_ENTRY) : fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const model = 'demo/economy';
@@ -124,6 +125,50 @@ test('已登记派工的未完批次在新会话仍可见，撤权后保持静�
   assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
   assert.doesNotMatch(start(root, 'after-revoke') ?? '', /maintenance closeout/);
   assert.equal(cli(root, 'maintenance', 'closeout', 'status', first.batch.id).batch.id, first.batch.id);
+});
+
+test('KU-09 同批并发收尾只给一次摘要，宿主确认后不再接续', async t => {
+  const root = workspace(t);
+  prepare(root);
+  finishDevelopment(root);
+  const finish = () => cli(root, 'maintenance', 'closeout', 'finish', task);
+  const complete = async () => JSON.parse((await promisify(execFile)(process.execPath,
+    [entry, 'maintenance', 'closeout', 'finish', task, '--json'], { cwd: root })).stdout);
+  const results = await Promise.all([complete(), complete()]);
+  assert.equal(results.filter(result => result.presentation.summary.length).length, 1);
+  const first = results.find(result => result.presentation.summary.length);
+  assert.equal(first.presentation.status, 'generated');
+  assert.deepEqual(first.presentation.summary, ['知识维护：1 项处理中。']);
+  assert.deepEqual(finish().presentation, { ...first.presentation, summary: [] });
+  assert.equal(JSON.parse(hook(root, 'Stop', 'finished').stdout).systemMessage, undefined);
+  const status = () => cli(root, 'maintenance', 'closeout', 'status', first.batch.id).presentation;
+  assert.deepEqual(status(), { ...first.presentation, summary: [] });
+  const acknowledge = () => cli(root, 'maintenance', 'closeout', 'acknowledge', first.batch.id, first.presentation.id, '--yes');
+  assert.equal(acknowledge().presentation.status, 'displayed');
+  assert.equal(acknowledge().presentation.status, 'displayed');
+  assert.equal(status().status, 'displayed');
+  assert.doesNotMatch(start(root, 'after-display') ?? '', /maintenance closeout/);
+});
+
+test('KU-09 未确认的摘要仅在重启后接续一次，关闭总结或只读时保持静默', t => {
+  const root = workspace(t);
+  prepare(root);
+  finishDevelopment(root);
+  const first = cli(root, 'maintenance', 'closeout', 'finish', task);
+  assert.equal(first.presentation.status, 'generated');
+  const config = join(root, 'product-docs.config.json');
+  writeFileSync(config, JSON.stringify({ schema_version: '1.0', docs_dir: 'docs/product', delivery_summary: 'off' }));
+  assert.doesNotMatch(start(root, 'summary-off') ?? '', /maintenance closeout/);
+  assert.equal(cli(root, 'maintenance', 'closeout', 'finish', task).presentation, undefined);
+  rmSync(config);
+  assert.match(start(root, 'after-interruption') ?? '', /maintenance closeout/);
+  assert.doesNotMatch(start(root, 'second-restart') ?? '', /maintenance closeout/);
+  assert.equal(cli(root, 'maintenance', 'closeout', 'status', first.batch.id).presentation.status, 'generated');
+  input(root, 'maintenance-authorization', { base_revision: 1, scopes: [{ scope_id: '收货', materials: [file] }],
+    models: [model], actions: ['read'], budget_limit: 1 });
+  assert.equal(cli(root, 'maintenance', 'authorization', 'grant', '--yes').status, 'active');
+  assert.equal(cli(root, 'maintenance', 'closeout', 'acknowledge', first.batch.id, first.presentation.id, '--yes').status, 'blocked');
+  assert.doesNotMatch(start(root, 'read-only') ?? '', /maintenance closeout/);
 });
 
 test('收尾提示跳过普通回复、重入和自身写入，正常关闭只保存既有断点', t => {

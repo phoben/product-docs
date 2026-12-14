@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { assertCodexHookInput } from '../adapters/hosts/hooks.ts';
 import { digest } from '../schema/knowledge.ts';
 import { handleLifecycleEvent, type LifecycleEvent } from './events.ts';
-import { documentationDirectory } from './config.ts';
+import { deliverySummaryPreference, documentationDirectory } from './config.ts';
 import { optionalDependencyFile } from '../dependencies/project-lock.ts';
 import { checkpointJournal } from './checkpoint.ts';
 import { canonicalProjectPath } from './paths.ts';
@@ -19,16 +19,19 @@ async function maintenanceReminder(root: string, event: LifecycleEvent) {
     throw error;
   });
   if (!await exists(await canonicalProjectPath(root, closeout))) return;
+  if (await deliverySummaryPreference(root) === 'off') return;
   const directory = `${closeout}/shown`;
   const worktree = await worktreePin(root);
   const start = `${directory}/start-${digest([worktree, event.session_id])}`;
   if (event.kind === 'SessionStart' && await exists(await canonicalProjectPath(root, start))) return;
   const { maintenanceCloseoutPending } = await import('./maintenance/closeout.ts');
   for await (const pending of maintenanceCloseoutPending(root, worktree, event.kind)) {
-    const marker = event.kind === 'SessionStart' ? start : `${directory}/stop-${digest(pending)}`;
+    const marker = `${directory}/${event.kind === 'SessionStart' ? 'recovery' : 'stop'}-${digest(pending)}`;
+    if (await exists(await canonicalProjectPath(root, marker))) continue;
     await mkdir(await canonicalProjectPath(root, directory), { recursive: true });
     try {
-      // 空目录即提示记录，一次创建即可判定归属，并发回调无需等待锁。
+      // 启动按会话限一次，同时避免不同会话反复提示同一批次。
+      if (event.kind === 'SessionStart') await mkdir(await canonicalProjectPath(root, start));
       await mkdir(await canonicalProjectPath(root, marker));
       return '当前工作树有正式收尾留下的知识维护待办。首查后运行 ontowick maintenance closeout status --json，按当前授权和剩余额度接续。';
     } catch (error) {

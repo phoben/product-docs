@@ -234,7 +234,9 @@
 
 同一批仅首次返回一组 `questions`。逐项展示选项的后果，拿到明确答复后把 `{ "answers": { "<项编号>": "allow" } }` 写入 `.product-docs/inputs/maintenance-decisions.json`，再运行 `maintenance closeout decide <批次编号> --yes --json`。每个询问项都用 `allow`、`deny` 或 `defer` 记录。无答复时保留待审核。
 
-用 `maintenance closeout status [批次编号] --json` 查看本工作树的历史批次。派工已登记时可看到请求编号和预留额度。发布状态以实际发布回执为准。
+`finish` 和 `decide` 在首次生成短摘要时返回 `presentation.summary`。同一批次后续收尾返回空的摘要。宿主拿到实际展示回执后，用 `maintenance closeout acknowledge <批次编号> <presentation.id> --yes --json` 确认展示。只有生成回执时，展示状态保持 `generated`。重启时，Hook 重新核对当前工作树、授权和发布状态，同一待办批次最多提醒一次。项目设置 `delivery_summary: "off"` 时关闭摘要和这类提醒，只读授权也不会生成或确认展示记录。
+
+用 `maintenance closeout status [批次编号] --json` 查看本工作树的历史批次。指定批次时，`delivery.submitted` 表示独立查证已提交，`delivery.awaiting_review` 表示已登记范围候选、待独立审核。待用户决定的事项在 `delivery.awaiting_decision`。正式发布后，`delivery.published` 保留范围、发布回执和知识修订，`delivery.published_count` 按修订计数。`delivery.current` 只列出当前仍有效的已发布修订摘要。要回看其中一条历史结论，可沿发布回执取得修订号，再用 `locate <记录编号> --revision <知识修订号> --json` 查阅当时的结论。
 
 ## 知识维护独立查证
 

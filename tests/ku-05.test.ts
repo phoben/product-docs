@@ -194,6 +194,40 @@ async function setup(t: TestContext, { missingTest = false, publish = true, disp
   return { root, manual, input, cli, git, knowledge, submitted, old, payload, review, batch, item, submitDispute };
 }
 
+test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期历史', async t => {
+  const p = await setup(t);
+  const delivery = () => p.cli('maintenance', 'closeout', 'status', p.batch.id).delivery;
+  assert.deepEqual(delivery().submitted, [p.item.id]);
+  assert.deepEqual(delivery().awaiting_review, []);
+  assert.deepEqual(delivery().published, []);
+  assert.equal(p.review().status, 'candidate_submitted');
+  assert.equal(p.review().status, 'candidate_submitted');
+  assert.deepEqual(delivery().submitted, []);
+  assert.deepEqual(delivery().awaiting_review, [p.item.id]);
+  assert.deepEqual(delivery().published, []);
+  const release = p.knowledge('publish-scope', 'stock');
+  assert.equal(release.status, 'published', JSON.stringify(release));
+  assert.deepEqual(p.knowledge('publish-scope', 'stock'), release);
+  const published = delivery();
+  assert.deepEqual(published.awaiting_review, []);
+  assert.equal(published.published.length, 1);
+  assert.equal(published.published_count, 1);
+  assert.equal(published.published[0].knowledge_revision, 2);
+  assert.equal(published.published[0].publication_receipt, release.publication_receipt);
+  assert.deepEqual(published.current, [release.knowledge_digest]);
+  const restart = spawnSync(process.execPath, [entry, 'hook', '--owner', 'product-docs'], { cwd: p.root, encoding: 'utf8',
+    input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'after-publication', cwd: p.root }) });
+  assert.equal(restart.status, 0, restart.stderr);
+  assert.ok(restart.stdout, restart.stderr);
+  assert.doesNotMatch(restart.stdout, /maintenance closeout/);
+  writeFileSync(join(p.root, file), rule(12));
+  const history = delivery();
+  assert.equal(history.published_count, 1);
+  assert.deepEqual(history.current, []);
+  assert.equal(history.published[0].knowledge_digest, release.knowledge_digest);
+  assert.equal(history.published[0].current, false);
+});
+
 test('KU-05 普通仓已提交候选仍需独立审核才能发布', async t => {
   const p = await setup(t, { disputed: true });
   const status = () => p.knowledge('maintenance-status', p.submitted.receipt_id);
