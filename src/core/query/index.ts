@@ -94,6 +94,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const pin = (snapshot: PublishedRevision) => view ? { revision: snapshot.raw.revision } : readPin(snapshot);
   const projections = new Map<string, Projection>();
   const matches = new Map<string, Match[]>();
+  const required = new Set<string>();
   let fullTextMode: 'fts5' | 'scan' | undefined;
   const matchesScope = (record: KnowledgeRecord) => (!request.domain || domainOf(record) === request.domain) &&
     !task?.excludedRules?.has(record.id) && (!task?.facts || record.kind !== 'claim' ||
@@ -135,6 +136,14 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       };
       matches.set(snapshot.digest, retrieve(projection, query, ids,
         { fullText, historicalLookup: Boolean(request.time && !taskEvidence) }));
+      if (query && request.locate && !task && !request.time && !request.receipt && !request.operation && !request.impactFrom) {
+        // 仅用已确认的业务名称或别名进入一跳必要关系。文本候选不触发跨单据扩展。
+        const anchors = new Set(projection.fields.filter(field => field.text === query && (field.rank === 1 || field.rank === 2))
+          .map(field => field.id));
+        for (const edge of projection.edges) {
+          if (edge.relation === 'requires' && anchors.has(edge.from) && ids.has(edge.to)) required.add(edge.to);
+        }
+      }
     }
     projections.set(snapshot.digest, projection);
   }
@@ -202,7 +211,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const seal = budgeted ? await cursorBinding(root, { ...request, text: query }, host, view,
     snapshots.map(snapshot => snapshot.digest), selectedRecords, now, [current?.observed,
       watched && !view && watched.status !== 'not_started' ? watchKey(watched) : undefined,
-      visibleReview(covered), [...matches].map(([digest, items]) => [digest, items.map(({ id, rank }) => [id, rank])])]) : undefined;
+      visibleReview(covered), [...matches].map(([digest, items]) => [digest, items.map(({ id, rank }) => [id, rank])]),
+      ...(required.size ? [[...required]] : [])]) : undefined;
   if (request.overview) {
     const { records } = projections.get(selected.digest)!;
     const objectCounts: Record<string, number> = {};
@@ -247,7 +257,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       historyCheck ? new Set(historyCheck.changes.map(item => item.id)) : changed) : undefined;
     const invalid = taskEvidence ? receiptMaterialState(originals, graph.records, known, historyCheck?.invalid ?? current?.invalid ?? new Set()) : undefined;
     return [key, { ...graph, workflow, materials, invalid,
-      details: view || budgeted || request.purpose || request.receipt ? describeClaims(graph.records, at, task?.facts) : undefined }];
+      details: view || budgeted || request.purpose || request.receipt || required.size
+        ? describeClaims(graph.records, at, task?.facts) : undefined }];
   }));
   let impact;
   if (request.impactFrom) {
@@ -351,10 +362,16 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
       hits.push({ rank: match.rank, score: match.score ?? 0, result: makeHit(selected, match, record) });
     }
     const matched = new Set(hits.map(({ result }) => result.record.id));
-    for (const id of task?.rules ?? []) {
+    for (const id of task?.rules ?? required) {
       const record = graph.records.get(id);
       if (record?.kind === 'claim' && !matched.has(id) && matchesScope(record)) {
-        hits.push({ rank: matchNames.length, score: -1, result: makeHit(selected, { id, rank: matchNames.length }, record, true) });
+        const result = makeHit(selected, { id, rank: matchNames.length }, record, true);
+        if (!task && (!('freshness' in result) || result.freshness !== 'effective' || !result.basis?.some(source => source.relation === 'supports' &&
+          (source.original || source.roots?.length)))) {
+          required.delete(id);
+          continue;
+        }
+        hits.push({ rank: matchNames.length, score: -1, result });
       }
     }
   }
@@ -398,7 +415,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     ...(request.receipt || request.operation ? { match_status: results.length ? 'matched' : 'unmatched' } : {}),
     ...(request.receipt ? { comparison: compared ? 'deviation' : 'none',
       verification: results.some(hit => hit.decision?.verification === 'recorded_observation') ? 'recorded_observation' : 'unverified' } : {}) };
-  return finalize(seal ? paginate(outcome, results, compactHit, request.maxTokens, request.cursor, seal)
+  const requiredProgress = required.size ? (next: number) => results.slice(next).some(hit => required.has(hit.record.id))
+    ? { more_required: true, next_action: 'CONTINUE_QUERY' } : {} : undefined;
+  return finalize(seal ? paginate(outcome, results, compactHit, request.maxTokens, request.cursor, seal, requiredProgress)
     : { ...outcome, total: results.length, results });
 }
 

@@ -68,12 +68,13 @@ export function scopeRequest(id: string, goal: string, raw: unknown): { scope: S
   'TASK_INPUT_INVALID', '任务选项或项目内文件范围无效；本地任务只支持 development 用途');
   requireTask(questions === undefined || Array.isArray(questions) && questions.length > 0 && questions.length <= 32
     && questions.every((item): item is Question => object(item)
-      && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time', 'checks'].includes(key))
+      && Object.keys(item).every(key => ['id', 'text', 'lookup', 'purpose', 'domain', 'time', 'checks', 'verify_answer'].includes(key))
       && typeof item.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) && isText(item.text, 512)
       && (item.lookup === undefined || isText(item.lookup, 512))
       && (item.purpose === 'development' || item.purpose === 'delivery' || item.purpose === 'runtime')
       && (item.domain === undefined || isText(item.domain, 64))
       && (item.checks === undefined || validCheckScope(item.checks))
+      && (item.verify_answer === undefined || item.verify_answer === true && mode === 'change' && validCheckScope(item.checks))
       && (item.time === undefined || object(item.time)
         && Object.keys(item.time).every(key => ['valid_at', 'known_at', 'conditions'].includes(key))
         && typeof item.time.valid_at === 'string' && typeof item.time.known_at === 'string'

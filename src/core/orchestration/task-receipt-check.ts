@@ -106,7 +106,7 @@ export async function checkTaskReceipt(root: string, id: string | undefined, exp
     }
     const plan = scope.rule_verification;
     const currentAssessment = async () => {
-      const code = await checkReceiptAssessment(root, id, scope, finish.evaluation_pins, finish.questions);
+      const code = await checkReceiptAssessment(root, id, scope, finish.evaluation_pins, finish.questions, finish.adoption);
       if (code) return blocked(code, '请按当前评测状态独立核查受影响范围，取得有效授权后重新复核。');
     };
     const assessment = await currentAssessment();

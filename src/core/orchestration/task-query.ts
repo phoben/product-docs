@@ -20,7 +20,7 @@ export function validCheckScope(input: unknown): input is CheckScope {
       text(key, 128) && (text(value, 256) || typeof value === 'boolean' || Number.isFinite(value)));
 }
 export type Question = { id: string; text: string; lookup?: string; purpose: 'development' | 'delivery' | 'runtime';
-  domain?: string; time?: QueryRequest['time']; checks?: CheckScope };
+  domain?: string; time?: QueryRequest['time']; checks?: CheckScope; verify_answer?: true };
 export type KnowledgePin = { project_id: string; revision: number; digest: string } | null;
 export type TaskBudget = Pick<QueryRequest, 'maxTokens' | 'cursor'>;
 type Answer = Awaited<ReturnType<typeof queryTaskEvidence>>;
@@ -218,9 +218,15 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
       ...(exclusions?.length ? { exclusions } : {}) } : undefined;
     const observation = mode === 'observe' && judged && assessment
       ? { level: judged.level, assessment: assessment.status, may_rely_on_scope: false as const } : undefined;
+    const adoption_checks = (question.verify_answer || plan?.risk?.severity === 'critical') ? {
+      verify_answer: Boolean(question.verify_answer),
+      items: plan?.checks.map(({ check, rules }) => ({ id: check.id, name: check.name, types: check.evidence_types, rules })) ?? [],
+      missing: missing_checks,
+    } : undefined;
     questions.push({ id, purpose, status, evidence, ...(needsReview ? { code: 'RECONCILE_REQUIRED' }
       : status === 'gap' ? { code: 'EVIDENCE_REQUIRED' } : {}),
-      ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}), ...(observation ? { observation } : {}) });
+      ...(question.checks ? { coverage: report } : {}), ...(confidence ? { confidence } : {}),
+      ...(adoption_checks ? { adoption_checks } : {}), ...(observation ? { observation } : {}) });
     plans.push({ plan, coverage: report, confidenceInput, missing_checks });
   }
   return { questions, plans, changes, index, source_check, at, mode };

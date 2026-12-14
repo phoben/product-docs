@@ -14,6 +14,7 @@ import { queryLocalKnowledge } from '../query/index.ts';
 import { pageQuestions, queryQuestions, type KnowledgePin, type TaskBudget } from './task-query.ts';
 import { evidenceCapabilityRequired, evidenceMode } from './evidence-mode.ts';
 import { ruleSnapshotDigest, snapshotRuleFiles, verifyRules, type VerificationPlan } from './task-rule-verification.ts';
+import { assessAdoption, validAnswerEvidence, type AnswerEvidence } from './task-adoption.ts';
 import { area, requestPath, isText, windowsDevice, fail, TaskError, requireTask, readJson, knowledgePin, scopeRequest,
   needsEvidenceReview, type Scope } from './task-context.ts';
 
@@ -203,6 +204,12 @@ async function currentQuestionDecision(root: string, context: Pick<Context, 'sco
   }
   const suspended = questions.find(question => question.confidence?.assessment.status === 'suspended');
   const previous = new Map(context.questions?.map(question => [question.id, question.confidence]));
+  const previouslyChecked = new Set(context.questions?.filter(question => question.adoption_checks).map(question => question.id));
+  for (const question of questions) {
+    if (!question.adoption_checks && previouslyChecked.has(question.id)) {
+      question.adoption_checks = { verify_answer: false, items: [], missing: [] };
+    }
+  }
   const unavailable = questions.find(question => (previous.get(question.id)?.may_rely_on_scope || requireAssessment && checked.has(question.id)) &&
     question.confidence?.assessment.status !== 'validated');
   const blocking = suspended ?? unavailable;
@@ -223,7 +230,7 @@ function evaluationPinsChanged(recorded: unknown, current: Context['questions'])
 }
 
 export async function checkReceiptAssessment(root: string, id: string, { goal, ...submitted }: Record<string, unknown>,
-  pins?: unknown, receiptQuestions?: unknown) {
+  pins?: unknown, receiptQuestions?: unknown, receiptAdoption?: unknown) {
   requireTask(isText(goal, 512), 'TASK_GOAL_INVALID', '请核对收据固定的任务目标');
   const { scope } = scopeRequest(id, goal, submitted);
   const decision = await currentQuestionDecision(root, { scope, questions: undefined }, true);
@@ -231,17 +238,35 @@ export async function checkReceiptAssessment(root: string, id: string, { goal, .
     object(question) && isText(question.id, 128) && object(question.confidence) &&
     object(question.confidence.assessment) && question.confidence.assessment.status === 'validated' && object(question.confidence.assessment.report)
       ? [[question.id, question.confidence.assessment.report]] : [])));
-  return decision?.pending?.code ?? (evaluationPinsChanged(previous, decision?.questions) ? 'TASK_EVALUATION_VERSION_CHANGED' : undefined);
+  const supplied = Array.isArray(receiptAdoption) ? receiptAdoption.map(entry =>
+    object(entry) ? { question: entry.question, rules: entry.evidence } : null) : [];
+  const adoption = assessAdoption(decision?.questions, validAnswerEvidence(supplied) ? supplied : []);
+  return decision?.pending?.code ?? (evaluationPinsChanged(previous, decision?.questions) ? 'TASK_EVALUATION_VERSION_CHANGED'
+    : adoption.some(item => item.status === 'review_required') ? 'TASK_ADOPTION_REVIEW' : undefined);
 }
 type Check = { path: string; expected: string; actual: string };
-type Submission = { checkpoint: number; status: Status; summary: string; files: FilePins; checks: Check[] };
+type Submission = { checkpoint: number; status: Status; summary: string; files: FilePins; checks: Check[]; answer_evidence?: AnswerEvidence };
 type Change = { path: string; before: string | null; after: string | null };
 type FinishReport = Report & {
   checkpoint: number; changes: Change[]; checks: Check[]; separate_pending: string[];
   rule_verification?: Awaited<ReturnType<typeof verifyRules>>;
   evaluation_pins?: ReturnType<typeof evaluationPins>;
+  adoption?: ReturnType<typeof assessAdoption>;
 };
 type Entry = { attempt: string; request_digest: string; context_digest: string; report: FinishReport };
+
+function adoptionPending(adoption: ReturnType<typeof assessAdoption>): Todo[] {
+  return adoption.flatMap(item => item.gaps.map(gap => ({ code: gap.code, message: item.question + '：' + gap.message })));
+}
+
+function refreshCompletedAdoption<T extends { status: string; adoption?: FinishReport['adoption'] }>(report: T, goal: string,
+  questions?: Context['questions']) {
+  if (report.status !== 'completed' || !questions) return report;
+  const submitted = report.adoption?.map(item => ({ question: item.question, rules: item.evidence }));
+  const adoption = assessAdoption(questions, submitted);
+  const pending = adoptionPending(adoption);
+  return pending.length ? { ...report, status: 'blocked' as const, adoption, pending, next: next('context', goal) } : report;
+}
 
 async function readContext(root: string, id: string): Promise<Context | undefined> {
   const saved = await readJson(root, area(id) + '/context.json');
@@ -330,9 +355,9 @@ async function checkpoints(root: string, context: Context): Promise<Entry[]> {
 }
 
 function parseSubmission(raw: unknown, context: Context): Submission {
-  requireTask(object(raw) && Object.keys(raw).every(key => ['checkpoint', 'status', 'summary', 'files', 'checks'].includes(key)),
+  requireTask(object(raw) && Object.keys(raw).every(key => ['checkpoint', 'status', 'summary', 'files', 'checks', 'answer_evidence'].includes(key)),
     'TASK_RESULT_INVALID', '收尾请求须包含当前检查点、本次状态和结果摘要');
-  const { checkpoint, status, summary, files = {}, checks = [] } = raw;
+  const { checkpoint, status, summary, files = {}, checks = [], answer_evidence } = raw;
   requireTask(typeof checkpoint === 'number' && Number.isSafeInteger(checkpoint) && checkpoint >= 0 &&
     (status === 'completed' || status === 'needs_agent' || status === 'needs_user' || status === 'blocked') && isText(summary, 1000)
     && object(files) && Object.entries(files).every(([path, sha]) => Object.hasOwn(context.inputs.files, path)
@@ -342,7 +367,10 @@ function parseSubmission(raw: unknown, context: Context): Submission {
       && typeof check.path === 'string' && typeof files[check.path] === 'string'
       && isText(check.expected, 1000) && isText(check.actual, 1000)),
   'TASK_RESULT_INVALID', '收尾结果、核验记录或文件范围无效');
-  return { checkpoint, status, summary, files: files as FilePins, checks };
+  requireTask(answer_evidence === undefined || validAnswerEvidence(answer_evidence) &&
+    answer_evidence.every(item => context.scope.questions?.some(question => question.id === item.question && question.verify_answer)),
+  'TASK_ANSWER_EVIDENCE_INVALID', '答复核验须按已登记的问题编号提交规则和原件编号');
+  return { checkpoint, status, summary, files: files as FilePins, checks, answer_evidence };
 }
 
 async function observedInputs(root: string, context: Context) {
@@ -384,7 +412,7 @@ async function currentReport(root: string, context: Context, latest?: FinishRepo
   ], next: observed.recover ? next('recover') : next('context', context.scope.goal) };
 }
 
-async function evaluate(root: string, context: Context, request: Submission): Promise<FinishReport> {
+async function evaluate(root: string, context: Context, request: Submission, adoption: ReturnType<typeof assessAdoption>): Promise<FinishReport> {
   const observed = await observedInputs(root, context);
   const pending: Todo[] = [];
   const changes: Change[] = [];
@@ -428,6 +456,7 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
       message: '项目状态已变化，须核对固定输入并从原检查点接续' });
     action = observed.recover ? next('recover') : next('context', context.scope.goal);
   } else {
+    if (status === 'completed') pending.push(...adoptionPending(adoption));
     if (separate_pending.length) pending.push({ code: 'TASK_UNATTRIBUTED_CHANGES', message: '存在未归属本任务的相关变化，需单独核对' });
     if (status === 'completed' && ((!plan && !checks.length) || checks.some(check => check.actual !== check.expected))) {
       pending.push({ code: 'TASK_VERIFICATION_REQUIRED', message: '须提交可核对的文件摘要、预期和实际结果' });
@@ -438,7 +467,8 @@ async function evaluate(root: string, context: Context, request: Submission): Pr
     if (status !== 'completed') pending.push({ code: 'TASK_' + status.toUpperCase(), message: request.summary });
   }
   return { status, checkpoint: request.checkpoint + 1, changes, checks, separate_pending, pending, next: action,
-    user_summary: request.summary, ...(rule_verification ? { rule_verification } : {}) };
+    user_summary: request.summary, ...(rule_verification ? { rule_verification } : {}),
+    ...(adoption.length ? { adoption } : {}) };
 }
 
 async function finish(root: string, context: Context, attempt: string, decision?: Awaited<ReturnType<typeof currentQuestionDecision>>) {
@@ -458,14 +488,16 @@ async function finish(root: string, context: Context, attempt: string, decision?
     requireTask(!evaluationPinsChanged(previous?.report.evaluation_pins ?? evaluationPins(context.questions), decision?.questions),
       'TASK_EVALUATION_VERSION_CHANGED', '评测报告已替换，请重新核对当前范围并登记新任务');
     if (existing) {
-      return context.scope.rule_verification ? currentReport(root, context, existing.report) : { ...context, ...existing.report };
+      const current = context.scope.rule_verification ? await currentReport(root, context, existing.report) : { ...context, ...existing.report };
+      return refreshCompletedAdoption(current, context.scope.goal, decision?.questions);
     }
     requireTask(context.scope.mode === 'change', 'TASK_READ_ONLY', '只读任务可直接结束');
     requireTask(raw !== undefined, 'TASK_RESULT_REQUIRED', '缺少任务收尾输入：' + inputPath);
     requireTask(entries.at(-1)?.report.status !== 'completed', 'TASK_ALREADY_COMPLETED', '任务已完成，请读取原收据');
     const request = parseSubmission(raw, context);
     requireTask(request.checkpoint === entries.length, 'TASK_CHECKPOINT_CONFLICT', '检查点已更新，请读回当前任务后接续');
-    const report: FinishReport = await evaluate(root, context, request);
+    const adoption = assessAdoption(decision?.questions, request.answer_evidence);
+    const report = await evaluate(root, context, request, adoption);
     if (decision) report.evaluation_pins = evaluationPins(decision.questions);
     const body: Entry = { attempt, request_digest: digest(raw), context_digest, report };
     if (await writeJsonOnce(root, checkpointsPath(id) + '/' + numberName(report.checkpoint),
@@ -479,6 +511,8 @@ async function finish(root: string, context: Context, attempt: string, decision?
           const current = await currentQuestionDecision(root, context);
           requireTask(!current?.pending && seal(evaluationPins(current?.questions)) === seal(report.evaluation_pins),
             current?.pending?.code ?? 'TASK_EVALUATION_VERSION_CHANGED', '核验期间评测状态已变化，请从当前范围重新核对');
+          requireTask(seal(assessAdoption(current?.questions, request.answer_evidence)) === seal(adoption),
+            'TASK_ADOPTION_REVIEW', '核验期间必要规则或答复引用已变化，请重新核对。');
         }
       } : undefined)) return { ...context, ...report };
   }
@@ -580,7 +614,7 @@ export async function orchestrateTask(root: string, command: 'prepare' | 'contex
           next: pending.length ? next('finish', id) : null }));
       }
     }
-    return report(refresh(current));
+    return report(refresh(refreshCompletedAdoption(current, context.scope.goal, decision ? decision.questions : undefined)));
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.message);
     return fail('TASK_ENVIRONMENT_BLOCKED', (error as Error).message);

@@ -89,7 +89,7 @@
           "items": {
             "type": "object", "required": ["relation", "target"], "additionalProperties": false,
             "properties": {
-              "relation": { "enum": ["uses", "documents"] },
+              "relation": { "enum": ["uses", "documents", "requires"] },
               "target": { "$ref": "#/$defs/identity" }
             }
           }

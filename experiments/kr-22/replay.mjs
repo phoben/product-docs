@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,6 +16,12 @@ const print = value => console.log(JSON.stringify(value, null, 2));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, maxBuffer: 8 * 1024 * 1024 });
 const lock = join(root, 'package-lock.json');
 const tools = { old: 'src/index.ts', new: 'dist/index.js' };
+
+export function runtimeDigest(root) {
+  const files = ['dist', 'schemas'].flatMap(folder => readdirSync(join(root, folder), { recursive: true, withFileTypes: true })
+    .filter(item => item.isFile()).map(item => join(item.parentPath, item.name))).sort();
+  return hash(JSON.stringify(files.map(path => [path.slice(root.length + 1).replaceAll('\\', '/'), hash(readFileSync(path))])));
+}
 
 function schedule(seed) {
   assert.ok(seed, '请指定种子');
@@ -95,17 +101,23 @@ function warehouseRules(legacy) {
   ];
 }
 
-function book(project, rules, domain, version, sourceVersion) {
+function book(project, rules, domain, version, sourceVersion, latest) {
   const inventory = [];
   const records = [];
   const time = { from: date, to: null };
   const predicate = domain + ':verified_rule';
+  const invoiceCondition = latest && domain === 'purchase' ? {
+    id: domain + ':invoice_counts_as_received', subject_kind: 'action', range: 'boolean',
+    cardinality: { min: 1, max: 1 }, qualifiers: { update_stock: ['enabled'] },
+  } : undefined;
   const id = (kind, index) => kind + '_00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0');
   for (const [index, [key, path, line, title]] of rules.entries()) {
     const base = (kind, name) => ({ schema_version: '2.0', kind, id: id(kind, index), name, revision: 1, lifecycle: 'active' });
     const action = base('action', key + ' 业务动作');
-    const claim = { ...base('claim', title), key, subject: action.id, predicate, value: true,
-      model_versions: { core: '1.0', [domain]: version }, conditions: {}, perspective: 'implemented',
+    const stockCondition = key === 'invoice-stock' ? invoiceCondition : undefined;
+    const claim = { ...base('claim', title), key, subject: action.id, predicate: stockCondition?.id ?? predicate, value: true,
+      model_versions: { core: '1.0', [domain]: version }, conditions: stockCondition ? { update_stock: 'enabled' } : {},
+      perspective: 'implemented',
       valid_time: time, record_time: time, evidence_ids: [id('evidence', index)] };
     const evidence = { ...base('evidence', key + ' 依据'), path, source_id: domain, source_version: sourceVersion,
       locator: 'L' + line, sha256: hash(readFileSync(join(project, path))), supports: [claim.id],
@@ -114,22 +126,37 @@ function book(project, rules, domain, version, sourceVersion) {
     records.push(action, evidence, claim);
     inventory.push({ id: claim.id, key, kind: 'claim' });
   }
+  if (latest && domain === 'purchase') {
+    const term = (index, name, aliases, keys) => ({
+      schema_version: '2.0', kind: 'term', id: id('term', index), name, revision: 1, lifecycle: 'active', domain,
+      aliases: aliases.map(name => ({ name, confirmed: true })),
+      references: keys.map(key => ({ relation: 'requires', target: inventory.find(rule => rule.key === key).id })),
+    });
+    records.push(
+      term(0, '采购订单累计实收', ['收货', 'PO 实收', '收货单和采购发票怎样计入订单累计实收'],
+        ['po-mixed', 'invoice-stock']),
+      term(1, '采购订单实收取消重算', ['取消收货后 PO 实收', '取消收货单或采购发票后如何重算实收'],
+        ['po-cancel', 'invoice-stock']),
+      term(2, '采购订单退货累计', ['PO 退货量', '收货单退货和采购发票退货怎样合并'],
+        ['po-return', 'po-return-invoice', 'invoice-stock']),
+    );
+  }
   store(project, '.product-docs/inputs/knowledge.json', JSON.stringify({
     schema_version: '2.0', project_id: id('project', 22), base_digest: null, inventory, records,
     domains: [{ namespace: domain, version, requires: { core: '1.0' }, predicates: [{
       id: predicate, subject_kind: 'action', range: 'boolean', cardinality: { min: 1, max: 1 }, qualifiers: {},
-    }] }],
+    }, ...(invoiceCondition ? [invoiceCondition] : [])] }],
   }));
 }
 
-function prepare(source) {
+function prepare(source, latest = false) {
   const publicRepo = resolve(source);
   assert.equal(git(publicRepo, 'rev-parse', 'HEAD').toString().trim(), erpnextCommit);
   assert.equal(git(publicRepo, 'status', '--porcelain', '--untracked-files=no').toString().trim(), '');
-  assert.equal(git(root, 'diff', candidateCommit, '--', 'src', 'schemas', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json').length, 0);
+  if (!latest) assert.equal(git(root, 'diff', candidateCommit, '--', 'src', 'schemas', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json').length, 0);
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'ontowick kr-22 ')));
   try {
-    const oldRuntime = runtime(scratch, 'old');
+    const oldRuntime = latest ? undefined : runtime(scratch, 'old');
     const newRuntime = runtime(scratch, 'new');
     assert.equal(newRuntime.lock, hash(readFileSync(lock)));
     const originals = Object.fromEntries(Object.entries(warehouseFiles).map(([path, contents]) => [path, Buffer.from(contents + '\n')]));
@@ -146,7 +173,7 @@ function prepare(source) {
     const revisions = {};
     for (const domain of ['warehouse', 'purchase']) {
       const sourceVersion = domain === 'warehouse' ? 'KR-22-脱敏样例-1' : erpnextCommit;
-      for (const group of ['source-only', 'old-old', 'new-rebuilt']) {
+      for (const group of latest ? ['new-rebuilt'] : ['source-only', 'old-old', 'new-rebuilt']) {
         const project = join(scratch, domain, group);
         const rules = domain === 'warehouse' ? warehouseRules(group === 'old-old')
           : (group === 'old-old' ? oldPublicRules : rebuiltPublicRules);
@@ -156,7 +183,7 @@ function prepare(source) {
         if (group === 'source-only') continue;
         const kind = group === 'old-old' ? 'old' : 'new';
         const measuresStart = performance.now();
-        book(project, rules, domain, kind === 'old' ? '1.0' : '2.0', sourceVersion);
+        book(project, rules, domain, kind === 'old' ? '1.0' : '2.0', sourceVersion, latest);
         const result = cli(join(scratch, kind), kind, project, ['knowledge', 'save']);
         assert.equal(result.output?.revision, 1, JSON.stringify(result));
         revisions[domain + '/' + group] = {
@@ -165,8 +192,10 @@ function prepare(source) {
       }
     }
     const state = {
-      scratch, node: process.version, erpnextCommit, oldToolCommit, candidateCommit,
-      oldRuntime, newRuntime, revisions, originals: Object.fromEntries(Object.entries(originals).map(([path, bytes]) => [path, hash(bytes)])),
+      scratch, node: process.version, erpnextCommit,
+      ...(latest ? { latest: true, checkout: git(root, 'rev-parse', 'HEAD').toString().trim(),
+        runtime_digest: runtimeDigest(join(scratch, 'new')) } : { oldRuntime, oldToolCommit, candidateCommit }),
+      newRuntime, revisions, originals: Object.fromEntries(Object.entries(originals).map(([path, bytes]) => [path, hash(bytes)])),
     };
     store(scratch, 'state.json', JSON.stringify(state, null, 2));
     return state;
@@ -222,12 +251,15 @@ function packet({ item, originals, lookups }) {
 }
 
 const [mode, first, second, third] = process.argv.slice(2);
-switch (mode) {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) switch (mode) {
   case 'plan':
     print(schedule(first));
     break;
   case 'prepare':
     print(prepare(first));
+    break;
+  case 'prepare-latest':
+    print(prepare(first, true));
     break;
   case 'packet': {
     const trial = schedule(second).find(item => item.id === third);
@@ -237,8 +269,10 @@ switch (mode) {
   }
   case 'audit': {
     const state = json(first);
+    if (state.latest) assert.equal(runtimeDigest(join(state.scratch, 'new')), state.runtime_digest, '最新版运行时已变化');
     assert.ok(third === undefined || third === 'first', 'audit 仅支持 first 或执行所有试次');
-    const trials = schedule(second).filter(item => third !== 'first' || item.repeat === 1);
+    const trials = schedule(second).filter(item => (!state.latest || item.group === 'new-rebuilt') &&
+      (third !== 'first' || item.repeat === 1));
     print(trials.map(trial => {
       const result = runTrial(state, trial);
       return { ...trial, domain: result.item.domain, book: result.book ?? null, lookups: result.lookups };
@@ -246,5 +280,5 @@ switch (mode) {
     break;
   }
   default:
-    throw new Error('用法：plan <种子> | prepare <ERPNext 副本> | packet <状态文件> <种子> <试次编号> | audit <状态文件> <种子> [first]');
+    throw new Error('用法：plan <种子> | prepare|prepare-latest <ERPNext 副本> | packet <状态文件> <种子> <试次编号> | audit <状态文件> <种子> [first]');
 }

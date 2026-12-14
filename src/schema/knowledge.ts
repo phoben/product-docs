@@ -15,7 +15,7 @@ type RecordData = Record<string, unknown>;
 export type KnowledgeRecord = RecordData & { id: string; kind: string; name: string; revision: number; lifecycle: string };
 export type NavigationRecord = KnowledgeRecord & {
   kind: 'feature' | 'term'; domain: string; aliases?: { name: string; confirmed: boolean }[];
-  related_ids?: string[]; references?: { relation: 'uses' | 'documents'; target: string }[];
+  related_ids?: string[]; references?: { relation: 'uses' | 'documents' | 'requires'; target: string }[];
 };
 export type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
@@ -196,8 +196,11 @@ export async function validateKnowledge(root: string, raw: unknown, options: { v
     for (const [index, id] of (record.related_ids ?? []).entries()) {
       if (!records.has(id)) report('INVALID_ENDPOINT', record.id, location + '/related_ids/' + index, '相关对象不存在：' + id);
     }
-    for (const [index, { target }] of (record.references ?? []).entries()) {
+    for (const [index, { target, relation }] of (record.references ?? []).entries()) {
       if (!records.has(target)) report('INVALID_ENDPOINT', record.id, location + '/references/' + index, '引用对象不存在：' + target);
+      else if (relation === 'requires' && claims.get(target)?.predicate.split(':')[0] !== record.domain) {
+        report('INVALID_ENDPOINT', record.id, location + '/references/' + index, '必要查询引用须指向同领域规则');
+      }
     }
   }
   workflow.validate(records, knowledgeInstant, report);
