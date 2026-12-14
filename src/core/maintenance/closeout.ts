@@ -18,6 +18,7 @@ const directory = '.product-docs/maintenance/closeout';
 const planPath = (task: string) => `${directory}/plan-${task}.json`;
 const batchPath = (id: string) => `${directory}/${id}.json`;
 const batchId = (worktree: string, task: string) => 'batch-' + digest([worktree, task]);
+const quietPath = (id: string, receipt: string) => `${directory}/quiet-${digest([id, receipt])}.json`;
 const isBatchId = (value: string) => /^batch-[a-f0-9]{64}$/.test(value);
 const blocked = (code: string) => ({ status: 'blocked' as const, code });
 const label = (value: unknown): value is string => typeof value === 'string' && value.length > 0 &&
@@ -377,7 +378,10 @@ export async function finishMaintenanceCloseout(project: string, task: string, r
       const run = await fixedRun(root, plan.run_id).catch(() => undefined);
       if (!run || digest(run.task.source_vector) !== plan.source_pin) return blocked('CLOSEOUT_SOURCE_BASELINE_MISMATCH');
       draft = await makeBatch(root, plan, development.receipt, run, reviewed);
-      if (!existing && !draft.items.length) return { status: 'quiet' as const, batch: null };
+      if (!existing && !draft.items.length) {
+        await writeJsonOnce(root, quietPath(id, development.receipt.digest), { id, receipt: development.receipt.digest });
+        return { status: 'quiet' as const, batch: null };
+      }
     } else if (!existing) return { status: 'needs_review' as const, code: 'CLOSEOUT_AUTHORIZATION_REQUIRED', batch: null };
   }
   return lockTask(root, task, async () => {
@@ -421,21 +425,77 @@ export async function decideMaintenanceCloseout(project: string, id: string, inp
   });
 }
 
+async function closeoutNames(root: string) {
+  return readdir(await canonicalProjectPath(root, directory)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+}
+
+/** 仅读取正式收尾元数据。对账、派工和额度检查由显式收尾执行。 */
+export async function* maintenanceCloseoutPending(root: string, worktree: string, hook?: 'SessionStart' | 'Stop',
+  names?: string[]): AsyncGenerator<Pick<MaintenanceCloseoutBatch, 'id' | 'task_id' | 'receipt'>> {
+  names ??= await closeoutNames(root);
+  if (!names.length) return;
+  const current = hook ? await readMaintenanceAuthorization(root) : undefined;
+  if (current && (current.status !== 'active' || current.policy.mode !== 'closeout' ||
+      !current.policy.actions.includes('read') || !current.policy.actions.includes('dispatch'))) return;
+  const isBusinessPath = await knowledgeChangeFilter(root);
+  const entries = new Set(names);
+  for (const name of names) {
+    if (!name.startsWith('plan-') || !name.endsWith('.json')) continue;
+    const task = name.slice(5, -5);
+    if (!validSubmissionId(task)) continue;
+    const id = batchId(worktree, task);
+    const hasBatch = entries.has(`${id}.json`);
+    if (hasBatch && hook !== 'SessionStart') continue;
+    const plan = await readSaved<Plan>(root, planPath(task), worktree);
+    if (!plan || plan.task_id !== task || current?.status === 'active' && !current.policy.models.includes(plan.model)) continue;
+    if (hasBatch && current?.status === 'active') {
+      const batch = await readSaved<MaintenanceCloseoutBatch>(root, batchPath(id), worktree);
+      const active = batch?.items.some(item => {
+        const materials = [...item.changes.map(change => change.path), ...Object.keys(item.evidence_pins), ...item.unresolved_paths];
+        return ['blocked', 'processing', 'awaiting_review'].includes(item.status) &&
+          item.decision !== 'deny' && item.decision !== 'defer' &&
+          (!item.request || digest(item.request.authorization) === digest(current.authorization)) &&
+          materials.length > 0 && current.policy.scopes.some(scope => scope.scope_id === item.scope_id &&
+            materials.every(path => scope.materials.includes(path)));
+      });
+      if (batch && active) yield { id, task_id: task, receipt: batch.receipt };
+      continue;
+    }
+    const development = await readDevelopmentCloseout(root, task);
+    if (development?.context_digest !== plan.context_digest || !development.receipt) continue;
+    const receipt = development.receipt;
+    if (entries.has(quietPath(id, receipt.digest).slice(directory.length + 1))) continue;
+    const paths = receipt.changes.filter(change => isBusinessPath(resolve(root, change.path))).map(change => change.path);
+    if (!paths.length || current?.status === 'active' && !plan.items.some(item => {
+      const materials = paths.filter(path => item.paths.includes(path));
+      return materials.length > 0 && current.policy.scopes.some(scope => scope.scope_id === item.scope_id &&
+        materials.every(path => scope.materials.includes(path)));
+    })) continue;
+    yield { id, task_id: task, receipt: { attempt: receipt.attempt, checkpoint: receipt.checkpoint, digest: receipt.digest } };
+  }
+}
+
 export async function readMaintenanceCloseout(project: string, id?: string) {
   const root = await canonicalProjectPath(project, '.');
   const worktree = await worktreePin(root);
   if (id !== undefined) {
     if (!isBatchId(id)) return blocked('CLOSEOUT_BATCH_INVALID');
     const batch = await readSaved<MaintenanceCloseoutBatch>(root, batchPath(id), worktree);
-    return batch ? { status: 'completed' as const, batch, delivery: delivery(batch) } : blocked('CLOSEOUT_BATCH_NOT_FOUND');
+    if (batch) return { status: 'completed' as const, batch, delivery: delivery(batch) };
+    for await (const pending of maintenanceCloseoutPending(root, worktree)) {
+      if (pending.id === id) return { status: 'recovery_pending' as const, pending };
+    }
+    return blocked('CLOSEOUT_BATCH_NOT_FOUND');
   }
-  const names = await readdir(await canonicalProjectPath(root, directory)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
+  const names = await closeoutNames(root);
   const batches = await Promise.all(names.filter(name => name.endsWith('.json') && isBatchId(name.slice(0, -5))).sort()
     .map(name => readSaved<MaintenanceCloseoutBatch>(root, `${directory}/${name}`, worktree)));
-  return { status: 'completed' as const, batches: batches.filter(batch => batch !== undefined) };
+  const recovery_pending = [];
+  for await (const pending of maintenanceCloseoutPending(root, worktree, undefined, names)) recovery_pending.push(pending);
+  return { status: 'completed' as const, batches: batches.filter(batch => batch !== undefined), recovery_pending };
 }
 
 export async function maintenanceCloseoutCommand(root: string, args: string[], confirmed: boolean,

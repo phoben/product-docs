@@ -2,11 +2,41 @@ import { appendFile, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { assertCodexHookInput } from '../adapters/hosts/hooks.ts';
+import { digest } from '../schema/knowledge.ts';
 import { handleLifecycleEvent, type LifecycleEvent } from './events.ts';
 import { documentationDirectory } from './config.ts';
 import { optionalDependencyFile } from '../dependencies/project-lock.ts';
 import { checkpointJournal } from './checkpoint.ts';
 import { canonicalProjectPath } from './paths.ts';
+import { worktreePin } from './knowledge/transaction.ts';
+
+async function maintenanceReminder(root: string, event: LifecycleEvent) {
+  if (event.stop_hook_active || (event.kind !== 'SessionStart' && event.kind !== 'Stop') ||
+      (event.kind === 'Stop' && event.origin === 'product-docs')) return;
+  const closeout = '.product-docs/maintenance/closeout';
+  const exists = (path: string) => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  if (!await exists(await canonicalProjectPath(root, closeout))) return;
+  const directory = `${closeout}/shown`;
+  const worktree = await worktreePin(root);
+  const start = `${directory}/start-${digest([worktree, event.session_id])}`;
+  if (event.kind === 'SessionStart' && await exists(await canonicalProjectPath(root, start))) return;
+  const { maintenanceCloseoutPending } = await import('./maintenance/closeout.ts');
+  for await (const pending of maintenanceCloseoutPending(root, worktree, event.kind)) {
+    const marker = event.kind === 'SessionStart' ? start : `${directory}/stop-${digest(pending)}`;
+    await mkdir(await canonicalProjectPath(root, directory), { recursive: true });
+    try {
+      // 空目录即提示记录，一次创建即可判定归属，并发回调无需等待锁。
+      await mkdir(await canonicalProjectPath(root, marker));
+      return '当前工作树有正式收尾留下的知识维护待办。首查后运行 ontowick maintenance closeout status --json，按当前授权和剩余额度接续。';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if (event.kind === 'SessionStart') return;
+  }
+}
 
 /** 只读取预先保存的检查点，不扫描代码或启动浏览器、模型和渲染器。 */
 export async function executeCodexHook(project: string, input: unknown) {
@@ -40,7 +70,8 @@ export async function executeCodexHook(project: string, input: unknown) {
   const review = event.kind === 'SessionStart' && await lstat(await canonicalProjectPath(root, '.product-docs/source-watch/events.sqlite'))
     .then(info => info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; })
     ? '若本轮涉及开发，先完成首查，再运行 ontowick review status --json 接续当前工作树的变化。' : '';
-  const message = [...reminders, pending, interrupted, review].filter(Boolean).join('\n').slice(0, 2000);
+  const maintenance = await maintenanceReminder(root, event);
+  const message = [maintenance, ...reminders, pending, interrupted, review].filter(Boolean).join('\n').slice(0, 2000);
   const output = event.kind === 'SessionStart' && message
     ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: message } }
     : message ? { continue: true, systemMessage: message } : { continue: true };
