@@ -332,6 +332,26 @@ export async function taskReviewGaps(root: string, id: string) {
 const checkpointsPath = (id: string) => area(id) + '/checkpoints';
 const numberName = (number: number) => String(number).padStart(12, '0') + '.json';
 
+/** 读取当前工作树已经固化的开发基线和正式收据，供后续维护追溯。 */
+export async function readDevelopmentCloseout(root: string, id: string) {
+  if (!validSubmissionId(id) || windowsDevice.test(id)) return;
+  const context = await readContext(root, id);
+  if (context?.scope.mode !== 'change') return;
+  const completed = (await checkpoints(root, context)).at(-1);
+  const receipt = completed?.report.status === 'completed' ? {
+    attempt: completed.attempt, checkpoint: completed.report.checkpoint, digest: seal(completed),
+    changes: completed.report.changes, checks: completed.report.checks,
+    rule_checks: completed.report.rule_verification?.rules.flatMap(rule => {
+      const plan = context.scope.rule_verification?.rules.find(candidate => candidate.id === rule.id);
+      return plan ? rule.tests.flatMap(test => test.actual === 'pass' && test.test_sha256
+        ? [{ rule_id: rule.id, paths: plan.paths, path: test.path, name: test.name, sha256: test.test_sha256 }] : []) : [];
+    }) ?? [],
+  } : undefined;
+  const ruleFiles = Object.fromEntries(context.scope.rule_verification?.rules.flatMap(rule =>
+    [...rule.paths, ...rule.tests.map(test => test.path)].map(path => [path, context.inputs.rule_baseline?.files[path] ?? null])) ?? []);
+  return { context_digest: seal(context), files: { ...context.inputs.files, ...ruleFiles }, receipt };
+}
+
 async function checkpoints(root: string, context: Context): Promise<Entry[]> {
   const directory = checkpointsPath(context.task_id);
   const path = await canonicalProjectPath(root, directory);

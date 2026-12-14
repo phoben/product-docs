@@ -209,6 +209,31 @@
 
 补查收据记录宿主的核对结果和断点。实际规则、运行证据及成品交付仍分别按查询、收尾和发布的各自条件核验。缺少其中任何一项时，在结论中保留对应待办。
 
+## 知识维护正式收尾
+
+开发开始前，确认项目启用了收尾维护并允许读取相关材料。先运行 `run create --json` 固定当前来源，再用 `context <目标> --task-id <任务编号>` 固定开发任务。这样来源登记产生的文件也在开发检查的起始版本内。将以下请求保存到 `.product-docs/inputs/maintenance-closeout.json`，运行 `maintenance closeout prepare <任务编号> --json`。每轮使用自己的任务编号和来源任务。
+
+```json
+{
+  "project_id": "warehouse",
+  "run_id": "run_00000000-0000-4000-8000-000000000001",
+  "model": "demo/economy",
+  "items": [
+    { "scope_id": "普通仓收货", "paths": ["receiving/guard.ts"], "units": 2 }
+  ]
+}
+```
+
+`project_id` 使用项目知识库的编号。`paths` 共同覆盖开发任务固定的文件。派工时逐项核对获准的范围、模型和项目相对路径。使用业务规则核验时，将会提交给查证人的测试文件也纳入该范围的可读材料。`units` 使用项目维护额度单位。需要用户决定的项可附 `decision_prompt`，说明这一项为什么需要用户确认。缺少有效授权时沿用「待复核」。
+
+代码和验证完成后，先用 `finish <任务编号> --attempt <提交编号> --json` 取得 `completed` 收据，再于交付答复前运行 `maintenance closeout finish <任务编号> --json`。没有有效变化时返回 `quiet`。正常派工项成为 `processing`。遇到缺证、对账缺口、越权或额度不足时查看对应项的 `reason`，独立项照常处理。
+
+已核对为无业务影响的整理，可写入 `.product-docs/inputs/maintenance-closeout-review.json` 的 `no_business_impact` 数组。每项包含对账返回的 `source_id`、当前 `source_version` 和来源内相对 `path`。确认只对该版本生效。
+
+同一批仅首次返回一组 `questions`。逐项展示选项的后果，拿到明确答复后把 `{ "answers": { "<项编号>": "allow" } }` 写入 `.product-docs/inputs/maintenance-decisions.json`，再运行 `maintenance closeout decide <批次编号> --yes --json`。每个询问项都用 `allow`、`deny` 或 `defer` 记录。无答复时保留待审核。
+
+用 `maintenance closeout status [批次编号] --json` 查看本工作树的历史批次。派工已登记时可看到请求编号和预留额度。发布状态以实际发布回执为准。
+
 ## Agent 任务分流
 
 用户可直接说「切换协作模式」「先暂停」「继续」「现在做到哪了」或「先帮我处理普通仓超收」。宿主在当前项目运行 `ontowick flow status --json` 找到原分流，技术参数由宿主填写。项目内各工作树单独保留清单、检查点、答复及提醒。
