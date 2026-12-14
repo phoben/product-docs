@@ -44,6 +44,8 @@
 | knowledge submit 范围 令牌 | 认领回执的 result_input | 该认领专用的调查候选 |
 | knowledge pause / knowledge resume / knowledge investigation [范围] | 无 | 暂停、接续当前计划或查阅调查记录 |
 | knowledge publish 编号 / knowledge recover 编号 resume 或 discard | 无 | 使用本工作树已评审的候选日志 |
+| knowledge review-maintenance 范围 查证回执 --yes | maintenance-scope-review.json | 项目可信审核人确认固定的独立范围审核输入 |
+| knowledge maintenance-status 查证回执 | 无 | 按当前读取授权查维护、审核和发布状态 |
 | knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | migrate plan | 无 | 只读盘点 1.0 项目，列出可沿用的编号、原文件摘要与待复核项 |
 | event | event.json | 已计算的轻量事件，不在回调内重新分析来源 |
@@ -249,6 +251,21 @@ ontowick maintenance verification candidate <回执编号> --json
 `paused` 保留原因、先前证据和剩余维护额度。接续时运行原 `run` 命令。租约过期可以接续，旧持有者的提交会被拒绝。启动一次查证占用一个本地维护单位，完成后按累计使用量结算。本地维护单位不代表服务商计费金额。请求用完预留额度时保留断点，宿主不自动替换模型。
 
 Codex 使用新建的临时 App Server 线程。当前配置含其他 MCP 工具或不满足隔离条件时停止派工。做宿主验收时可将 `ONTOWICK_CODEX_VERIFICATION_HOME` 设为已单独准备的 Codex 配置目录，必要时用 `ONTOWICK_CODEX_VERIFICATION_BIN` 指定原生可执行文件的绝对路径。Claude Code 使用限制模式及单独的临时工作目录，仅开放读取工具。查证人提交的是知识候选，独立审核和发布由后续流程执行。
+
+### 独立审核与知识发布
+
+项目可信审核人在收到查证回执后，到同一项目和工作树核对原件。先用入口、写入两路盘点归并独立问题集，并为新来源建立调查计划。调查范围默认沿用维护批次中的编号。批次使用中文编号时，在调查范围中填写 `maintenance_scope`，例如将 `stock` 对应到「普通仓收货」。然后把审核发现、2.0 知识候选、结构化回答及可用的运行观察放入 `.product-docs/inputs/maintenance-scope-review.json`。字段沿用范围调查候选的 `findings`、`knowledge`、`answers`、`observations` 和可选 `graph`。受维护的原件须用查证回执里的新版本定位。审核人的记录取自已固定的两路盘点归并，由项目可信操作者用 `--yes` 确认。
+
+```powershell
+ontowick knowledge review-maintenance stock $verificationReceipt --yes --json
+ontowick knowledge check stock --json
+ontowick knowledge publish-scope stock --json
+ontowick knowledge maintenance-status $verificationReceipt --json
+```
+
+未通过检查时，根据待办补齐输入后由可信审核人用同一回执重提。来源、工作树或授权修订发生变化时，按当前版本重新登记维护任务。关键测试必须出现在正式收尾和查证回执中。发布时使用维护批次绑定的发布授权，并在知识修订正式生效前复核固定来源。部署或角色验证尚未完成时，维护回执仍保留待查项。
+
+交付汇总可用 `knowledge maintenance-status <查证回执> --json` 读取状态。用 `project_id`、`worktree_id`、`batch_id`、`request_id` 和 `receipt_id` 关联同一事项。返回 `submitted` 表示已查证，`awaiting_review` 表示已进入独立审核流程，`blocked` 带阻断原因，`published` 带实际 `knowledge_revision`、`knowledge_digest`、`publication_receipt` 和 `current`。用 `publication_receipt` 去重，只有 `current: true` 的发布可计为当前可用。授权撤销或回执不属于当前工作树时仅返回阻断信息。
 
 ## Agent 任务分流
 

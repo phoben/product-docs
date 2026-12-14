@@ -18,6 +18,7 @@ import { readOptional, worktreePin, writeJsonOnce } from './transaction.ts';
 import type { ReviewedRecord } from './investigation-review.ts';
 import type { RelationGraph } from '../../schema/reliability.ts';
 import type { PublishedRevision } from './store.ts';
+import type { MaintenancePublication } from '../maintenance/publication.ts';
 
 type Pin = { revision: number; digest: string };
 export type CoverageReview = {
@@ -33,6 +34,7 @@ export type CoverageReview = {
     modeled: { passed: number; total: number }; verified: { passed: number; total: number } };
   reviewed_at: string;
   source_checkpoint?: { generation: string; sequence: number };
+  maintenance?: MaintenancePublication;
 };
 type ModelPin = { namespace: string; version: string; digest: string };
 export type CoverageReport = CoverageReview & { models: { core: ModelPin; domains: ModelPin[]; workflow?: ModelPin } };
@@ -242,7 +244,7 @@ export async function assessCoverage(root: string, revision: PublishedRevision, 
 }
 
 export function coverageStatus(revision: PublishedRevision, result: Awaited<ReturnType<typeof assessCoverage>>) {
-  const coverage_reports = result?.reports.filter(report => !result.stale.has(report.scope)).map(report => ({
+  const coverage_reports = result?.reports.filter(report => !result.stale.has(report.scope)).map(({ maintenance: _binding, ...report }) => ({
     ...report, knowledge_digest: revision.digest, knowledge_revision: revision.raw.revision,
   })) ?? [];
   const coverage_pending = result?.reports.flatMap(report => {

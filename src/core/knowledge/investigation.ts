@@ -9,9 +9,13 @@ import { assertCurrentReviewRoutes, pinReview, reviewCandidate, reviewInput, rev
 import { checkKnowledgeQuality, loadQualityVersion, qualityCheckPin } from './quality.ts';
 import { readOptional, validSubmissionId, worktreePin, writeJsonOnce } from './transaction.ts';
 import { assessCoverage, coverageCheckout, currentCoverage, pinCoverageReview, reviewWatch, sourceCheckpoint } from './coverage.ts';
+import { withMaintenanceCandidate } from '../maintenance/verification.ts';
+import { checkMaintenanceRun, checkTestEvidence, findMaintenanceRelease, maintenancePublication, maintenancePublicationStatus, matchesMaintenanceFindings,
+  publicationBlocked, reviewRequired, sourceChanged, unboundMaintenanceGate, type MaintenancePublication } from '../maintenance/publication.ts';
 
 type Source = { source_id: string; path: string; locator: string };
-type Candidate = { findings: unknown[]; digest: string; submitted_by: string; submitted_at: string; review?: ReviewInput };
+type Candidate = { findings: unknown[]; digest: string; submitted_by: string; submitted_at: string; review?: ReviewInput;
+  maintenance?: MaintenancePublication };
 type ReviewReport = Awaited<ReturnType<typeof reviewCandidate>>['report'];
 type Release = { status: 'published'; scope: string; plan_id: string; inventory_digest: string; questions_digest: string;
   candidate_digest: string; answer_digest: string; records: ReviewedRecord[]; sources: Record<string, string>;
@@ -19,6 +23,7 @@ type Release = { status: 'published'; scope: string; plan_id: string; inventory_
   metrics: Pick<ReviewReport, 'questions' | 'modeled' | 'verified'> };
 type Scope = {
   id: string; title: string; requires: string[]; full: boolean; attempts: number;
+  maintenance_scope?: string;
   lease?: { hash: string; host: string; expires: number; priority: boolean };
   result?: { token_hash: string; candidate: Candidate };
   review?: ReviewScope;
@@ -27,6 +32,7 @@ type Scope = {
   repaired_knowledge?: ReviewInput['knowledge'];
   repaired_graph?: NonNullable<ReviewInput['graph']>;
   question_todos?: ReviewReport['todos'];
+  maintenance_blocked?: boolean;
 };
 type Plan = {
   version: 1; id: string; worktree: string; sequence: number; run_id: string;
@@ -36,7 +42,7 @@ type Plan = {
   scopes: Scope[]; urgent: string[]; review?: ReviewBook;
   checkout?: string | null;
 };
-type Input = (name: 'investigation', optional?: boolean, root?: string) => Promise<unknown>;
+type Input = (name: 'investigation' | 'maintenance-scope-review', optional?: boolean, root?: string) => Promise<unknown>;
 
 const directory = '.product-docs/investigation';
 const filename = (sequence: number) => directory + '/' + String(sequence).padStart(16, '0') + '.json';
@@ -144,7 +150,11 @@ function addScope(value: unknown, existing: Scope[], full: boolean): Scope {
   const requires: unknown = Object.hasOwn(value, 'requires') ? value.requires : [];
   requireValue(Array.isArray(requires) && new Set(requires).size === requires.length &&
     requires.every(id => existing.some(scope => scope.id === id)), '前置范围须事先登记且不能重复');
-  return { id: value.id, title: value.title, requires, full, attempts: 0 };
+  const maintenance = value.maintenance_scope;
+  requireValue(maintenance === undefined || isText(maintenance) && maintenance === maintenance.trim(),
+    '维护范围编号须与批次中的业务范围一致');
+  return { id: value.id, title: value.title, requires, full, attempts: 0,
+    ...(maintenance === undefined ? {} : { maintenance_scope: maintenance }) };
 }
 
 function scopeById(plan: Plan, id: string) {
@@ -252,6 +262,9 @@ async function create(root: string, raw: unknown, previous?: Plan) {
     requireValue(!raw.scopes.some(scope => Object.hasOwn(scope, 'target_keys') || Object.hasOwn(scope, 'pending_clues') ||
       Object.hasOwn(scope, 'operations')), '审核范围须固定能力问题集修订');
   }
+  const maintenanceScopes = scopes.map(scope => scope.maintenance_scope ?? scope.id);
+  requireValue(new Set(maintenanceScopes).size === scopes.length &&
+    (review?.independent || scopes.every(scope => !scope.maintenance_scope)), '维护范围须唯一对应独立审核清单中的一个调查范围');
   const checkout = review?.independent ? await coverageCheckout(root) : undefined;
   const existingRelease = previous?.review?.independent && await restoreScopeReleases(root, previous, base);
   const samePins = previous && previous.run_id === raw.run_id && (previous.knowledge === knowledge || existingRelease) &&
@@ -259,8 +272,10 @@ async function create(root: string, raw: unknown, previous?: Plan) {
     previous.inventory.digest === inventory.digest;
   if (samePins && previous.max_items === raw.max_items && previous.lease_seconds === raw.lease_seconds &&
     digest(previous.review ?? null) === digest(review ?? null) &&
-    digest(previous.scopes.filter(scope => scope.full).map(({ id, title, requires, review }) => ({ id, title, requires, review: review ?? null }))) ===
-    digest(scopes.map(({ id, title, requires, review }) => ({ id, title, requires, review: review ?? null })))) {
+    digest(previous.scopes.filter(scope => scope.full).map(({ id, title, requires, review, maintenance_scope }) =>
+      ({ id, title, requires, review: review ?? null, maintenance_scope: maintenance_scope ?? null }))) ===
+    digest(scopes.map(({ id, title, requires, review, maintenance_scope }) =>
+      ({ id, title, requires, review: review ?? null, maintenance_scope: maintenance_scope ?? null })))) {
     return { reply: { status: 'existing', ...report(previous, Date.now()) } };
   }
   if (previous && previous.scopes.some(scope => previous.review ? !scope.release : !scope.result)) {
@@ -280,8 +295,54 @@ async function create(root: string, raw: unknown, previous?: Plan) {
 export async function investigate(root: string, args: string[], input: Input) {
   const [command, target, token] = args;
   const counts: Record<string, number[]> = { create: [1], prioritize: [1], pause: [1], resume: [1],
-    claim: [2], renew: [3], submit: [3], investigation: [1, 2], check: [2], retry: [3], 'publish-scope': [2], released: [2] };
+    claim: [2], renew: [3], submit: [3], investigation: [1, 2], check: [2], retry: [3], 'publish-scope': [2], released: [2],
+    'review-maintenance': [3], 'maintenance-status': [2] };
   requireValue(counts[command]?.includes(args.length), '领域调查命令参数不完整或包含多余参数');
+  if (command === 'maintenance-status') return maintenancePublicationStatus(root, target, async candidate => {
+    const plan = await load(root);
+    const scope = plan?.scopes.find(scope => (scope.maintenance_scope ?? scope.id) === candidate.scope_id &&
+      scope.result?.candidate.maintenance?.receipt_id === candidate.receipt_id);
+    return !scope ? 'submitted' : plan?.paused || scope.maintenance_blocked ? 'blocked' : 'awaiting_review';
+  });
+  if (command === 'review-maintenance') {
+    const raw = await input('maintenance-scope-review', false, root);
+    return withMaintenanceCandidate(root, token, 'read', async ({ candidate, required_tests, sourceCurrent }) => mutate(root, async plan => {
+      const reject = (result: ReturnType<typeof publicationBlocked>) => ({ reply: { ...result, scope: target } });
+      const scope = plan?.scopes.find(scope => scope.id === target);
+      if (!plan?.review?.independent || !scope?.review || plan.paused) return reject(reviewRequired());
+      if (candidate.scope_id !== (scope.maintenance_scope ?? scope.id) || candidate.worktree_id !== plan.worktree || !object(raw) ||
+          !object(raw.knowledge) || raw.knowledge.project_id !== candidate.project_id) return reject(
+        publicationBlocked('MAINTENANCE_SCOPE_MISMATCH', '核对查证回执、工作树、审核范围和知识项目编号'));
+      if (!await sourceCurrent()) return reject(sourceChanged());
+      const { run } = await recheck(root, plan);
+      if (!checkMaintenanceRun(candidate, run)) return reject(sourceChanged());
+      const missingTests = checkTestEvidence(candidate, required_tests);
+      if (missingTests) return reject(missingTests);
+      const review = reviewInput(raw);
+      const findings = candidateFindings(run, raw, true);
+      if (!matchesMaintenanceFindings(candidate, run, findings)) return reject(
+        publicationBlocked('MAINTENANCE_CITATION_MISSING', '用查证回执定位变更后的固定原件，并在审核发现中引用该原文'));
+      const book = await readInventory(root, 'candidates', plan.inventory.scope);
+      if (!isText(book.reviewer) || candidate.calls.some(call => [call.session_id, call.model, call.host].includes(book.reviewer as string))) return reject(
+        publicationBlocked('MAINTENANCE_REVIEWER_NOT_INDEPENDENT', '由独立审核人归并固定的入口和写入两路调查后重新审核'));
+      const maintenance = maintenancePublication(candidate);
+      const sha = digest({ maintenance, review: raw });
+      const reply = { status: 'candidate_submitted', scope: target, candidate_digest: sha, ...maintenance };
+      if (scope.result?.candidate.digest === sha) return { reply };
+      if (scope.release || scope.result && scope.result.candidate.maintenance?.receipt_id !== token) return reject(
+        publicationBlocked('MAINTENANCE_REVIEW_ALREADY_BOUND', '已有范围候选或正式发布，请核对已有关联及修订'));
+      scope.result = { token_hash: digest(token), candidate: { findings, digest: sha, review, maintenance,
+        submitted_by: book.reviewer, submitted_at: new Date().toISOString() } };
+      delete scope.lease;
+      delete scope.question_todos;
+      delete scope.maintenance_blocked;
+      if (plan.urgent.includes(scope.id)) {
+        plan.urgent = plan.urgent.filter(id => id !== scope.id);
+        plan.full_due = true;
+      }
+      return { plan, reply };
+    }));
+  }
   const raw = ['create', 'prioritize', 'retry'].includes(command) ? await input('investigation', false, root) : undefined;
   return mutate(root, async plan => {
     if (command === 'create') return create(root, raw, plan);
@@ -291,6 +352,9 @@ export async function investigate(root: string, args: string[], input: Input) {
     if (command === 'investigation') {
       if (plan.review?.independent) await restoreScopeReleases(root, plan, await knowledgeSnapshot(root));
       const scope = target ? scopeById(plan, target) : undefined;
+      const receipt = scope?.result?.candidate.maintenance?.receipt_id;
+      if (receipt) return { reply: await maintenancePublicationStatus(root, receipt, async () =>
+        plan.paused || scope.maintenance_blocked ? 'blocked' : 'awaiting_review') };
       return { reply: { ...reply('recorded'), ...(scope?.result ? { candidate: scope.result.candidate } : {}),
         ...(scope?.corrected_answers ? { corrected_answers: scope.corrected_answers } : {}),
         ...(scope?.question_todos ? { question_todos: scope.question_todos } : {}),
@@ -301,6 +365,21 @@ export async function investigate(root: string, args: string[], input: Input) {
       plan.paused = true;
       for (const scope of plan.scopes) delete scope.lease;
       return { plan, reply: reply('paused') };
+    }
+    const scoped = plan.scopes.find(scope => scope.id === target);
+    const maintenance = scoped?.result?.candidate.maintenance;
+    let maintenancePending: string[] = [];
+    if (maintenance && ['check', 'retry', 'publish-scope', 'released'].includes(command)) {
+      const gate = await withMaintenanceCandidate(root, maintenance.receipt_id, 'read', async ({ candidate, required_tests, sourceCurrent }) =>
+        !await sourceCurrent() ? sourceChanged() : checkTestEvidence(candidate, required_tests) ??
+          { status: 'allowed' as const, pending: candidate.result.pending });
+      if (gate.status !== 'allowed') return { reply: { ...gate, scope: target } };
+      maintenancePending = gate.pending;
+      if (command === 'retry') return { reply: publicationBlocked('MAINTENANCE_REVIEW_REQUIRES_NEW_INPUT',
+        '由独立审核人补齐审核输入，并用同一查证回执重新提交审核') };
+    } else if (['check', 'publish-scope', 'submit'].includes(command)) {
+      const gate = await unboundMaintenanceGate(root, scoped?.maintenance_scope ?? target, (await knowledgeSnapshot(root))?.raw.project_id);
+      if (gate || scoped?.maintenance_scope) return { reply: { ...(gate ?? reviewRequired()), scope: target } };
     }
     const { run, base } = await recheck(root, plan);
     now = Date.now();
@@ -424,13 +503,17 @@ export async function investigate(root: string, args: string[], input: Input) {
         return { plan, reply: { status: 'retried', scope: target, question_id: token,
           answer_digest: attemptDigest(scope.corrected_answers), ...updated.review.report } };
       }
-      const todosChanged = digest(scope.question_todos ?? null) !== digest(checked.report.todos);
+      const reviewBlocked = maintenance ? !quality.receipt || plan.paused : undefined;
+      const todosChanged = digest(scope.question_todos ?? null) !== digest(checked.report.todos) ||
+        scope.maintenance_blocked !== reviewBlocked;
       scope.question_todos = checked.report.todos;
+      if (reviewBlocked !== undefined) scope.maintenance_blocked = reviewBlocked;
       if (command === 'check' || !quality.receipt || plan.paused) return { ...(todosChanged ? { plan } : {}),
         reply: { status: quality.receipt && !plan.paused ? 'ready' : 'blocked', scope: target, dependencies,
           review_dependencies: checked.outdated, paused: plan.paused,
-          unknown_findings: unknown, answer_digest: answerDigest, quality, ...checked.report } };
-      if (scope.release?.quality?.receipt === quality.receipt) return { reply: plan.review.independent
+          unknown_findings: unknown, answer_digest: answerDigest, quality, ...checked.report,
+          ...(maintenance ? { pending_checks: maintenancePending } : {}) } };
+      if (!maintenance && scope.release?.quality?.receipt === quality.receipt) return { reply: plan.review.independent
         ? { ...scope.release, knowledge_digest: base?.digest, knowledge_revision: base?.raw.revision }
         : scope.release };
       await recheck(root, plan);
@@ -450,13 +533,18 @@ export async function investigate(root: string, args: string[], input: Input) {
           source_checkpoint: checkpoint,
           quality: { check_set: quality.check_set, receipt: quality.receipt },
           applicable: targets.target_keys, verified: targets.target_keys,
-          unresolved: checked.report.observations.filter(item => !item.passed).map(item =>
-            ({ id: item.id, code: item.code ?? 'OBSERVATION_UNVERIFIED' })),
+          unresolved: [
+            ...checked.report.observations.filter(item => !item.passed).map(item =>
+              ({ id: item.id, code: item.code ?? 'OBSERVATION_UNVERIFIED' })),
+            ...maintenancePending.map(item => ({ id: digest(item), code: 'MAINTENANCE_VERIFICATION_PENDING' })),
+          ],
+          ...(maintenance ? { maintenance } : {}),
           ...(checked.graph ? { graph: checked.graph } : {}),
           requires: Object.fromEntries([...related].map(id => [id, scopeById(plan, id).release!.quality!.receipt])),
           metrics: { questions, modeled, verified },
         });
-        const result = await publishReviewedScope(root, base, input.knowledge as unknown as ProjectData, pinned, async () => {
+        const publish = (verifySource?: () => Promise<boolean>) => publishReviewedScope(root, base,
+          input.knowledge as unknown as ProjectData, pinned, async () => {
           const latest = await load(root);
           const saved = latest?.scopes.find(item => item.id === target);
           requireValue(latest?.id === plan.id && !latest.paused && saved?.result?.candidate.digest === candidate.digest &&
@@ -468,9 +556,23 @@ export async function investigate(root: string, args: string[], input: Input) {
             '来源检查点已变化，请重新对账并审核');
           requireValue((current.base?.digest ?? null) === (base?.digest ?? null), '有效知识修订已变化，请读回后重新发布');
           requireValue((await qualityCheckPin(root, 'delivery')).digest === quality.check_set.digest, '检查集版本已变化，请重新审核');
+          if (verifySource && !await verifySource()) throw new Error(sourceChanged().follow_up);
         });
+        const result = maintenance
+          ? await withMaintenanceCandidate(root, maintenance.receipt_id, 'publish', async ({ candidate, required_tests, sourceCurrent }) => {
+            if (!await sourceCurrent() || !checkMaintenanceRun(candidate, run)) return sourceChanged();
+            const missingTests = checkTestEvidence(candidate, required_tests);
+            if (missingTests) return missingTests;
+            const existing = await findMaintenanceRelease(root, maintenance);
+            if (existing.failure) return existing.failure;
+            if (existing.report) return { digest: existing.revision.digest, revision: existing.revision.raw.revision,
+              coverage_report: existing.report };
+            return publish(sourceCurrent);
+          })
+          : await publish();
         return { reply: 'digest' in result ? { ...result.coverage_report, knowledge_digest: result.digest,
-          knowledge_revision: result.revision } : { ...result, scope: target } };
+          knowledge_revision: result.revision, ...(maintenance ? { publication_receipt: result.coverage_report.quality.receipt } : {}) }
+          : { ...result, scope: target } };
       }
       const release: Release = { status: 'published', scope: target, plan_id: plan.id, inventory_digest: plan.inventory.digest,
         questions_digest: plan.review.digest, candidate_digest: candidate.digest, answer_digest: answerDigest,

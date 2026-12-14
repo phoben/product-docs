@@ -134,16 +134,34 @@ export async function readMaintenanceVerification(project: string, batchId: stri
 }
 
 export async function readMaintenanceCandidate(project: string, receipt: string) {
+  return withMaintenanceCandidate(project, receipt, 'read', ({ candidate }) => ({ status: 'submitted' as const, candidate }));
+}
+
+type CandidateAccess = {
+  candidate: MaintenanceCandidate;
+  required_tests: string[];
+  sourceCurrent: () => Promise<boolean>;
+};
+
+// 发布回调与撤权共用一把锁，来源仍须在正式切换前再次复核。
+export async function withMaintenanceCandidate<T>(project: string, receipt: string, action: 'read' | 'publish',
+  use: (binding: CandidateAccess) => T | Promise<T>) {
   if (!receiptPattern.test(receipt)) return blocked('VERIFICATION_RECEIPT_INVALID');
   const root = await canonicalProjectPath(project, '.');
   const saved = await loadState(root, receipt);
   if (!saved) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
   const job = await lookup(root, saved.batch_id, saved.request_id);
   if (!job || job.receipt !== receipt || job.batch.worktree_id !== saved.worktree_id) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
-  const access = await withMaintenanceAuthorization(root, { ...job.access, action: 'read' }, async () => {
+  const access = await withMaintenanceAuthorization(root, { ...job.access, action }, async () => {
     const state = await readState(job);
-    return state?.settled && state.candidate ? { status: 'submitted' as const, candidate: state.candidate }
-      : blocked('VERIFICATION_RECEIPT_NOT_FOUND');
+    if (!state?.settled || !state.candidate) return blocked('VERIFICATION_RECEIPT_NOT_FOUND');
+    const candidate = state.candidate;
+    return use({ candidate, required_tests: job.item.test_evidence, sourceCurrent: async () => {
+      const currentJob = await lookup(root, job.batch.id, job.requestId);
+      if (currentJob?.fingerprint !== job.fingerprint) return false;
+      const current = await fixedSource(job);
+      return !!current && current.git_head === candidate.source.git_head && current.git_ref === candidate.source.git_ref;
+    } });
   });
   return access.status === 'allowed' ? access.value : blocked(access.reason);
 }

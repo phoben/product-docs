@@ -81,6 +81,7 @@ export async function run(args: string[]) {
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
+      '维护候选：knowledge review-maintenance <范围> <查证回执> --yes | knowledge maintenance-status <查证回执>',
       '证据模式：knowledge evidence-mode 查看当前协议及模式。',
       '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
@@ -118,7 +119,7 @@ export async function run(args: string[]) {
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: ['--artifacts'], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
-      knowledge: ['--valid-at', '--known-at', '--conditions'], maintenance: ['--yes'],
+      knowledge: ['--valid-at', '--known-at', '--conditions', '--yes'], maintenance: ['--yes'],
       overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
@@ -340,11 +341,14 @@ export async function run(args: string[]) {
       }
       case 'knowledge': {
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
-        if (rest[0] !== 'replay') assertFlags([]);
+        if (rest[0] !== 'replay') assertFlags(rest[0] === 'review-maintenance' ? ['--yes'] : []);
+        else assertFlags(['--valid-at', '--known-at', '--conditions']);
+        if (rest[0] === 'review-maintenance' && !used.has('--yes')) throw new Error('请由可信审核人核对固定审核输入，并使用 --yes 确认。');
         if (rest[0] === 'evidence-mode' && rest.length === 1) {
           const { evidenceCapabilities } = await import('../core/orchestration/evidence-mode.ts');
           result = evidenceCapabilities();
-        } else if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
+        } else if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released',
+          'review-maintenance', 'maintenance-status'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
           const { investigate } = await import('../core/knowledge/investigation.ts');
           result = await investigate(root, rest, readInput);
         } else if (rest[0] === 'replay' && (rest.length === 2 || rest.length === 3)) {
