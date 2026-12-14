@@ -465,6 +465,14 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 
 授权文件由宿主保管，通过原子替换更新。`subject` 和 `permissionVersion` 标识调用身份及授予版本。`records` 登记可见的对象和修订，`delivery` 进一步限定交付用途。`checkReports` 按 `id` 和 `bundleDigest` 登记可读的范围报告。`taskContexts` 按任务 `id` 和输入文件的 `sha256` 登记可读的分题任务。改写任务后需要更新文件摘要。`evaluationAuthority` 由独立评测发布方提供。CLI 文件中还需包含 `cursor_secret`，取值为宿主生成的 32 字节随机密钥的十六进制形式。MCP 文件模式用连接密钥。分页时使用原入口和授权，撤权后从第一页重查。只有本机文件维护者才使用所有者模式。CLI 授权变量只作用于上述 `context`，宿主负责约束受限角色可调用的命令和文件权限。
 
+### 在交付答复中显示知识贡献
+
+在 `product-docs.config.json` 设置 `delivery_summary`。`helpful`（默认）在有据可用或仍有待办时展示一至两行，`risks` 仅提示待核实事项，`off` 关闭附加摘要。关闭后仍把影响判断的证据缺口写进主答复。
+
+Codex 和 Claude Code 可在已配置授权 MCP 的会话中调用 `ontowick_context`，再于发出正式答复前用同一连接和原有的 `taskId`、`goal` 调用 `ontowick_delivery_summary`。只展示非空的 `summary`，并把有内容的 `required_gap` 写进主答复。需要核对某项统计时，再调用 `ontowick_delivery_details` 查看当前仍获授权的回执及引用。每轮会话使用自己的连接。服务端固定授权和项目，分题回执保留在连接内存中。普通工具调用只提交任务编号和目标。采用数由持有真实终稿引用或开发收尾回执的受信宿主通过 SDK 提供。
+
+宿主即使关闭 Hook，也可以用此路径正常交付。只用 CLI 临时查询或本机所有者模式时，在主答复中直接交代证据缺口。SDK 接入流程和用量字段见 [SDK 查询](SDK查询.md#在正常交付时生成摘要)。
+
 受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
 
 旧授权格式适用于尚未启用范围审核或可信回执的老项目。回退时保留第二版授权、知识修订、评测和待办，旧版程序不会读取第二版授权。如果宿主没有发现分题能力，应显示能力缺失，并重新核对所需依据。恢复新版后重新检查当前授权、评测和材料，再继续交付。此前已经交出的离线副本由交付方管理，撤权在再次查询、预览或发布时生效。

@@ -99,10 +99,12 @@ export function needsEvidenceReview(confidence?: QuestionConfidence) {
 }
 
 export type TaskContextRequest = TaskBudget & { taskId: string; goal: string; requireEvidenceMode?: 'strict' };
+type AuthorizedContextOptions = { captureProject: (projectId: string) => void; includeDevelopmentTasks: boolean };
 
-export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor, requireEvidenceMode }: TaskContextRequest, host?: QueryHost) {
+export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor, requireEvidenceMode }: TaskContextRequest, host?: QueryHost,
+  capture?: AuthorizedContextOptions) {
   if (requireEvidenceMode !== undefined && (requireEvidenceMode !== 'strict' || evidenceMode() !== 'strict')) return evidenceCapabilityRequired;
-  return readQuestionContext(root, taskId, goal, host, { maxTokens, cursor }, Boolean(host));
+  return readQuestionContext(root, taskId, goal, host, { maxTokens, cursor }, Boolean(host), capture);
 }
 
 export function readAuthorizedTaskContext(root: string, id: string, goal: string, authorization: QueryHost, budget?: TaskBudget) {
@@ -113,7 +115,7 @@ export function readAuthorizedTaskContext(root: string, id: string, goal: string
 }
 
 async function readQuestionContext(root: string, id: string, goal: string, authorization?: QueryHost, budget?: TaskBudget,
-  requireInputGrant = false) {
+  requireInputGrant = false, capture?: AuthorizedContextOptions) {
   try {
     // 授权由宿主核发。本次读取不接触本地任务收据或安装恢复逻辑。
     requireTask(validSubmissionId(id) && !windowsDevice.test(id), 'TASK_ID_INVALID', '无效的任务编号');
@@ -136,7 +138,8 @@ async function readQuestionContext(root: string, id: string, goal: string, autho
       raw = await readJson(root, path);
     }
     const { scope } = scopeRequest(id, goal, raw);
-    requireTask(scope.mode === 'read' && scope.questions, 'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
+    requireTask(scope.questions && (scope.mode === 'read' || requireInputGrant && capture?.includeDevelopmentTasks),
+      'TASK_QUESTIONS_INVALID', '请提供只读分题任务');
     const currentPin = () => host ? knowledgePin(root).catch(() => null) : knowledgePin(root);
     const pin = await currentPin();
     const result = budget ? await pageQuestions(root, id, scope.goal, scope.questions, pin, budget, host, scope.host) : undefined;
@@ -146,6 +149,7 @@ async function readQuestionContext(root: string, id: string, goal: string, autho
     }
     if (requireInputGrant && await pinnedInput() === undefined) return unavailable();
     if (questions?.every(question => question.code === evidenceCapabilityRequired.code)) return evidenceCapabilityRequired;
+    if (requireInputGrant && pin) capture?.captureProject(pin.project_id);
     const mode = evidenceMode();
     return result ?? { status: mode !== 'observe' && mode !== 'rollback' && questions?.every(question => question.status === 'hit' && !question.coverage?.code &&
       !needsEvidenceReview(question.confidence))
