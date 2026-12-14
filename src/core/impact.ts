@@ -6,9 +6,9 @@ import { changedManifestPaths, distinctStagedManifest } from '../adapters/source
 import { sourceContentStore } from './source-content.ts';
 import { readRun } from './runs.ts';
 import { validatePackage, type EntityRecord } from '../schema/index.ts';
-import { documentationDirectory, sourceSettings } from './config.ts';
+import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
 import { relative, sep, isAbsolute } from 'node:path';
-import { canonicalProjectPath } from './paths.ts';
+import { canonicalPath, canonicalProjectPath } from './paths.ts';
 
 export interface FileChange {
   kind: 'added' | 'modified' | 'deleted' | 'renamed';
@@ -189,6 +189,7 @@ async function safeDirectory(root: string, parts: string[]) {
 }
 
 export async function createImpact(root: string, options: { fromRun: string; toRun?: string; source?: string; packageDirectory?: string }) {
+  root = await canonicalPath(root);
   const baseline = await readRun(root, options.fromRun);
   const before = baseline.sources ?? [baseline.source];
   if (before.length > 1 && options.source) throw new Error('多来源比较请保留完整来源集合，使用 --to-run 指定新任务');
@@ -200,7 +201,8 @@ export async function createImpact(root: string, options: { fromRun: string; toR
     targets = await Promise.all(before.map(source => {
       const path = options.source ? resolve(root, options.source) : source.root;
       return captureLocalSource(path, source.source_id, source.rules_version === '3'
-        ? { excludeDirectories: [currentPackage], includeDirectories: settings.find(item => item.path === path)?.includeDirectories }
+        ? { excludeDirectories: [currentPackage, ...knowledgeRevisionDirectories(root)],
+          includeDirectories: settings.find(item => item.path === path)?.includeDirectories }
         : source.scan_rules ? { scanRules: source.scan_rules } : { excludeDirectories: [baseline.task.known_package] });
     }));
   }

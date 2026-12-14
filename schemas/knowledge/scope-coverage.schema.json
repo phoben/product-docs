@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:ontowick:knowledge:scope-coverage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["knowledge_digest", "body"],
+  "properties": {
+    "knowledge_digest": { "$ref": "#/$defs/digest" },
+    "body": {
+      "type": "object", "additionalProperties": false, "required": ["version", "worktree", "checkout", "reports"],
+      "properties": {
+        "version": { "const": 1 },
+        "worktree": { "$ref": "#/$defs/digest" },
+        "checkout": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/digest" }] },
+        "reports": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/report" } }
+      }
+    }
+  },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "text": { "type": "string", "minLength": 1 },
+    "keys": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "pin": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "digest"],
+      "properties": { "revision": { "$ref": "#/$defs/revision" }, "digest": { "$ref": "#/$defs/digest" } }
+    },
+    "report": {
+      "type": "object",
+      "required": ["status", "scope", "plan_id", "run_id", "inventory_scope", "inventory", "inventory_digest", "questions_digest",
+        "candidate_digest", "answer_digest", "records", "sources", "source_vector", "quality", "applicable", "verified", "unresolved",
+        "requires", "metrics", "reviewed_at", "models"],
+      "properties": {
+        "status": { "const": "published" },
+        "scope": { "$ref": "#/$defs/text" },
+        "plan_id": { "$ref": "#/$defs/text" },
+        "run_id": { "$ref": "#/$defs/text" },
+        "inventory_scope": { "$ref": "#/$defs/text" },
+        "inventory": {
+          "type": "object", "additionalProperties": false, "required": ["candidates", "expected", "questions"],
+          "properties": {
+            "candidates": { "$ref": "#/$defs/pin" },
+            "expected": { "$ref": "#/$defs/pin" },
+            "questions": { "$ref": "#/$defs/pin" }
+          }
+        },
+        "inventory_digest": { "$ref": "#/$defs/digest" },
+        "questions_digest": { "$ref": "#/$defs/digest" },
+        "candidate_digest": { "$ref": "#/$defs/digest" },
+        "answer_digest": { "$ref": "#/$defs/digest" },
+        "records": {
+          "type": "array", "minItems": 1, "items": {
+            "type": "object", "required": ["id", "revision", "digest"],
+            "properties": {
+              "id": { "$ref": "#/$defs/text" },
+              "revision": { "$ref": "#/$defs/revision" },
+              "digest": { "$ref": "#/$defs/digest" }
+            }
+          }
+        },
+        "sources": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/text" } },
+        "source_vector": { "type": "array", "minItems": 1, "items": { "type": "object" } },
+        "quality": {
+          "type": "object", "required": ["receipt", "check_set"],
+          "properties": {
+            "receipt": { "$ref": "#/$defs/digest" },
+            "check_set": {
+              "type": "object", "required": ["version", "stage", "digest"],
+              "properties": {
+                "version": { "$ref": "#/$defs/text" },
+                "stage": { "const": "delivery" },
+                "digest": { "$ref": "#/$defs/digest" }
+              }
+            }
+          }
+        },
+        "applicable": { "$ref": "#/$defs/keys" },
+        "verified": { "$ref": "#/$defs/keys" },
+        "unresolved": {
+          "type": "array", "items": {
+            "type": "object", "required": ["id", "code"],
+            "properties": { "id": { "$ref": "#/$defs/text" }, "code": { "$ref": "#/$defs/text" } }
+          }
+        },
+        "graph": { "type": "object" },
+        "requires": { "type": "object", "additionalProperties": { "$ref": "#/$defs/digest" } },
+        "metrics": { "type": "object", "required": ["questions", "modeled", "verified"] },
+        "reviewed_at": { "$ref": "#/$defs/text" },
+        "source_checkpoint": {
+          "type": "object", "additionalProperties": false, "required": ["generation", "sequence"],
+          "properties": { "generation": { "$ref": "#/$defs/text" }, "sequence": { "type": "integer", "minimum": 0 } }
+        },
+        "models": { "type": "object", "required": ["core", "domains"] }
+      }
+    }
+  }
+}

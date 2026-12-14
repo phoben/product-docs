@@ -1,8 +1,11 @@
-import { realpath, stat } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { packageVersion } from '../hosts/discovery.ts';
-import { queryTool, queryToolResult, startupPolicy } from './query.ts';
+import { contextTool, contextToolResult, queryTool, queryToolResult } from './query.ts';
+import { fileQueryPolicy, startupPolicy } from '../../core/query/policy.ts';
+import { digest } from '../../schema/knowledge.ts';
 
 const versions = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -11,20 +14,28 @@ const object = (value: unknown): value is Record<string, unknown> =>
 export async function serveMcp(args: string[]) {
   const [flag, project, mode] = args;
   const policy = process.env.ONTOWICK_MCP_POLICY;
+  const policyFile = process.env.ONTOWICK_QUERY_POLICY_FILE;
   const owner = mode === '--local-owner';
-  let root, host, version;
+  const connectionKey = randomBytes(32);
+  let root, host, version, directory, subject;
   try {
     if (flag !== '--project' || !project || !isAbsolute(project) || args.length !== (owner ? 3 : 2) ||
-        owner === (policy !== undefined)) throw new Error();
+        [owner, policy !== undefined, policyFile !== undefined].filter(Boolean).length !== 1) throw new Error();
     root = await realpath(project);
-    if (!(await stat(root)).isDirectory()) throw new Error();
+    directory = await lstat(root, { bigint: true });
+    if (!directory.isDirectory()) throw new Error();
     host = policy === undefined ? undefined : startupPolicy(policy);
+    if (policyFile !== undefined) subject = (await fileQueryPolicy(root, policyFile, connectionKey)).subject;
     version = (await packageVersion()).version;
   } catch {
-    process.stderr.write('启动 MCP 须指定有效的 --project 绝对路径，并选择 --local-owner 或配置 ONTOWICK_MCP_POLICY。\n');
+    process.stderr.write('启动 MCP 须指定有效的 --project 绝对路径，并选择本机所有者或一种宿主授权。\n');
     process.exitCode = 1;
     return;
   }
+  const sameDirectory = async () => {
+    const current = await lstat(root, { bigint: true });
+    return current.isDirectory() && current.dev === directory.dev && current.ino === directory.ino;
+  };
 
   let phase: 'initial' | 'awaiting' | 'ready' = 'initial';
   const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -57,10 +68,21 @@ export async function serveMcp(args: string[]) {
       respond({ protocolVersion: versions.has(params.protocolVersion) ? params.protocolVersion : '2025-11-25',
         capabilities: { tools: {} }, serverInfo: { name: 'ontowick', version } });
     } else if (phase !== 'ready') fail(-32002, 'MCP 连接尚未完成初始化');
-    else if (method === 'tools/list') respond({ tools: [queryTool] });
+    else if (method === 'tools/list') respond({ tools: [queryTool, contextTool] });
     else if (method === 'tools/call') {
-      if (!object(params) || params.name !== queryTool.name) { fail(-32602, '未知的 MCP 工具'); continue; }
-      const operation = queryToolResult(root, params.arguments ?? {}, host)
+      const tool = object(params) && (params.name === queryTool.name ? queryToolResult
+        : params.name === contextTool.name ? contextToolResult : undefined);
+      if (!tool || !object(params)) { fail(-32602, '未知的 MCP 工具'); continue; }
+      const requestArgs = params.arguments ?? {};
+      const operation = (async () => {
+        if (!await sameDirectory()) throw new Error();
+        const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
+        if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
+        const result = await tool(root, requestArgs, authorization);
+        if (!await sameDirectory() || policyFile !== undefined &&
+            digest(authorization) !== digest(await fileQueryPolicy(root, policyFile, connectionKey))) throw new Error();
+        return result;
+      })()
         .then(result => { respond(result); }, () => { fail(-32603, '无法执行本机查询'); });
       pending.add(operation);
       void operation.finally(() => pending.delete(operation));

@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "baseline": {
+    "project_id": "project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9",
+    "revision": 1,
+    "digest": "0aa6be2d4f4b392dfe0a77aa5a1c3dae7f3803d8c33e8efcd5ea8ad7a6661fe7"
+  },
+  "risks": [
+    {
+      "id": "inventory-write",
+      "severity": "high",
+      "name": "写入库存"
+    }
+  ],
+  "phases": [
+    {
+      "id": "confirm",
+      "scope": "ordinary-receipt",
+      "domain": "wms",
+      "name": "确认入库"
+    },
+    {
+      "id": "persist",
+      "scope": "ordinary-receipt",
+      "domain": "wms",
+      "name": "写入库存"
+    }
+  ],
+  "checks": [
+    {
+      "id": "confirm-limit",
+      "name": "整单确认时核对累计超收上限",
+      "phase": "confirm",
+      "action": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "risk": "inventory-write",
+      "template_version": "1",
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": {
+          "mode": "any"
+        }
+      },
+      "evidence_types": [
+        "implemented"
+      ],
+      "leads": [
+        {
+          "id": "evidence_103aac56-8303-4128-adca-d1c19861c864",
+          "revision": 1
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "id": "confirm-before-persist",
+      "type": "phase_successor",
+      "from": "confirm",
+      "to": "persist",
+      "revision": 1,
+      "conditions": {},
+      "evidence": [
+        "evidence_103aac56-8303-4128-adca-d1c19861c864"
+      ]
+    },
+    {
+      "id": "limit-rule",
+      "type": "checks_rule",
+      "from": "confirm-limit",
+      "to": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f",
+      "revision": 1,
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": {
+          "mode": "any"
+        }
+      },
+      "evidence": [
+        "evidence_103aac56-8303-4128-adca-d1c19861c864"
+      ]
+    }
+  ],
+  "scope_reports": [
+    {
+      "version": 1,
+      "id": "receipt-development",
+      "revision": 1,
+      "baseline": {
+        "project_id": "project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9",
+        "revision": 1,
+        "digest": "0aa6be2d4f4b392dfe0a77aa5a1c3dae7f3803d8c33e8efcd5ea8ad7a6661fe7"
+      },
+      "scope": {
+        "id": "ordinary-receipt",
+        "domain": "wms",
+        "domain_model": {
+          "version": "1.2",
+          "digest": "aa0e909edf8eb4a0428c48c4b5f094abfef3721fed072eafce05cbf8c6508f34"
+        },
+        "risk": "inventory-write",
+        "purpose": "development",
+        "template_version": "1",
+        "judge_version": "1",
+        "retrieval_version": "1"
+      },
+      "inventory": {
+        "independence": "unknown",
+        "questions": {
+          "version": "1",
+          "digest": "1970c585426448f8792bf3f27be063c4f74e3195b468d5639a011ab3afc35967"
+        }
+      },
+      "reviewed_at": "2026-12-05T09:00:00+08:00",
+      "sources": [
+        {
+          "id": "evidence_103aac56-8303-4128-adca-d1c19861c864",
+          "revision": 1,
+          "digest": "d40c440544cb80884cac4ff388e2d41a003cb6633273725af65895e5d2f731b5"
+        }
+      ],
+      "items": [
+        {
+          "check": "confirm-limit",
+          "status": "verified",
+          "rules": [
+            "claim_eb128569-8afa-4d77-8fea-d6f47126a08f"
+          ],
+          "evidence": [
+            "evidence_103aac56-8303-4128-adca-d1c19861c864"
+          ]
+        }
+      ],
+      "evaluation": {
+        "id": "example-development",
+        "revision": 1,
+        "digest": "af344fcd299f9f05ab7b4fc1b925240086158aab7829c899e1805e02e517d734"
+      },
+      "digest": "ddb33a67be0e62ff802c5c1a259585ba638168aa742075b4d0082677a9141ad7"
+    },
+    {
+      "version": 1,
+      "id": "receipt-runtime",
+      "revision": 1,
+      "baseline": {
+        "project_id": "project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9",
+        "revision": 1,
+        "digest": "0aa6be2d4f4b392dfe0a77aa5a1c3dae7f3803d8c33e8efcd5ea8ad7a6661fe7"
+      },
+      "scope": {
+        "id": "ordinary-receipt",
+        "domain": "wms",
+        "domain_model": {
+          "version": "1.2",
+          "digest": "aa0e909edf8eb4a0428c48c4b5f094abfef3721fed072eafce05cbf8c6508f34"
+        },
+        "risk": "inventory-write",
+        "purpose": "runtime",
+        "template_version": "1",
+        "judge_version": "1",
+        "retrieval_version": "1",
+        "deployment": {
+          "build": "sample-1",
+          "role": "receiver",
+          "configuration": "8c4a66272168851b900bd2d227e46dd337cbf9e8b4fe0552a1c0987a2420bee8"
+        }
+      },
+      "inventory": {
+        "independence": "unknown",
+        "questions": {
+          "version": "1",
+          "digest": "1970c585426448f8792bf3f27be063c4f74e3195b468d5639a011ab3afc35967"
+        }
+      },
+      "reviewed_at": "2026-12-05T09:00:00+08:00",
+      "sources": [
+        {
+          "id": "evidence_103aac56-8303-4128-adca-d1c19861c864",
+          "revision": 1,
+          "digest": "d40c440544cb80884cac4ff388e2d41a003cb6633273725af65895e5d2f731b5"
+        }
+      ],
+      "items": [
+        {
+          "check": "confirm-limit",
+          "status": "verified",
+          "rules": [
+            "claim_eb128569-8afa-4d77-8fea-d6f47126a08f"
+          ],
+          "evidence": [
+            "evidence_103aac56-8303-4128-adca-d1c19861c864"
+          ]
+        }
+      ],
+      "evaluation": {
+        "id": "example-development",
+        "revision": 1,
+        "digest": "af344fcd299f9f05ab7b4fc1b925240086158aab7829c899e1805e02e517d734"
+      },
+      "digest": "4672a7cf2d492f8b5cedada08208bbd90e2ab4b110f2ffcddfb3c66005885baa"
+    }
+  ],
+  "evaluations": [
+    {
+      "version": 1,
+      "id": "example-development",
+      "revision": 1,
+      "project_id": "project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9",
+      "scope": {
+        "id": "ordinary-receipt",
+        "domain": "wms",
+        "domain_model": {
+          "version": "1.2",
+          "digest": "aa0e909edf8eb4a0428c48c4b5f094abfef3721fed072eafce05cbf8c6508f34"
+        },
+        "risk": "inventory-write",
+        "purpose": "development",
+        "template_version": "1",
+        "judge_version": "1",
+        "retrieval_version": "1"
+      },
+      "inputs": {
+        "version": "1",
+        "digest": "586b8516878177176fba0ab1f1aa2bfd86d9b5a295961f8c7e127e82552d424a"
+      },
+      "policy": {
+        "version": "1",
+        "digest": "f84d48dde91a3f034a4ba8c14b46152a22640fe17c3480f5681d5ba92141318e"
+      },
+      "benchmark": {
+        "version": "1",
+        "digest": "1970c585426448f8792bf3f27be063c4f74e3195b468d5639a011ab3afc35967"
+      },
+      "adjudicator": "公开样例裁定",
+      "published_at": "2026-12-01T00:00:00Z",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "statistics": {
+        "samples": 1,
+        "adjudicated": 1,
+        "critical_false_accepts": 0,
+        "false_rejects": 0
+      },
+      "limits": [
+        "仅用于展示契约，不代表真实评测"
+      ],
+      "digest": "af344fcd299f9f05ab7b4fc1b925240086158aab7829c899e1805e02e517d734"
+    }
+  ],
+  "digest": "d6c0414e6fed5ef8aa7e7c8410d6cc84459a23232b21a1997956ee523d3274bf"
+}

@@ -18,7 +18,7 @@ export async function readOptional(root: string, path: string) {
 }
 
 // 读者只通过正式文件名访问完全写入的内容。并发写者不能替换同名结果。
-export async function writeOnce(root: string, path: string, contents: string) {
+export async function writeOnce(root: string, path: string, contents: string, beforeCommit?: () => Promise<void>) {
   const file = await canonicalProjectPath(root, path);
   await mkdir(dirname(file), { recursive: true });
   try { await lstat(file); return false; }
@@ -37,6 +37,11 @@ export async function writeOnce(root: string, path: string, contents: string) {
     // 共用旧候选的锁，同时用提交原语防止更早、不识别该锁的写入者与我们竞争。
     return await withWriteOnceLock(root, path, staging, owner, async (ownerPath, delegate) => {
       const target = await canonicalProjectPath(root, path);
+      if (beforeCommit) {
+        try { await lstat(target); return false; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        await beforeCommit();
+      }
       try {
         await link(temporary, target);
         return true;
@@ -56,8 +61,8 @@ export async function writeOnce(root: string, path: string, contents: string) {
   }
 }
 
-export function writeJsonOnce(root: string, path: string, value: unknown) {
-  return writeOnce(root, path, JSON.stringify(value, null, 2) + '\n');
+export function writeJsonOnce(root: string, path: string, value: unknown, beforeCommit?: () => Promise<void>) {
+  return writeOnce(root, path, JSON.stringify(value, null, 2) + '\n', beforeCommit);
 }
 
 export type Journal = {

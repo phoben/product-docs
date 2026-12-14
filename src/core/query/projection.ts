@@ -15,11 +15,13 @@ type Dependency = { owner: { id: string }; reason: string; valid_time: Interval 
   { kind: 'collection'; results: { id: string }[] }
 );
 export type Projection = { records: KnowledgeRecord[]; fields: SearchField[]; edges: Edge[] };
-export type Match = { id: string; rank: number };
+export type Match = { id: string; rank: number; score?: number };
 
 export const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 export const normalizeQuery = (value: string) => value.normalize('NFC').trim().toLowerCase();
 export const matchNames = ['id', 'name', 'alias', 'source', 'text', 'listing'] as const;
+export const businessKeyField = 6;
+export const sourceSymbolField = 7;
 
 export function projectKnowledge(snapshot: PublishedRevision, documents: Document[]): Projection {
   const records = (snapshot.raw.records as KnowledgeRecord[]).filter(record => record.lifecycle === 'active')
@@ -54,7 +56,7 @@ export function projectKnowledge(snapshot: PublishedRevision, documents: Documen
       }
       case 'claim': {
         const claim = record as Claim;
-        field(id, 0, claim.key);
+        field(id, businessKeyField, claim.key);
         field(id, 3, claim.predicate);
         edge(id, claim.subject, 'subject');
         break;
@@ -62,7 +64,12 @@ export function projectKnowledge(snapshot: PublishedRevision, documents: Documen
       case 'evidence': {
         const evidence = record as Evidence;
         field(id, 3, posix.normalize(evidence.path));
+        field(id, 3, evidence.source_id);
         field(id, 3, evidence.locator);
+        // 符号跟完整路径及定位器分开保存，避免路径后缀被当成业务符号。
+        for (const symbol of evidence.locator.match(/(?<![a-z0-9_])[a-z_][a-z0-9_]*/giu) ?? []) {
+          field(id, sourceSymbolField, symbol);
+        }
         for (const target of evidence.supports) edge(target, id, 'supported_by');
         for (const target of evidence.refutes ?? []) edge(target, id, 'refuted_by');
         for (const parent of evidence.derived_from ?? []) edge(id, parent.id, 'derived_from');
@@ -115,17 +122,6 @@ export function projectKnowledge(snapshot: PublishedRevision, documents: Documen
   return { records: records.sort((a, b) => compareText(a.id, b.id)),
     fields: [...fields].sort(([a], [b]) => compareText(a, b)).map(([, value]) => value),
     edges: [...edges].sort(([a], [b]) => compareText(a, b)).map(([, value]) => value) };
-}
-
-export function matchProjection(projection: Projection, query: string): Match[] {
-  if (!query) return projection.records.map(record => ({ id: record.id, rank: 5 }));
-  const matches = new Map<string, number>();
-  for (const field of projection.fields) {
-    if (field.rank === 4 ? field.text.includes(query) : field.text === query) {
-      matches.set(field.id, Math.min(field.rank, matches.get(field.id) ?? 5));
-    }
-  }
-  return [...matches].map(([id, rank]) => ({ id, rank }));
 }
 
 export function traceProjection(projection: Projection) {

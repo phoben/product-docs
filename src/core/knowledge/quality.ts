@@ -27,8 +27,8 @@ function versionPin(version: string, stage: QualityStage) {
     ...Object.entries(checks).map(([code, [id, expected, follow_up]]) =>
       ({ code, id, version: code === 'RULE_CONFLICT' ? version : '1.0', expected, follow_up })),
     { code: '*', id: 'knowledge-contract', version: '1.0', expected: '符合知识格式和引用约定', follow_up: '按对象和位置核对' },
-    ...(stage === 'development' ? [] : [{ code: 'SCOPE_REVIEW', id: 'scope-review', version: '1.0',
-      expected: '符合独立盘点、能力问题与所需的运行核验', follow_up: '按问题、线索或操作编号补查' }]),
+    ...(stage === 'development' ? [] : [{ code: 'SCOPE_REVIEW', id: 'scope-review', version: '2.0',
+      expected: '符合独立盘点、必要关系、能力问题与所需的运行核验', follow_up: '按问题、线索、必要关系或操作编号补查' }]),
   ];
   return { version, stage, digest: digest({ version, stage, rules }), rules };
 }
@@ -48,8 +48,8 @@ export async function loadQualityVersion(root: string) {
   return data.version;
 }
 
-export async function qualityCheckPin(root: string) {
-  const { version, stage, digest } = versionPin(await loadQualityVersion(root), 'development');
+export async function qualityCheckPin(root: string, target: QualityStage = 'development') {
+  const { version, stage, digest } = versionPin(await loadQualityVersion(root), target);
   return { version, stage, digest };
 }
 

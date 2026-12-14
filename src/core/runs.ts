@@ -4,7 +4,8 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
 import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
-import { documentationDirectory, sourceSettings } from './config.ts';
+import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
+import { canonicalPath } from './paths.ts';
 import { sameSources } from './state.ts';
 import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
@@ -192,6 +193,7 @@ export async function sourceIdentity(root: string, source: string): Promise<stri
 }
 
 export async function createRun(root: string, source: string | string[], options: { intent?: string; scope?: string[] } = {}): Promise<RunRecord> {
+  root = await canonicalPath(root);
   const knownPackage = await documentationDirectory(root);
   const settings = await sourceSettings(root);
   const inputs = Array.isArray(source) ? source : [source];
@@ -201,7 +203,9 @@ export async function createRun(root: string, source: string | string[], options
   for (const input of inputs) {
     await assertNoSymbolicPath(resolve(root, input));
     const sourcePath = await realpath(resolve(root, input));
-    const snapshot = await captureLocalSource(sourcePath, undefined, { excludeDirectories: [knownPackage],
+    // 知识修订是调查输出。发布独立范围不应改变后续范围的源码输入。
+    const snapshot = await captureLocalSource(sourcePath, undefined, {
+      excludeDirectories: [knownPackage, ...knowledgeRevisionDirectories(root)],
       includeDirectories: settings.find(item => item.path === sourcePath)?.includeDirectories });
     if (seen.has(snapshot.root)) throw new Error('相同代码来源不能在任务中重复登记');
     seen.add(snapshot.root);

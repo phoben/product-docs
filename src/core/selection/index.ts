@@ -9,7 +9,8 @@ import { describeClaims, sourceLocation } from '../query/answer.ts';
 import { projectKnowledge, traceProjection } from '../query/projection.ts';
 import { reconcileSources } from '../query/reconcile.ts';
 import { exportReader, readImage, readerText, type ReaderImage } from './material.ts';
-import { findGrant, grantFile, readSelectionJson, selectionRequest, selectInput, type ImagePin } from './request.ts';
+import { readSelectionGrant, readSelectionJson, selectionRequest, selectInput, type ImagePin } from './request.ts';
+import { needsDeliveryDecision, selectionDecisions } from './decision.ts';
 
 const blocked = (code: string) => ({ status: 'blocked', code });
 const contains = (period: unknown, at: number) => object(period) && typeof period.from === 'string' &&
@@ -34,14 +35,18 @@ export async function runSelection(root: string, mode: Mode) {
 async function select(root: string, mode: Mode) {
   const request = selectionRequest(await readSelectionJson(root, selectInput).catch(() => undefined));
   if (!request) return blocked('INVALID_SELECTION_REQUEST');
-  const grant = findGrant(await readSelectionJson(root, grantFile).catch(() => undefined), request.binding);
-  if (!grant) return blocked('SELECTION_NOT_AUTHORIZED');
+  const authorized = await readSelectionGrant(root, request.binding);
+  if (!authorized) return blocked('SELECTION_NOT_AUTHORIZED');
+  const { grant, controlled } = authorized;
   const selectionItems = new Map(grant.items.flatMap(item => [item.target, ...item.questions ?? []].map(id => [id, item] as const)));
   const targets = new Set(request.targets.map(id => selectionItems.get(id)?.target ?? id));
   const permissions = new Map(grant.records.map(pin => [pin.id, pin.revision]));
   const history = await queryRevisions(root, true);
   const snapshot = history.snapshots?.find(item => item.raw.revision === request.binding.revision);
   if (!snapshot || snapshot.digest !== grant.digest) return blocked('SELECTION_VERSION_UNAVAILABLE');
+  const latest = history.snapshots!.at(-1)!;
+  if (!controlled && await needsDeliveryDecision(root, snapshot, latest)) return blocked('SELECTION_NOT_AUTHORIZED');
+  const decision = controlled ? await selectionDecisions(root, grant, snapshot, latest) : undefined;
   const { raw, digest } = snapshot;
   const scope = (raw.scopes as ScopeProgress[] | undefined)?.find(item => item.id === request.binding.scope);
   if (!scope) return blocked('SELECTION_SCOPE_UNAVAILABLE');
@@ -73,7 +78,13 @@ async function select(root: string, mode: Mode) {
     return record && record.revision === pin.revision && knowledgeDigest(record) === pin.digest;
   };
   const diagnostics: { target?: string; code: string; location?: string }[] = [];
+  const recordDiagnostic = (entry: typeof diagnostics[number]) => {
+    if (!decision) diagnostics.push(entry);
+    else if (entry.code === 'IMAGE_UNAVAILABLE') diagnostics.push({ code: entry.code });
+    else if (!diagnostics.some(item => item.code === 'CONTENT_UNAVAILABLE')) diagnostics.push({ code: 'CONTENT_UNAVAILABLE' });
+  };
   const items: SelectedItem[] = [];
+  const decisionSeals: string[] = [];
   const materials: string[] = [];
   const sections: { text: string; images: { path: string; sourcePath: string }[] }[] = [];
   const useSections = 'sections' in mode && mode.sections;
@@ -87,7 +98,12 @@ async function select(root: string, mode: Mode) {
     const item = selectionItems.get(target);
     const record = graph.records.get(target);
     if (!item || !record || !approved(record) || internalKinds.has(record.kind)) {
-      diagnostics.push({ code: 'CONTENT_UNAVAILABLE' });
+      recordDiagnostic({ code: 'CONTENT_UNAVAILABLE' });
+      continue;
+    }
+    const decisionSeal = await decision?.decision(item);
+    if (decision && !decisionSeal) {
+      recordDiagnostic({ code: 'CONTENT_UNAVAILABLE' });
       continue;
     }
     const dependencyRecords = [record, ...graph.walk(target, 'upstream').map(item => graph.records.get(item.id)!)];
@@ -128,12 +144,12 @@ async function select(root: string, mode: Mode) {
       }
     }
     if (dependencyBlocked) {
-      diagnostics.push({ target, code: 'DEPENDENCY_UNAVAILABLE' });
+      recordDiagnostic({ target, code: 'DEPENDENCY_UNAVAILABLE' });
       continue;
     }
     const current = await reconcileSources(root, [...sources.values()], scope.sources);
     if (current.changes.length) {
-      for (const change of current.changes) diagnostics.push({ target, code: change.code, location: change.path + '#' + change.locator });
+      for (const change of current.changes) recordDiagnostic({ target, code: change.code, location: change.path + '#' + change.locator });
       continue;
     }
     const pin = documents.get(item.document);
@@ -141,7 +157,7 @@ async function select(root: string, mode: Mode) {
     // Markdown 制作需要在已授权正文中识别作者块。一般选集仍只返回普通文本。
     const text = selected[0] && (useSections && !modeAllowsMissingImages ? selected[0].markdown : readerText(selected[0].markdown));
     if (!text) {
-      diagnostics.push({ target, code: 'READER_TEXT_UNAVAILABLE', location: item.document });
+      recordDiagnostic({ target, code: 'READER_TEXT_UNAVAILABLE', location: item.document });
       continue;
     }
     const read = (pin: ImagePin) => {
@@ -152,12 +168,13 @@ async function select(root: string, mode: Mode) {
     const attached = await Promise.all(item.images.map(async pin => ({ pin, image: await read(pin) })));
     const attachments = attached.flatMap(({ pin, image }) => {
       if (image) return [{ pin, image }];
-      diagnostics.push({
+      recordDiagnostic({
         target, code: 'IMAGE_UNAVAILABLE', location: item.document + '/images/' + pin.id,
       });
       return [];
     });
     if (attachments.length !== attached.length && !modeAllowsMissingImages) continue;
+    if (decisionSeal) decisionSeals.push(decisionSeal);
     if (useSections) sections.push({ text, images: attachments.map(({ image, pin }) => ({ path: image.path, sourcePath: pin.path })) });
     if (!useSections || modeAllowsMissingImages) materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
     if ('production' in mode && mode.production && record.kind === 'claim') referenceTexts.push(text);
@@ -168,6 +185,10 @@ async function select(root: string, mode: Mode) {
     items.push({ target, document: item.document, sha256: item.sha256, ...(action && { action }), sources: [...sources.values()].map(sourceLocation),
       images: attachments.map(({ pin, image }) => ({ id: pin.id, sha256: pin.sha256, path: image.path })) });
   }
+  const grantAfter = await readSelectionGrant(root, request.binding);
+  if (!grantAfter || knowledgeDigest(grantAfter) !== knowledgeDigest(authorized)) return blocked('SELECTION_NOT_AUTHORIZED');
+  if (decision && (!await decision.stillAuthorized() ||
+      (await queryRevisions(root, false)).snapshots?.[0].digest !== latest.digest)) return blocked('SELECTION_UNAVAILABLE');
   if ('media' in mode) {
     const image = images.get(mode.media);
     return image ? { status: 'completed', image } : blocked('MEDIA_UNAVAILABLE');
@@ -182,5 +203,6 @@ async function select(root: string, mode: Mode) {
     { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
     ...(mode.production ? { referenceTexts } : {}),
-    internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics } };
+    internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics,
+      ...('production' in mode && decisionSeals.length ? { decision_seal: knowledgeDigest(decisionSeals) } : {}) } };
 }

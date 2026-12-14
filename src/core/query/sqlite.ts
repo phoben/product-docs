@@ -5,16 +5,32 @@ import type { DatabaseSync } from 'node:sqlite';
 import { digest, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import type { PublishedRevision } from '../knowledge/store.ts';
-import type { Match, Projection } from './projection.ts';
+import type { Projection } from './projection.ts';
+import { createFullText, fillFullText, searchFullText } from './full-text.ts';
 
 const cachePath = '.product-docs/cache/knowledge.sqlite';
-const indexVersion = 1;
+const indexVersion = 3;
+const fullTextTable = (snapshot: PublishedRevision) => 'fts_' + snapshot.digest;
 
 export class QueryIndexReadError extends Error {}
 
 function indexedRead<T>(read: () => T) {
   try { return read(); }
   catch (cause) { throw new QueryIndexReadError('无法读取查询索引', { cause }); }
+}
+
+export async function scopedFullText() {
+  const sqlite = await import('node:sqlite').catch(() => undefined);
+  if (!sqlite) return;
+  // 受限视图和带筛选的查询只让适用对象参与 BM25 统计。
+  return (fields: Projection['fields'], tokens: string[]) => {
+    const visible = new sqlite.DatabaseSync(':memory:');
+    try {
+      if (!createFullText(visible, 'visible_text')) return;
+      fillFullText(visible, 'visible_text', fields);
+      return searchFullText(visible, 'visible_text', tokens);
+    } finally { visible.close(); }
+  };
 }
 
 export async function withQueryIndexWriter<T>(root: string, write: () => Promise<T>) {
@@ -48,7 +64,9 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
     const index = db;
     const version = index.prepare('PRAGMA user_version').get()?.user_version;
     if (version !== indexVersion) throw new Error('索引格式版本不同');
-    const snapshots = index.prepare('SELECT digest FROM snapshots ORDER BY revision').all().map(row => row.digest);
+    const rows = index.prepare('SELECT digest, projection FROM snapshots ORDER BY revision').all();
+    const manifests = new Map(rows.map(row => [row.digest, row.projection]));
+    const snapshots = [...manifests.keys()];
     const expectedDigests = expected.map(snapshot => snapshot.digest);
     if (snapshots.at(-1) !== expectedDigests.at(-1) || expected.length > 1 && digest(snapshots) !== digest(expectedDigests)) {
       index.close();
@@ -56,18 +74,21 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
     }
     return {
       close: () => index.close(),
-      projection: (snapshot: PublishedRevision, includeFields = false) =>
-        indexedRead(() => readProjection(index, snapshot.digest, includeFields)),
-      matches(snapshot: PublishedRevision, query: string): Match[] {
-        return indexedRead(() => {
-          if (!query) return index.prepare('SELECT id FROM records WHERE snapshot = ?').all(snapshot.digest)
-          .map(row => ({ id: String(row.id), rank: 5 }));
-          return index.prepare(`SELECT id, min(rank) AS rank FROM (
-          SELECT id, rank FROM fields WHERE snapshot = ? AND rank < 4 AND text = ?
-          UNION ALL
-          SELECT id, rank FROM fields WHERE snapshot = ? AND rank = 4 AND instr(text, ?) > 0
-        ) GROUP BY id`).all(snapshot.digest, query, snapshot.digest, query)
-            .map(row => ({ id: String(row.id), rank: Number(row.rank) }));
+      projection: (snapshot: PublishedRevision, includeFields: boolean) => indexedRead(() => {
+        const projection = readProjection(index, snapshot.digest, includeFields);
+        if (includeFields && digest(projection) !== manifests.get(snapshot.digest)) throw new Error('查询索引与重建摘要不一致');
+        return projection;
+      }),
+      fullText(snapshot: PublishedRevision) {
+        const table = fullTextTable(snapshot);
+        const exists = indexedRead(() => index.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').get(table));
+        if (!exists) return;
+        return (tokens: string[]) => indexedRead(() => {
+          try { return searchFullText(index, table, tokens); }
+          catch (error) {
+            if (error instanceof Error && /no such module: fts5/i.test(error.message)) return;
+            throw error;
+          }
         });
       },
     };
@@ -92,20 +113,21 @@ export async function replaceQueryIndex(root: string, generations: { snapshot: P
     db.exec(`
       PRAGMA user_version = ${indexVersion};
       BEGIN;
-      CREATE TABLE snapshots(revision INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL) STRICT;
+      CREATE TABLE snapshots(revision INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, projection TEXT NOT NULL) STRICT;
       CREATE TABLE records(snapshot TEXT, id TEXT, body TEXT, PRIMARY KEY(snapshot, id)) STRICT;
       CREATE TABLE fields(snapshot TEXT, position INTEGER, id TEXT, rank INTEGER, text TEXT, PRIMARY KEY(snapshot, position)) STRICT;
       CREATE INDEX fields_lookup ON fields(snapshot, text, rank, id);
       CREATE TABLE edges(snapshot TEXT, position INTEGER, body TEXT, PRIMARY KEY(snapshot, position)) STRICT;
     `);
-    const snapshotRow = db.prepare('INSERT INTO snapshots VALUES (?, ?)');
+    const snapshotRow = db.prepare('INSERT INTO snapshots VALUES (?, ?, ?)');
     const recordRow = db.prepare('INSERT INTO records VALUES (?, ?, ?)');
     const fieldRow = db.prepare('INSERT INTO fields VALUES (?, ?, ?, ?, ?)');
     const edgeRow = db.prepare('INSERT INTO edges VALUES (?, ?, ?)');
     for (const { snapshot, projection } of generations) {
       checkBudget?.();
       const key = snapshot.digest;
-      snapshotRow.run(Number(snapshot.raw.revision), key);
+      const manifest = digest(projection);
+      snapshotRow.run(Number(snapshot.raw.revision), key, manifest);
       for (const record of projection.records) {
         checkBudget?.();
         recordRow.run(key, record.id, JSON.stringify(record));
@@ -118,7 +140,9 @@ export async function replaceQueryIndex(root: string, generations: { snapshot: P
         checkBudget?.();
         edgeRow.run(key, position, JSON.stringify(edge));
       }
-      if (digest(readProjection(db, key, true)) !== digest(projection)) throw new Error('索引记录或关系摘要不一致');
+      const fullText = fullTextTable(snapshot);
+      if (createFullText(db, fullText)) fillFullText(db, fullText, projection.fields, checkBudget);
+      if (digest(readProjection(db, key, true)) !== manifest) throw new Error('索引记录或关系摘要不一致');
     }
     db.exec('COMMIT');
     if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('SQLite 索引校验失败');

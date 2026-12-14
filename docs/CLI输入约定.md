@@ -12,6 +12,7 @@
 | prepare [--task-id 编号] | 无 | 查看当前项目能力或读回指定任务的最新检查点 |
 | context 目标 [--task-id 编号] | task-编号.json（可选） | 简短目标、任务模式和可选的固定文件范围 |
 | context --task-id 编号 | 无 | 按现有编号接续，读回原依据和最新检查点 |
+| context 目标 --task-id 编号 [--max-tokens 预算] [--cursor 游标] | task-编号.json（必需） | 按预算查阅只读任务的子问题及依据 |
 | finish 编号 [--attempt 提交编号] | task-编号.提交编号.json（提交时必需） | 归属本任务的结果、核验记录和收尾状态 |
 | review status / review claim codex 或 claude | 无 | 对账并查询或认领本工作树的复核待办 |
 | review submit 复核编号 令牌 | review-令牌.json | 提交有依据的复核意见和适用的运行观察 |
@@ -125,6 +126,67 @@
 - 用 `prepare --task-id inbound-review` 或 `finish inbound-review` 读回最新进度。需要推进时，使用新的提交编号和最新检查点，提交该检查点所需的完整结果。重试原提交可直接复用原编号，即使原输入文件已移除也能读回同一份收据。
 - 未声明的变更不会归入本任务。相关文件发生无法归属的变化时，报告会保留复核待办。Git HEAD、配置或已采纳知识版本变化后，原收据仍可回读，下一轮工作需用新编号重新固定输入。
 
+只读分题任务可以加 `--max-tokens 1500` 分页。响应的 `questions` 保留所有题号，`results` 用 `question_id` 标出本页依据归属。看到 `more_required` 时，使用同一目标和任务编号传回 `--cursor <next_cursor>`。预算很小时会给出 `minimum_tokens`，提高预算后可从原位置继续。权限、查询输入、工作树或知识修订变化时，从第一页重新查询。分页读取直接核对已采纳知识。
+
+当前会话不能写任务文件时，可运行 `ontowick context "原始目标" "第一题短词" "第二题短词" --read-only --json`，按顺序最多传 32 道题。也可逐题使用 `ontowick context "业务词" --read-only --json`，由宿主将各回执的 `q1` 对应到原问题编号。已有只读分题输入文件时，可用 `--task-id <编号>` 代替位置上的分题短词。默认输出预算为 3000，续页须沿用原目标和词序或原任务输入。回执保留实际查询词、知识修订、Git 固定情况及查询缺口。`task_id` 和 `checkpoint` 为空，会话按原问题保留引用和续查位置。登记开发任务和核验收尾继续使用已授权的固定输入。
+
+开发题可在 `questions` 的对应条目中填写 `checks`，指定已登记的范围报告编号 `report`、起始动作编号 `action`、起始阶段编号 `phase` 和业务条件 `conditions`。有独立清单时，`coverage.not_built` 是尚无规则的检查项数，`coverage.not_fetched` 是已有规则但本轮证据不足的检查项数，`coverage.not_delivered` 是本轮已取到而仍需翻页读取的依据条数。前两项为 `null` 时，需要补查清单或适用范围。受限宿主须另行核发固定到关系包摘要的检查报告授权，规则、引用及原件仍须具有本次记录授权。
+
+### 开发后的业务规则核验
+
+在 Git 工作树根目录、修改代码前，为 `mode: "change"` 的任务填写 `rule_verification`。下面是假设的库位规则示例。准备时从已核对的规则和授权原件登记清单，`authorization` 记录实际授权依据，`required` 标记一定要核验的规则。核心把工作树、当前提交、分支、开发用途、文件摘要和规则清单固定到本次任务。
+
+```json
+{
+  "mode": "change",
+  "rule_verification": {
+    "version": 1,
+    "authorization": "DEMO-15 允许修改选位，保留整单确认约束",
+    "rules": [{
+      "id": "reservation",
+      "required": true,
+      "paths": ["warehouse.mjs"],
+      "intent": "preserve",
+      "risk": "high",
+      "tests": [
+        {"path": "warehouse.test.mjs", "name": "空闲库位允许提交", "kind": "positive"},
+        {"path": "warehouse.test.mjs", "name": "预占库位拒绝提交", "kind": "negative"}
+      ]
+    }]
+  }
+}
+```
+
+- 规则意图可填 `preserve`（保留）、`change`（获准改变）或 `review`（待裁定）。获准变化需要在 `approval.reference` 和 `approval.reason` 记录授权出处及理由，并用新预期做回归。核心核对这些声明与任务输入是否一致，授权原件及测试断言的业务含义仍需人工审查。
+- 收尾时，原必要项一直保留，实际改动命中的其他已登记规则也进入核验。未映射改动留待调查。当前核验使用 Git 可见的工作树文件和登记路径。若出现未登记的新入口，保留原收据，补齐影响范围后用新编号准备。
+- 收尾输入仍使用 `checkpoint`、`status`、`summary`。核心按登记的文件运行 Node.js 24 的原生测试，按文件和顶层用例名记录退出码、测试文件摘要及是否通过、失败、跳过或缺失。只在可信项目运行已审阅的测试。高风险规则要同时有通过的正例和拒绝例。手填 `checks` 可作为说明，逐项规则仍需执行证据。
+- `rule_verification.rules` 分别记录规则保留、获准改变、回归、证据不足和冲突。自动通过时，宿主与真实业务依旧可能待验。需要真实运行验证的规则可填 `runtime_required: true`，此版本保留待验并阻止完成，由独立业务验收保留运行证据。
+- 同一尝试可重复读取。被测代码、测试、分支或固定输入变化后，旧结果标记 `stale`，只能用于追溯。未完成任务使用当前检查点与新尝试编号补测。核验中断且没有正式收据时，可在恢复后重试原尝试。
+
+### 显式启用开发收据复核
+
+平时在本机用 `context` 和 `finish`。团队需要在 CI 复核时，可在受维护者控制的步骤里显式运行 `ontowick check-receipt <任务编号> --commit <CI 实际检出的完整提交号> --json`。将判定器及 Node.js 固定到已审阅的版本，使用只读权限、无部署凭据的隔离执行环境。只运行已批准的提交及测试。
+
+1. 在干净的开发基线建立本机任务，完成规则核验并保留 `finish <编号> --attempt <尝试编号> --json` 的完整输出，再把实际改动提交到 Git。将收据包装为 `{"version":1,"tested_commit":"<被测提交>","finish":{}}`，其中 `finish` 填原输出对象。通过受控传递将它放到 CI 检出中的 `.product-docs/inputs/task-<编号>.ci.json`，该文件应由本地忽略规则排除。要求 UTF-8 无 BOM。
+2. 维护者独立核对规则分母、正反例、基线、被测提交和原始收据，在工作树外保存复核授权，并把授权文件绝对路径设置为 `ONTOWICK_RECEIPT_TRUST`。授权只覆盖指定任务、收据和提交。
+3. 从项目根目录运行复核。使用保留 Git 原始文件字节的干净检出，并取回基线提交。将 CI 独立产生的提交号传入 `--commit`。复核会比较实际提交差异，重跑本机使用的规则判定器，再对照开发收据中的逐项观察。
+
+授权文件使用以下字段，示例中的尖括号处由维护者填写。对 `scope` 对象按键排序生成紧凑 JSON，再取 UTF-8 SHA-256。数组保留原顺序。构建目录中的 `dist/schema/knowledge.js` 导出的 `digest` 使用同一算法。测试文件摘要根据独立审阅过的原始文件字节计算。
+
+| 字段 | 示例或取值 |
+| --- | --- |
+| `version`、`task_id` | `1`、`confirm` |
+| `status` | `active`、`revoked` 或 `suspended`。撤销时也可移除授权文件 |
+| `base_commit`、`tested_commit` | 本机 `context` 固定的基线和已批准的被测提交，均使用完整 Git 提交号 |
+| `scope_sha256` | 维护者确认的完整任务 `scope` 摘要，包括规则、适用路径、分题及授权依据 |
+| `receipt_sha256` | 从已核验来源取得的整个包装收据的摘要，算法与 `scope_sha256` 相同 |
+| `node_version` | 如 `v24.19.0`，与本机执行及 CI 版本一致 |
+| `test_sha256` | 如 `{"warehouse.test.mjs":"<文件 SHA-256>"}`，覆盖规则清单登记的测试文件 |
+
+任务明确引用分题评测时，复核会重新读取 `ONTOWICK_EVALUATION_TRUST` 指向的当前独立评测授权。暂停、撤权或缺少有效评测会阻断对应任务。没有分题评测的任务仍按本次独立回归判定。
+
+通过时退出 `0`。阻断时退出 `1`，返回诊断编号和恢复步骤。已执行的规则会列出预期、实测和每个测试进程的退出码。测试跳过时，即使退出码是 `0`，对应规则仍缺证。修复后须重新运行本机收尾，登记新的被测提交及授权，再复核。已经完成的任务保留原收据，用新任务编号固定新的开发范围。自动结果、原生宿主和业务运行各自记录，自动通过时仍可能有业务待验。对外发布时先脱敏文件路径、授权说明和规则名称。
+
 自动化初始化示例（仅示范格式，不会自动创建执行请求）：
 
 ```json
@@ -134,6 +196,18 @@
 省略 `artifactSkills` 时只安装知识核心。显式设为 `true` 时，为本次选择的平台另行安装自带制品技能和功能发现角色。后续升级沿用原有的技能与角色归属。
 
 自动化卸载必须在 uninstall.json 明确 hosts，例如 `{"hosts":["claude"]}`，再执行 `pdocs uninstall --yes`。没有确认输入的非交互调用会停止，避免默认卸载全部平台。交互选择取消时不写入资产。
+
+### 分题补查跨会话接续
+
+用户允许登记本地任务检查点时，把 `questions` 写进任务输入，用 `context "<目标>" --task-id <任务编号> --json` 固定任务。纯只读会话可以直接使用 `context --read-only` 的回执和游标。补查台账保存在当前工作树，持有台账或令牌无法修改团队知识。
+
+1. 使用 `review status --task-id <任务编号> --json` 列出缺口及关联题号。独立清单已给出具体检查项时也返回 `check`。同基线、问题、权限和缺口复用同一项。来源、知识版本、工作树或分支变化时，旧回执和令牌不能用于当前补查。
+2. 使用 `review claim codex <缺口> --task-id <任务编号> --json` 或将宿主换为 `claude`。有活动租约时只显示持有者及到期时间。认领默认 300 秒，可在缺口后填 1–900 秒。新会话先看 `previous` 和 `review`，再接续尚未核对的内容。
+3. 把结果写入认领回执给出的路径，包含 `disposition` 和 `reason`。填 `checked` 时记录核对的依据与结果，填 `deferred` 时记录已查部分和下一处待查位置。运行 `review submit <缺口> <令牌> --task-id <任务编号> --json` 提交。租约到期后，原输入仍可供人工查看，旧令牌不能写入新结果。
+4. 必须请用户决定时，填 `disposition: "decision_required"`，同时填 `decision`。允许的理由是 `business_conflict`（业务争议）、`permission`（额外权限）、`cost`（新增费用）和 `unrecoverable_dependency`（外部依赖无法恢复）。此项等待明确答复，其余项可继续。将实际答复写为 `{"answer":"…"}`，文件名为 `review-decision-<缺口>.json`。使用 `review resolve <缺口> <待决回执摘要> --task-id <任务编号> --yes --json` 保存决定并恢复该项。
+5. 原任务明确允许提交知识建议时，在初次登记的 `mode: "change"` 任务输入中用 `supplement_authorization` 引用授权出处。可提交 `disposition: "candidate"`。独立复核人核对原件后，从另一个宿主角色执行 `review accept <缺口> <候选回执摘要> <codex|claude> --task-id <任务编号> --yes --json`。宿主名是本地审计标记，独立复核由执行人落实。候选获准交给现有调查审核，例如使用 `knowledge retry` 补齐对应问题，再按独立审核和发布流程采纳。
+
+补查收据记录宿主的核对结果和断点。实际规则、运行证据及成品交付仍分别按查询、收尾和发布的各自条件核验。缺少其中任何一项时，在结论中保留对应待办。
 
 ## Agent 任务分流
 
@@ -172,12 +246,38 @@
 
 `inventory.json` 每次只提交一份清单。三份清单都填写范围编号 `scope`（小写字母、数字和连字符）和 `base_digest`（该清单上次的摘要，首次为 `null`）。保存后可从资料目录的 `inventory/` 或 `inventory read` 找回修订。基于过期摘要的写入会停止，现有修订可继续读回。
 
+### 从入口和写入分别调查
+
+用 `run create` 固定业务范围内的原始材料。把同一任务的授权来源分别交给两次调查，入口路线从菜单、动作向实现追踪，写入路线从实际写入、拒绝、事务和测试向调用方反查。两边分别记录原件，调查输入中排除本轮待审知识、评分答案和对方尚未冻结的结果。程序核验固定输入、来源摘要和引用关系。材料是否确实独立、线索归并是否符合业务含义，由审核者按原件抽查。
+
+1. 依次执行 `inventory save entry` 和 `inventory save write`。每次在固定输入填写 `scope, base_digest, run_id, views, clues, unavailable_sources`，可登记实际使用的 `model_versions`。两路都登记完整八个视角。遗留原因用状态 `unreachable`、`uninvestigated` 或 `permission_limited` 表达。确有依据的不适用用 `not_applicable`，同时填写 `reason, recheck, evidence`。其中 `evidence` 包含 `source_id, path, locator`，用固定原文定位。
+2. 每条路线线索填写 `id, view, source_id, path, locator, note, goal, object, action, phase, dimension`。两路编号全局唯一。目标、对象、动作和阶段采用相同的业务名称，归并按这四项核对。维度可填 `entry`（一般入口）、`submit`（提交入口）、`requirement`（需求）、`implementation`（实现）、`persistence`（实际写入）、`rejection`（拒绝）或 `transaction`（事务）。提交入口只在入口路线登记。保存时工具从固定快照获取文件摘要。
+3. 用 `inventory save candidates` 归并。输入包含 `scope, base_digest, routes, reviewer, decisions`。`routes` 的 `entry` 和 `write` 分别填写对应的 `{revision, digest}`。每个决定用线索 `id` 引用已冻结的原件，填处置和理由。同源转述用 `merged`、`into` 和 `derived_from` 归入原件所在的候选。排除项须在决定里加 `recheck`，以该线索的直接原件作为依据。
+4. 随后保存 `expected` 和 `questions`。核对待审知识时，仍运行 `inventory audit`。缺项会回指目标、对象、动作和阶段。提交入口缺写入线索显示 `WRITE_PATH_MISSING`，反查到写入或拒绝却缺提交入口显示 `ENTRY_PATH_MISSING`。
+
+审计中的 `discovery` 保留两路各自的视角。截断按文件计并列出缺失字节区间，不可达按来源和视角分别计，未调查、权限受限及有据不适用按视角记录计数。截断、证据缺失、两路未能对上或空应检清单都将范围标为 `unproven`。任一路产生新版后，最新审计提示报告已过期。历史问题集仍可按原修订重放。
+
+### 按操作类型补查阶段
+
+归并时按目标、对象和动作冻结操作模板。在线索中用 `operation_kind` 声明 `read` 或 `write`。提交入口和实际持久化线索可识别写操作。类型未知、线索互相矛盾或缺少可用的原件时，审计列出范围待查的操作。
+
+| 模板 | 核查阶段 |
+| --- | --- |
+| 读操作 | 权限 `permission`、筛选 `filter`、数据时效 `freshness`、可见结果 `visible_result` |
+| 写操作 | 权限 `permission`、输入和回显 `input`、前置状态 `state`、提交复核 `submit`、实际写入 `write`、副作用 `side_effect`、失败处理 `exception`、并发和幂等 `concurrency`、撤销 `undo`、例外 `special_case` |
+
+独立原件可用 `check` 指明对应阶段。原有 `submit` 和 `persistence` 维度也分别计入提交复核和实际写入。确有不适用的阶段时，用原件线索的 `check` 标明阶段，同时填 `applicability: "not_applicable"`，归并时用 `excluded` 登记理由及复核条件。排除依据失效时，该阶段重新标为待查，报告保留冻结时的分母。
+
+`discovery.template` 给出模板版本、适用分母、各阶段的核查状态以及可追溯的线索编号。已知写操作即使没有任何提交原件，也会列出提交复核待查项。模板中若有阶段待查，整个范围保留 `unproven`。操作类型未知或模板分母为空时返回 `scope_unknown`。补查时依次保存对应路线、候选、应有对象及问题集的新修订。按旧问题集编号审计时，仍使用原模板和应有对象分母。
+
+### 三份清单与历史格式
+
 - `candidates` 提供 `run_id`、`views`、`clues`、`unavailable_sources`。每项视角用 `{view, status, reason}` 登记，八项分别为 `menu`、`permission`、`interface`、`configuration`、`background`、`test`、`requirement`、`runtime`。状态可填 `inspected`、`not_applicable` 或 `unreachable`。不可达来源用 `{source_id, reason}` 登记，整份来源从未取得时也登记一个稳定的本地编号。
 - 每条 `clue` 填写 `id, view, source_id, path, locator, note, disposition, reason`。用来源内相对文件路径，`locator` 填固定正文内可查到的一段原文。纳入用 `included`，排除用 `excluded`。合并用 `merged` 并用 `into` 指向归并后的候选编号。待业务负责人决定用 `pending`，另填 `owner_question`。由需求、摘要等材料转述的线索可用 `derived_from` 数组链接原始线索编号。
 - `expected` 填写 `candidates_revision` 和 `targets`。每个对象写 `{id, key, kind, clue_id}`，分别是稳定对象编号、业务键、预期类型和纳入候选的编号。一项能力可登记多个应有对象。
 - `questions` 填写 `expected_revision` 和 `questions`。每题写 `id, revision, domain, target_keys, role, prompt, prerequisites, model_versions, expected, required_clues, forbidden_inferences, variants`。适用对象和所需线索分别用业务键及线索编号数组，前置数据、禁止推断及变体为字符串数组，版本为名称到版本号的对象。暂未制定问题时可保存空数组。问题集及其答案只用于验收。
 
-审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按所有登记来源计算，含完全不可达和正文只恢复了部分的来源。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
+审计的已建模、未覆盖能力按已确认纳入的候选计算。未覆盖对象按独立应有对象清单计算。待确认按归并后的全部候选计算，排除项在此分母中保留。不可达按登记来源计算。使用旧格式时，正文只恢复了部分的来源延用原不可达统计，调查独立性显示为 `unknown`。空分母在 JSON 中以 `ratio: null` 表示，在普通输出中写为「未定义」。核验问题执行数在此入口保持为 0，后续验收分别记录。只有 `business_questions` 中的差异交给业务负责人。
 
 报告固定三份清单的修订、摘要及当次知识候选的摘要。默认读最新问题集。其引用落后于候选清单或应有对象时，返回 `stale: true`。重现历史报告可指定原问题集修订并提供同一知识候选。若固定任务的正文遗失，审计保留原分母并标出受影响的原件及其派生线索；恢复对应内容摘要后，可用相同输入重跑。
 
@@ -189,6 +289,10 @@ ontowick locate '普通 A 仓超收上限' --purpose development --max-tokens 16
 ```
 
 开发视图显示当前授权范围内的条件、依据和冲突。读者视图使用 `--purpose delivery`，材料须经可信宿主批准。请求中的 `--role` 只能缩小宿主已授予的范围。直接运行 CLI 时，开发、维护和原始回放使用本机账号的文件访问权限。独立 CLI 没有读者授权时，读者视图返回空结果。
+
+`search` 和 `locate` 接受自然表达、已确认别名、业务键及来源位置。自然表达会按权限范围检索中文全文，候选须回看适用条件和依据。需要双时点回放特定名称时，使用该时点登记的名称或稳定编号。本地维护查询若实际走了模糊全文检索，`index.full_text` 显示 `fts5` 或 `scan`。旧查询缓存可自动重建，也可运行 `ontowick knowledge rebuild-index`，已发布修订保持原样。若回退改变结果顺序，原查询游标失效，请重新开始。
+
+本地向量召回暂缓启用。当前查询使用混合检索，安装与重建索引均无需模型。见 [KR-26 向量评估](validation/KR-26.md)。
 
 宿主接入时调用 `queryKnowledge(root, request, host)`（构建后位于 `dist/core/query/index.js`）。宿主在用户请求之外固定项目目录和调用者身份，按对象编号及修订提供 `records`、已审读者材料 `delivery` 和可选的 `roles`。完整正文、别名、来源路径和定位器都属于该修订的授权范围，须在授权前核对。游标使用宿主专用的至少 32 字节密钥 `cursorKey`。权限调整时更新 `permissionVersion`，并传入适用的 `sourceVersions` 和 `checkProfile`。受限调用者通过此查询入口检索和回放。
 
@@ -256,7 +360,11 @@ ontowick locate 'src/warehouse/receipt.ts' --impact-from $runId --json
 
 `knowledge check <范围>` 单列答题、建模和操作核验结果，并按问题编号列出失败变体。用 `knowledge investigation <范围>` 追查宿主提交的候选及各方依据。补查时向 `investigation.json` 写 `{base_digest, answers}`，`base_digest` 取上一次审核或补查输出的 `answer_digest`。执行 `knowledge retry <范围> <问题>`，只更新该题上次失败的变体。其他题及已通过的变体继续使用原回答。修改来源和独立清单需要重新固定输入，等待业务确认的线索由盘点方记录确认后升版。
 
-`knowledge publish-scope <范围>` 在检查通过后保存该范围收据。重复发布同一范围返回同一收据。`knowledge released <范围>` 读取本调查已经采纳的对象。收据包含固定版本与三项计数，开发视图保留候选及争议线索。现有正式知识修订、查询授权和成品制作继续走各自入口。
+使用独立双路盘点时，`knowledge check <范围>` 同时核对操作模板。写操作还需在盘点方保存的问题中用 `relation_check` 固定 `action`、`phase`、`conditions` 和独立的 `expected` 检查项。每个应检项填写 `{id, conditions}`。宿主可在候选顶层提交 `graph`，填写 `risks`、`phases`、`checks`、`relations`。边的依据须引用候选中的有效依据对象。
+
+缺少独立应检对象时，在 `investigation.json` 写 `{base_digest, record}`，执行 `knowledge retry <范围> <应检业务键>`。检查项缺少通向规则的关系时，可写 `{base_digest, relation}` 后执行 `knowledge retry <范围> <检查项编号>`，追加该项的 `checks_rule` 关系。两种补查都使用最近一次检查或补查的 `answer_digest`，保留原始候选。模板范围或原件变化时先更新独立盘点，再建立调查计划。
+
+`knowledge publish-scope <范围>` 通过后，独立双路审核的报告和对应知识一起生效。`knowledge read` 的 `coverage_reports` 展示仍适用于当前修订的报告。`knowledge released <范围>` 读取本调查已采纳的对象。发布中断后重跑原命令，已生效的结果可原样读回。来源、盘点、检查集或工作树版本变化后，重新核对相应范围。启用独立范围审核后，旧版 `knowledge save` 和普通 `knowledge submit` 会提示使用范围发布入口。旧式盘点仍可读回调查收据，供后续复核。
 
 ## 固定来源与恢复任务
 
@@ -346,3 +454,60 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 - `disposition` 可使用 `unchanged`（业务不变）、`changed`（结论变化）、`discovery`（新发现）、`retire_candidate`（建议停用）或 `decision_required`（需要业务决定）。在 `reason` 中说明版本依据及变化对谁有影响。
 - 仅做源码复核时，`runtime: null` 会产生 `unverified` 收据。需要验证业务操作时，填写 `runtime: { target, observation_id }`。目标沿用本页的结论核验格式，使用认领返回的完整 `source_versions`。尚未运行时可先省略观察编号，待办会保留。只有匹配目标和版本的实际运行观察才会通过。
 - 来源、分支或知识修订变化会要求重新认领，原稿可从返回的 `draft` 位置查阅。复核意见和收据保存在当前工作树的 `.product-docs/`，提交代码时保留在本地。需要采纳团队知识时，仍按知识候选与正式发布流程处理。
+
+## 受限分题查询与受控选集
+
+仓管员核对同一项收货要求时，终端、SDK 和 MCP 都从 `.product-docs/inputs/task-编号.json` 读取只读分题任务。每题保留自己的用途。源码能支持实现判断。要确认线上行为，还需要匹配部署版本、角色和配置的运行观察。
+
+- CLI 沿用 `ontowick context "目标" --task-id 编号 --max-tokens 预算 --json`。宿主可用 `ONTOWICK_QUERY_POLICY_FILE` 指定项目外的授权文件。启用授权文件后，这个 `context` 入口只读，不保存任务检查点。
+- SDK 先用 `openQuery` 固定项目和授权，再调用 `client.context({ taskId, goal, maxTokens, cursor })`。需要让长连接随撤权更新时，由宿主提供 `refreshAuthorization`，在同一个主体下返回当前授权。使用固定授权的会话通过关闭旧客户端并重开来应用撤权。
+- MCP 先用 `tools/list` 查找 `ontowick_context`，再传入与 SDK 相同的请求。原有 `ontowick_query` 仍用于普通知识查询。文件授权模式在同一连接内重新读取原主体的授权，换主体须重新连接。启动时内联的 `ONTOWICK_MCP_POLICY` 仍可用，换授权时重新连接。两种授权方式各自独立，只配置一种。
+
+授权文件由宿主保管，通过原子替换更新。`subject` 和 `permissionVersion` 标识调用身份及授予版本。`records` 登记可见的对象和修订，`delivery` 进一步限定交付用途。`checkReports` 按 `id` 和 `bundleDigest` 登记可读的范围报告。`taskContexts` 按任务 `id` 和输入文件的 `sha256` 登记可读的分题任务。改写任务后需要更新文件摘要。`evaluationAuthority` 由独立评测发布方提供。CLI 文件中还需包含 `cursor_secret`，取值为宿主生成的 32 字节随机密钥的十六进制形式。MCP 文件模式用连接密钥。分页时使用原入口和授权，撤权后从第一页重查。只有本机文件维护者才使用所有者模式。CLI 授权变量只作用于上述 `context`，宿主负责约束受限角色可调用的命令和文件权限。
+
+受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
+
+旧授权格式适用于尚未启用范围审核或可信回执的老项目。回退时保留第二版授权、知识修订、评测和待办，旧版程序不会读取第二版授权。如果宿主没有发现分题能力，应显示能力缺失，并重新核对所需依据。恢复新版后重新检查当前授权、评测和材料，再继续交付。此前已经交出的离线副本由交付方管理，撤权在再次查询、预览或发布时生效。
+
+## 独立裁定与评测报告
+
+评测发布方在项目根执行 `ontowick evaluation <动作> --json`。每次从标准输入读取一个 UTF-8 JSON 对象。PowerShell 可用 `Get-Content -Raw -Encoding UTF8 <输入文件> | node dist/index.js evaluation <动作> --json`，运行前确认管道输出使用 UTF-8。
+
+- `ONTOWICK_EVALUATION_TRUST` 指向项目外的当前授权文件。发布服务可写，查询宿主、选集和 CI 只读。受限宿主同时读取最新授权文件和本身持有的评测授权，旧副本无法继续放行。
+- `ONTOWICK_EVALUATION_LEDGER` 指向另一个项目外的文件，每份台账用于一个项目的一个评测范围。题库、首次回执、独立依据、补查结果和历史版本保存在这里。普通查询只需授权文件。两个文件的父目录须已存在，访问权限由操作系统或宿主控制。
+- `ONTOWICK_EVALUATION_ACTOR` 由评测发布方的执行环境配置。独立裁定人与提交首次结果的身份须分开。受测 Agent 接收题目，评测发布方代收其结果。仅独立裁定人领取盲评材料。身份标签供流程核对，文件访问和发布授权由宿主或操作系统执行。
+
+| 动作 | 输入及结果 |
+| --- | --- |
+| `open` | 固定 `id`、递增的 `revision`、`baseline`、`scope`、`risk`、`review_digest`、`benchmark`、`policy`、`adjudicator`、`expires_at` 与 `cases`。基线、范围、风险和版本摘要沿用可信回执格式。范围审核没有旧式评测引用时，使用正式范围审核的摘要关联报告。 |
+| `freeze` | 提交 `sample`、`answer`、`citations`、`level`、`gaps`、`next_action`、`may_rely_on_scope` 和单题首次回执的 SHA-256 `receipt_digest`。可以原样重试。更换用例编号或修订后再次提交同一反馈回执，返回 `EVALUATION_FEEDBACK_DUPLICATE`。 |
+| `blind` | 提交 `{"sample":"用例编号"}`。独立裁定人看到题目、预期行为、独立依据摘要、待评答复和引用。提交答复时避免将等级或直接采用状态写进正文。范围仍暂停时，可加 `revision` 读旧修订中已标记的疑似误放。 |
+| `judge` | 提交 `sample`、`blind_digest`、`usable`、`factual_error`、遗漏项数 `omissions` 和 `defect_detected`。只有注入样本可以登记故障识别。判为不可用时可另填 `failure_layers`，从 `knowledge`（建库）、`retrieval`（检索）、`judgment`（判定）、`host`（宿主执行）中选择已查明的原因，可以多选。裁定旧修订的疑似误放时，沿用 `blind` 中的 `revision`。 |
+| `follow-up` | 使用与 `freeze` 相同的输入记录补查后的结果。 |
+| `summary` / `report` | 用 `{}` 读取当前修订，或用 `{"revision":1}` 读取指定修订。`summary` 返回脱敏统计，`report` 另返回发布时的报告快照。采用权限以当前授权文件为准。 |
+| `flag --yes` | 用 `{"sample":"用例编号"}` 暂停疑似关键 A 级误判影响的范围。独立裁定发现关键 A 级误判时也会触发暂停。 |
+| `publish --yes` / `revoke --yes` | 输入 `{}`。发布写入当前授权，返回有限范围的报告及汇总摘要。撤回暂停该范围的采用权限。若写入中断，重跑原命令。 |
+
+每个 `cases` 条目登记 `id`、`unit`、`question`、`origin`、`critical` 以及独立依据文件的 SHA-256 数组 `evidence`。`unit` 固定业务场景 `scenario`、阶段 `phase`、条件 `conditions` 和预期行为 `expected`。同一单元的改写只计一次。用 `benchmark`、`feedback` 和 `injection` 区分基准题、真实反馈与故障注入。公开汇总保留 A/B/C/D 分层、待裁定、误判、误拦、遗漏、直接采用覆盖和故障识别。比例分母为零时返回 `null`。样本结果适用于登记的试点范围。
+
+试点发布前须裁定全部关键样本，确认关键缺陷没有被放行，并至少有一个完整的 A 级正例和一个被识别的注入反例。尚有疑似误放待裁定时，替代报告发布返回 `EVALUATION_ADJUDICATION_PENDING`。用原修订裁定首次回执，再从新修订提交复验结果。
+
+恢复时复验原题，并用来自不同场景和独立依据的保留正反例通过裁定。原题复验和保留题都须提交新执行产生的单题回执。发布替代报告后，重新查询第一页。若开发任务已固定旧报告，使用新任务编号重新核对当前范围并完成回归。交付材料须重新预览。源码、运行和交付用途各自核对对应范围。
+
+### 独立校准与概率
+
+有独立抽样方案时，可在 `evaluation open` 中额外登记 `calibration`。运行首次预测前固定以下字段。
+
+| 字段 | 用途 |
+| --- | --- |
+| `version` | 取 `1` |
+| `development_before`、`calibration_before` | 严格递增且带时区的时间边界。观测时间依次落入开发、校准和最终保留集，应早于本次登记时间 |
+| `sampling_protocol` | 独立抽样方案的 SHA-256。方案须留在受控评测环境，由独立评测方核对抽样单位、代表性、独立性和同分布假设 |
+
+参加校准的基准题加上 `calibration: { "project": "项目标识", "observed_at": "预先固定且带时区的时间", "family": "同源业务单元的 SHA-256" }`。每个项目只能分到一组，最终保留集只取目标项目。共享场景或依据的改写优先保留登记靠前的样本，跨组重用会使登记失败。故障注入、真实反馈和未登记的回归题仍可用于确定性评测。曾在本台账暴露的样本或首次回执不可再用作最终保留题。
+
+`summary.calibration` 包含分组样本量、待裁定、A 级校准误差、分级结果、风险覆盖曲线，以及各自带单侧 95% 二项上界的首次 A 级关键误判和实际关键误放。校准拟合只用校准组，误差和风险只用保留组。分母为零时返回 `null`。汇总中的比例用于回顾已采样的结果。
+
+第 1 版只对 A 级试点展示概率。校准组至少有 30 个独立裁定的 A 级样本，保留组至少有 299 次已独立裁定的实际放行，全部拟合和保留样本完成裁定，保留组无首次 A 级关键误判，实际放行不可用率的单侧 95% 上界低于 1%，且 A 级校准误差不高于 5 个百分点。满足条件后，评测报告将“该用途下结论可用且无关键遗漏”的 A 级估计随报告摘要发布。该估计使用校准组 A 级可用率的加一平滑。确定性报告可按原有发布条件用于等级判断。
+
+评测范围须固定宿主、模型及指引版本。查询宿主通过自身受控配置设置 `ONTOWICK_EVALUATION_ACTIVE_MODEL`，值为当前实际模型版本，和范围中的 `scope.host.model` 一致时才可能返回 `confidence.assessment.calibration`。只有获准采用、依据完整的 A 级回执返回该字段。样本不足、模型变化、领域版本变化、报告失效或暂停时仅保留原等级及适用的评测状态。发现领域分布发生变化时立即撤回当前评测，恢复概率须用新的保留题重新达到上述统计门槛。

@@ -45,7 +45,7 @@ function semanticGraph(snapshot: PublishedRevision) {
   return traceProjection(projection);
 }
 
-export function timeImpact(snapshot: PublishedRevision, baseline: number, at: number) {
+export function timeImpact(snapshot: PublishedRevision, baseline: number, at: number, includeDependencies = false) {
   const graph = semanticGraph(snapshot);
   let next = Infinity;
   const crossed = (boundary: number) => {
@@ -73,6 +73,13 @@ export function timeImpact(snapshot: PublishedRevision, baseline: number, at: nu
       causes.push({ kind: record.kind === 'authorization' && ended ? 'authorization_expired' : 'validity_boundary',
         changed: record.id, boundary: time, reason: ended ? '有效期截止，须复核依赖旧结论的范围' : '查询时点跨过有效期边界',
         affected, scopes });
+    }
+  }
+  if (includeDependencies) for (const dependency of dependenciesOf(snapshot)) {
+    for (const boundary of [dependency.valid_time.from, dependency.valid_time.to]) {
+      if (boundary === null || !crossed(knowledgeInstant(boundary))) continue;
+      causes.push({ kind: 'dependency_validity_boundary', changed: dependency.owner.id, boundary,
+        reason: '依赖的适用时点已变化，须重新核对所属范围', affected: impactPath(graph, dependency.owner.id, dependency.owner.id), scopes: [] });
     }
   }
   return { causes, next_check_at: Number.isFinite(next) ? new Date(next).toISOString() : null };

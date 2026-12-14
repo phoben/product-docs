@@ -55,11 +55,15 @@ export async function run(args: string[]) {
       '迁移：migrate plan 只读预检。暂停写入后可执行 migrate apply|recover|rollback <计划编号> --legacy-writers paused。',
       '任务：run create | run resume|submit|publish|recover-publish <编号>',
       'Agent 任务：prepare | context [目标] [--task-id 编号] | finish <编号> [--attempt 提交编号]',
+      '可选复核：check-receipt <任务编号> --commit <完整提交号>',
+      '只读分题续查：context <目标> [短词1 短词2 …] --read-only [--max-tokens 预算] [--cursor 游标]；已有分题文件可用 --task-id 编号',
       '任务分流：flow status [编号] | flow start|mode|pause|continue|take|interrupt|record|question|ask|answer|notice <编号> | flow close <编号> [--artifacts]',
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
+      '分题补查：review status | claim <宿主> <缺口> [租约秒数] | submit <缺口> <令牌>，附加 --task-id 编号。确认候选或人工决定见输入指南。',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
-      '独立盘点：inventory save <清单类别> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
+      '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
+      '独立评测：evaluation open|freeze|blind|judge|follow-up|summary|report；publish|flag|revoke 需要 --yes。授权和标准输入格式见 CLI 输入约定。',
       '执行：verify --runner web|cli|http',
       '成品：build --format html|pdf|pptx|video [--renderer remotion] [--audience 角色列表] | serve | pack',
       '通用制品登记：artifact plan <批次> | artifact decide <批次> <approve|reject|skip> <作品编号...> | artifact read <批次> | artifact list | artifact history <登记编号>。见 .product-docs/inputs/README.md。',
@@ -73,6 +77,7 @@ export async function run(args: string[]) {
       '知识：knowledge save | knowledge submit | knowledge publish <候选编号> | knowledge recover <候选编号> <resume|discard>',
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
+      '证据模式：knowledge evidence-mode 查看当前协议及模式。',
       '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
       '检索：overview | search <名称、术语或编号> | rules|roles|flows|glossary [名称或编号] | locate <名称、编号或来源位置>',
@@ -83,6 +88,7 @@ export async function run(args: string[]) {
       '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
+      '阶段回放：knowledge replay <动作编号或名称> <阶段> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '请求文件统一放在 .product-docs/inputs/，格式见该目录 README.md 或随包 docs/CLI输入约定.md。关键命令支持 --json。'].join('\n'));
     return;
   }
@@ -102,7 +108,8 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
-      prepare: ['--task-id'], context: ['--task-id'], finish: ['--attempt'], review: [], flow: ['--attempt', '--artifacts'],
+      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only', '--require-evidence-mode'], finish: ['--attempt'],
+      'check-receipt': ['--commit'], review: ['--task-id', '--yes'], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
@@ -112,7 +119,7 @@ export async function run(args: string[]) {
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
       locate: [...revisionFlags, ...timeFlags, ...answerFlags, '--impact-from'],
-      select: [], media: [], artifact: [], produce: [],
+      select: [], media: [], artifact: [], produce: [], evaluation: ['--yes'],
     };
     const positionals: string[] = [], used = new Set<string>();
     for (let index = 0; index < rawRest.length; index++) {
@@ -122,7 +129,7 @@ export async function run(args: string[]) {
       used.add(argument);
       if (argument === '--json') continue;
       if (!allowed[command]?.includes(argument)) throw new Error(`未知参数 ${argument}`);
-      if (argument === '--yes' || argument === '--artifacts' || argument === '--workspace') continue;
+      if (argument === '--yes' || argument === '--artifacts' || argument === '--workspace' || argument === '--read-only') continue;
       const value = rawRest[++index];
       if (!value || value.startsWith('-')) throw new Error(`参数缺少值 ${argument}`);
     }
@@ -161,6 +168,12 @@ export async function run(args: string[]) {
     if (noTargets.includes(command) && rest.length || command === 'recover-update' && rest.length !== 1) throw new Error('不接受路径或多余目标，仅支持当前目录和约定输入文件');
     const directory = root;
     switch (command) {
+      case 'evaluation': {
+        if (rest.length !== 1) throw new Error('评测命令只接受一个子命令，评测输入使用标准输入');
+        const { evaluationCommand } = await import('../core/knowledge/evaluation-run.ts');
+        result = await evaluationCommand(root, rest[0], used.has('--yes'));
+        break;
+      }
       case 'produce': {
         const { productionCommand } = await import('../adapters/production/index.ts');
         result = await productionCommand(root, rest);
@@ -209,10 +222,51 @@ export async function run(args: string[]) {
       case 'prepare': case 'context': case 'finish': {
         const { orchestrateTask } = await import('../core/orchestration/task.ts');
         const { projectDirectory } = await import('../core/onboard.ts');
-        result = await orchestrateTask((await projectDirectory(root)).root, command, rest, option('--task-id'), option('--attempt'));
+        const maxTokens = option('--max-tokens'), cursor = option('--cursor');
+        if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
+        const budget = maxTokens !== undefined || cursor !== undefined
+          ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor } : undefined;
+        const project = (await projectDirectory(root)).root;
+        const taskId = option('--task-id');
+        const requiredMode = option('--require-evidence-mode');
+        if (requiredMode !== undefined) {
+          const { evidenceCapabilityRequired, evidenceMode } = await import('../core/orchestration/evidence-mode.ts');
+          if (requiredMode !== 'strict' || evidenceMode() !== 'strict') {
+            result = evidenceCapabilityRequired;
+            break;
+          }
+        }
+        const policy = process.env.ONTOWICK_QUERY_POLICY_FILE;
+        if (command === 'context' && policy !== undefined) {
+          if (!taskId || rest.length !== 1) throw new Error('授权分题查询须提供任务编号及目标');
+          const { fileQueryPolicy } = await import('../core/query/policy.ts');
+          const { readTaskContext } = await import('../core/orchestration/task-context.ts');
+          const { digest } = await import('../schema/knowledge.ts');
+          const host = await fileQueryPolicy(project, policy).catch(() => undefined);
+          result = host ? await readTaskContext(project, { taskId, goal: rest[0], ...budget }, host)
+            : { status: 'blocked', code: 'TASK_AUTHORIZATION_REQUIRED' };
+          if (host && digest(host) !== digest(await fileQueryPolicy(project, policy).catch(() => undefined) ?? null)) {
+            result = { status: 'blocked', code: 'TASK_AUTHORIZATION_REQUIRED' };
+          }
+        } else {
+          result = await orchestrateTask(project, command, rest, taskId, option('--attempt'), budget, used.has('--read-only'));
+        }
+        break;
+      }
+      case 'check-receipt': {
+        const { checkTaskReceipt } = await import('../core/orchestration/task-receipt-check.ts');
+        result = await checkTaskReceipt(root, rest.length === 1 ? rest[0] : undefined, option('--commit'));
         break;
       }
       case 'review': {
+        const taskId = option('--task-id');
+        if (taskId !== undefined) {
+          const { projectDirectory } = await import('../core/onboard.ts');
+          const { taskReviewCommand } = await import('../core/orchestration/task-review.ts');
+          result = await taskReviewCommand((await projectDirectory(root)).root, taskId, rest, used.has('--yes'));
+          break;
+        }
+        if (used.has('--yes')) throw new Error('复核确认须指定 --task-id');
         const { reviewCommand } = await import('../core/orchestration/review.ts');
         result = await reviewCommand(root, rest);
         break;
@@ -256,16 +310,24 @@ export async function run(args: string[]) {
       case 'knowledge': {
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags([]);
-        if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
+        if (rest[0] === 'evidence-mode' && rest.length === 1) {
+          const { evidenceCapabilities } = await import('../core/orchestration/evidence-mode.ts');
+          result = evidenceCapabilities();
+        } else if (['create', 'prioritize', 'pause', 'resume', 'claim', 'renew', 'investigation', 'check', 'retry', 'publish-scope', 'released'].includes(rest[0]) || rest[0] === 'submit' && rest.length === 3) {
           const { investigate } = await import('../core/knowledge/investigation.ts');
           result = await investigate(root, rest, readInput);
-        } else if (rest[0] === 'replay' && rest.length === 2) {
+        } else if (rest[0] === 'replay' && (rest.length === 2 || rest.length === 3)) {
           const now = new Date().toISOString();
           const conditions = option('--conditions');
-          result = await replayKnowledge(root, rest[1], {
+          const request = {
             valid_at: option('--valid-at', now)!, known_at: option('--known-at', now)!,
             conditions: conditions === undefined ? undefined : JSON.parse(conditions),
-          });
+          };
+          if (rest.length === 2) result = await replayKnowledge(root, rest[1], request);
+          else {
+            const { replayPhase } = await import('../core/knowledge/phase-replay.ts');
+            result = await replayPhase(root, rest[1], rest[2], request);
+          }
         } else if (rest[0] === 'save' && rest.length === 1) result = await saveKnowledge(root, await readInput('knowledge'));
         else if (rest[0] === 'quality' && rest.length === 1) {
           const { checkKnowledgeQuality } = await import('../core/knowledge/quality.ts');

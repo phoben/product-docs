@@ -175,7 +175,11 @@ export function production(makers: readonly Maker[]) {
     if (!maker) return prior ? blocked('INPUT_CHANGED', { preview: previousEntry, cause: 'MAKER_NOT_REGISTERED' }) : blocked('MAKER_NOT_REGISTERED');
     const current = async () => freeze(root, await loadRequest(), maker);
     const frozen = await freeze(root, job, maker);
-    if (!('fingerprint' in frozen)) return prior ? blocked('INPUT_CHANGED', { preview: previousEntry, cause: frozen }) : frozen;
+    const controlledPreview = object(prior?.source) && 'decision_seal' in prior.source;
+    if (!('fingerprint' in frozen)) {
+      const withholdPreview = controlledPreview && frozen.code === 'SELECTION_UNAVAILABLE_FOR_PRODUCTION';
+      return prior ? blocked('INPUT_CHANGED', { ...(withholdPreview ? {} : { preview: previousEntry }), cause: frozen }) : frozen;
+    }
     if (prior && (prior.input !== frozen.fingerprint || prior.maker !== maker.version)) return blocked('INPUT_CHANGED', { preview: previousEntry });
     const stageParent = await canonicalProjectPath(root, area);
     const unchanged = async () => {
@@ -219,6 +223,7 @@ export function production(makers: readonly Maker[]) {
         await writeReader(join(stage, 'reader'), work.files);
         await writeJsonOnce(stage, 'check.json', { ...lock, references: refs, entry: work.entry, files: pinFiles(work.files),
           ...(work.review && { review: work.review }), ...(frozen.notices?.length ? { notices: frozen.notices } : {}) });
+        if ('decision_seal' in frozen.source && !await unchanged()) return blocked('INPUT_CHANGED');
         await promote(stage, target);
         const saved: Preview = await json(root, preview(id) + '/check.json');
         if (saved.input !== lock.input || saved.maker !== lock.maker) return blocked('INPUT_CHANGED', { preview: preview(id) + '/reader/' + saved.entry });
@@ -270,7 +275,7 @@ export function production(makers: readonly Maker[]) {
         }
         await rm(unpacked.copy, { recursive: true, force: true });
         await writeJsonOnce(root, seal(unpacked.archiveHash), { input: prior.input, files: prior.files });
-        if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', { preview: previousEntry });
+        if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', controlledPreview ? {} : { preview: previousEntry });
         const reviewBlock = await checkRelease();
         if (reviewBlock) return reviewBlock;
         await promote(stage, target);
@@ -282,7 +287,7 @@ export function production(makers: readonly Maker[]) {
     ]);
     if (!released || saved?.input !== prior.input || digest(saved?.files ?? []) !== digest(prior.files) ||
         digest(pinFiles(released)) !== digest(prior.files)) return blocked('DELIVERY_CHANGED', { preview: previousEntry });
-    if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', { preview: previousEntry });
+    if (!await referencesCurrent() || !await unchanged()) return blocked('INPUT_CHANGED', controlledPreview ? {} : { preview: previousEntry });
     const finalReviewBlock = await checkRelease();
     if (finalReviewBlock) return finalReviewBlock;
 

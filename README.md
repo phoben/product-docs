@@ -98,7 +98,11 @@ ontowick doctor --json
 
 切换中断后，用同一计划编号运行 `ontowick migrate recover <计划编号> --legacy-writers paused --json`。返回 `undone` 表示发布前的事务已撤销，可以重新运行同一计划。返回 `finalized` 表示新版已经发布，索引已补建。若返回 `MIGRATION_EXTERNAL_EDIT`，记录会给出预检与当前摘要，保留现有文件和已有备份供核对。
 
-需要退回旧版时，暂停两版写入并运行 `ontowick migrate rollback <计划编号> --legacy-writers paused --json`。回退会先把新知识和旧资料存入返回的 `handoff` 目录，再撤下新版修订。把该目录复制到独立位置后，可以用新版 `ontowick search <关键词> --json` 查询，不依赖原项目的索引缓存。
+需要退回旧版资料格式时，暂停两版写入并运行 `ontowick migrate rollback <计划编号> --legacy-writers paused --json`。回退先把新版修订、人工稿和范围待办存入返回的 `handoff` 目录，再撤下新版修订。将交接目录复制到独立位置后，先重新核对来源和授权，再用新版 `ontowick knowledge rebuild-index --json` 重建查询索引。
+
+需要逐批试用分题检查时，在试点项目的 CLI、SDK 或 MCP 进程启动时设置 `ONTOWICK_EVIDENCE_MODE`。使用 `observe` 查看候选等级并保留人工复核，使用 `strict` 对已具备独立检查能力的范围启用判定。范围缺少适用检查时会收到 `EVIDENCE_CAPABILITY_REQUIRED`。使用 `rollback` 可撤下分题可信标识、暂停受控选集放行。恢复前先重新核对报告和来源。不设置该变量时沿用当前入口的兼容行为。
+
+在试点启动时先用 `ontowick knowledge evidence-mode --json` 核对协议为 `1` 及所需模式。严格调用使用 `context --require-evidence-mode strict`，SDK 和 MCP 分题请求使用 `requireEvidenceMode: 'strict'`。若需切换到不认识该协议的旧构建，先停用严格入口并撤下它所使用的独立评测授权，再启用旧构建。
 
 ## 候选包检查
 

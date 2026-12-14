@@ -7,7 +7,7 @@ import { inspectQueryRevision, queryRevisions } from '../knowledge/store.ts';
 import { rebuildQueryIndex } from '../query/index.ts';
 import { blocked, migrationLock, previousReceipt, validMigrationId, workspace } from './apply.ts';
 import { copyOriginals, firstRevision } from './convert.ts';
-import { digest, inventory, missing, object, safeRelative, sha256 } from './inventory.ts';
+import { digest, inventory, missing, object, safeRelative, sha256, type Inventory } from './inventory.ts';
 import { inspectMigration } from './plan.ts';
 
 async function json(root: string, path: string): Promise<Record<string, unknown> | undefined> {
@@ -41,8 +41,30 @@ async function releaseStale(root: string, directory: boolean) {
 
 const revisions = 'docs/knowledge/revisions';
 const handoffPaths = [revisions, 'docs/knowledge/content', '.product-docs/inputs/knowledge.json', '.product-docs/knowledge-transactions'];
-async function handoffInventory(root: string) {
-  return inventory(await Promise.all(handoffPaths.map(async label => ({ path: await canonicalProjectPath(root, label), label }))), new Set());
+const watchJournal = '.product-docs/source-watch';
+const evidencePaths = ['docs/knowledge/scope-reports', 'docs/knowledge/reliability', '.product-docs/tasks',
+  '.product-docs/investigation', '.product-docs/inputs/investigation.json', '.product-docs/inputs/investigation-results',
+  watchJournal, '.product-docs/observations'];
+const taskInput = /^\.product-docs\/inputs\/task-[a-z0-9-]+\.json$/;
+const isEvidencePath = (path: unknown): path is string =>
+  typeof path === 'string' && (evidencePaths.includes(path) || taskInput.test(path));
+
+async function addedEvidencePaths(root: string, original: unknown[]) {
+  const inputs = await readdir(await canonicalProjectPath(root, '.product-docs/inputs')).catch(error => {
+    if (missing(error)) return [];
+    throw error;
+  });
+  const candidates = [...evidencePaths, ...inputs.map(name => '.product-docs/inputs/' + name).filter(path => taskInput.test(path))];
+  // 升级前存在的文件仍按旧摘要核对；仅分离升级后新建的工作区。
+  return candidates.filter(path => !original.some(entry => object(entry) && typeof entry.path === 'string' &&
+    (entry.path === path || entry.path.startsWith(path + '/'))));
+}
+
+async function handoffInventory(root: string, additional: readonly string[]) {
+  // 监听日志归原工作树，接手目录须从自己的来源重新对账。
+  const transferable = additional.filter(path => path !== watchJournal);
+  return inventory(await Promise.all([...handoffPaths, ...transferable].map(async label =>
+    ({ path: await canonicalProjectPath(root, label), label }))), new Set());
 }
 
 async function originalDigest(root: string, entries: unknown) {
@@ -65,7 +87,9 @@ async function rollbackState(root: string, local: string, planId: string, intent
       !sha256(intent.legacy_sha256) || !sha256(intent.knowledge_sha256) || !sha256(intent.revisions_sha256) ||
       !sha256(intent.revision_digest) || !Number.isSafeInteger(intent.revision)) return invalid();
   const handoff = local + '/' + intent.handoff;
-  const preserved = await handoffInventory(await canonicalProjectPath(root, handoff));
+  const additional = intent.evidence_paths ?? [];
+  if (!Array.isArray(additional) || !additional.every(isEvidencePath) || new Set(additional).size !== additional.length) return invalid();
+  const preserved = await handoffInventory(await canonicalProjectPath(root, handoff), additional);
   if (preserved.sha256 !== intent.knowledge_sha256) return invalid();
   // 新版输入和事务单独保存。核对旧备份时使用其独立目录，避免两种内容的共享父目录改变摘要。
   const legacyCopy = await canonicalProjectPath(root, local + '/original');
@@ -75,10 +99,10 @@ async function rollbackState(root: string, local: string, planId: string, intent
   if (await exists(root, retired)) {
     if (await exists(root, revisions) || (await snapshot(retired)).sha256 !== intent.revisions_sha256) return invalid();
   } else {
-    const current = await inspectMigration(root, { recovery: true, lockingDependencies: true });
+    const current = await inspectMigration(root, { recovery: true, lockingDependencies: true, handoffPaths: additional });
     if (current.original.sha256 !== intent.legacy_sha256) return changed(intent.legacy_sha256, current.original.sha256);
     if ((await snapshot(revisions)).sha256 !== intent.revisions_sha256 ||
-        (await handoffInventory(root)).sha256 !== intent.knowledge_sha256) return invalid();
+        (await handoffInventory(root, additional)).sha256 !== intent.knowledge_sha256) return invalid();
     // 保存副本后，用同卷目录改名一次撤下全部新修订。旧资料及其原有配置始终可读。
     await move(root, revisions, retired);
   }
@@ -86,24 +110,22 @@ async function rollbackState(root: string, local: string, planId: string, intent
     revision: intent.revision, revision_digest: intent.revision_digest };
 }
 
-async function prepareRollback(root: string, local: string, planId: string, legacy: string) {
+async function prepareRollback(root: string, local: string, planId: string, legacyFiles: Inventory, additional: string[]) {
   const history = await queryRevisions(root, true);
   if (history.failure) return invalid();
   for (const revision of history.snapshots) if ((await inspectQueryRevision(root, revision)).failure) return invalid();
-  const original = await handoffInventory(root);
+  const original = await handoffInventory(root, additional);
   const active = await inventory([{ path: await canonicalProjectPath(root, revisions), label: revisions }], new Set());
   const handoff = 'handoff-' + randomUUID();
-  const legacyFiles = (await inspectMigration(root, { recovery: true, lockingDependencies: true })).original;
-  if (legacyFiles.sha256 !== legacy) return changed(legacy, legacyFiles.sha256);
   const target = await canonicalProjectPath(root, local + '/' + handoff);
   await copyOriginals(legacyFiles, target);
   await copyOriginals(original, target);
   const saved = await queryRevisions(target, true);
   const head = history.snapshots.at(-1)!;
   if (saved.failure || saved.snapshots.at(-1)?.digest !== head.digest) return invalid();
-  const intent = { plan_id: planId, handoff, legacy_sha256: legacy, knowledge_sha256: original.sha256,
+  const intent = { plan_id: planId, handoff, legacy_sha256: legacyFiles.sha256, knowledge_sha256: original.sha256,
     revisions_sha256: active.sha256, revision: head.raw.revision, revision_digest: head.digest,
-    legacy_entries: legacyFiles.entries, writer_pid: process.pid };
+    legacy_entries: legacyFiles.entries, evidence_paths: additional, writer_pid: process.pid };
   if (!await writeJsonOnce(root, local + '/rollback.json', intent)) return invalid();
   return rollbackState(root, local, planId, intent);
 }
@@ -148,11 +170,20 @@ export async function recoverMigration(project: string, planId: string, command:
         if (result.status === 'completed' && lock) await releaseStale(root, lock.isDirectory());
         return result;
       }
-      const current = await inspectMigration(root, { recovery: true, lockingDependencies: true });
+      const published = await exists(root, firstRevision);
+      const archive = published && await readOptional(root, local + '/archive.json');
+      const archiveRecord: unknown = archive && JSON.parse(archive);
+      const originalEntries = object(archiveRecord) && object(archiveRecord.original) &&
+        archiveRecord.original.sha256 === expected && Array.isArray(archiveRecord.original.files) ? archiveRecord.original.files : undefined;
+      const revision = published && await json(root, firstRevision);
+      if (published && (!archive || !originalEntries || !revision || !object(revision.migration) ||
+          revision.migration.archive_sha256 !== digest(archive))) return invalid();
+      const additional = originalEntries ? await addedEvidencePaths(root, originalEntries) : [];
+      const current = await inspectMigration(root, { recovery: true, lockingDependencies: true, handoffPaths: additional });
       if (current.original.sha256 !== expected) return changed(expected, current.original.sha256);
       const shared = current.plan.findings.filter(item => item.code === 'shared_source_worktrees');
       if (shared.length) return blocked('MIGRATION_PRECONDITIONS', '共享来源仍有其他工作树，请先确认并隔离旧写入', shared);
-      if (!await exists(root, firstRevision)) {
+      if (!published) {
         if (command === 'rollback') return blocked('MIGRATION_NOT_COMMITTED', '尚未发布知识修订，请先恢复中断的迁移');
         const undone = { status: 'completed', action: 'undone', plan_id: planId, input_sha256: expected };
         const location = await exists(root, local);
@@ -176,15 +207,10 @@ export async function recoverMigration(project: string, planId: string, command:
         return undone;
       }
       const completed = await previousReceipt(root, local, planId);
-      const archive = await readOptional(root, local + '/archive.json');
-      const revision = await json(root, firstRevision);
-      if (!completed || completed.original_sha256 !== expected || !archive ||
-          !object(revision?.migration) || revision.migration.archive_sha256 !== digest(archive)) return invalid();
-      const archiveRecord: unknown = JSON.parse(archive);
-      if (!object(archiveRecord) || !object(archiveRecord.original) || archiveRecord.original.sha256 !== expected ||
-          await originalDigest(await canonicalProjectPath(root, local + '/original'), archiveRecord.original.files) !== expected) return invalid();
+      if (!completed || completed.original_sha256 !== expected ||
+          await originalDigest(await canonicalProjectPath(root, local + '/original'), originalEntries) !== expected) return invalid();
       if (command === 'rollback') {
-        const result = await prepareRollback(root, local, planId, expected);
+        const result = await prepareRollback(root, local, planId, current.original, additional);
         if (result.status === 'completed' && lock) await releaseStale(root, lock.isDirectory());
         return result;
       }
