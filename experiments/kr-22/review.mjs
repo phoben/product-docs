@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 // 裁定材料单独读取。受测进程和试次提示包均不加载本文件。
 const warehouse = (path, ...keys) => ['warehouse/' + path + '.md', 1, keys];
@@ -7,7 +8,7 @@ const receipt = 'erpnext/stock/doctype/purchase_receipt/purchase_receipt.py';
 const invoice = 'erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py';
 const receiptTest = receipt.replace('/purchase_receipt.py', '/test_purchase_receipt.py');
 const invoiceTest = invoice.replace('/purchase_invoice.py', '/test_purchase_invoice.py');
-const rubric = {
+export const rubric = {
   W01: [
     ['余量为 80', warehouse('remaining', 'remaining')],
     ['原计划和执行量保留', warehouse('remaining', 'remaining')],
@@ -60,43 +61,48 @@ const rubric = {
   ],
 };
 
-const [auditPath] = process.argv.slice(2);
-const samples = JSON.parse(readFileSync(auditPath, 'utf8'));
-assert.ok(samples.length > 0);
-assert.equal(new Set(samples.map(sample => sample.id)).size, samples.length);
-const byDomain = new Map();
+function review(auditPath) {
+  const samples = JSON.parse(readFileSync(auditPath, 'utf8'));
+  assert.ok(samples.length > 0);
+  assert.equal(new Set(samples.map(sample => sample.id)).size, samples.length);
+  const byDomain = new Map();
 
-for (const { domain, group, question, book, lookups } of samples) {
-  const checks = rubric[question];
-  assert.ok(checks, '未冻结的题目 ' + question);
-  const label = domain + '/' + group;
-  if (!byDomain.has(label)) {
-    byDomain.set(label, { durations: [], attempted: 0, checks: 0, inBook: 0, retrieved: 0, withCitation: 0, failures: 0 });
+  for (const { domain, group, question, book, lookups } of samples) {
+    const checks = rubric[question];
+    assert.ok(checks, '未冻结的题目 ' + question);
+    const label = domain + '/' + group;
+    if (!byDomain.has(label)) {
+      byDomain.set(label, { durations: [], attempted: 0, checks: 0, inBook: 0, retrieved: 0, withCitation: 0, failures: 0 });
+    }
+    const row = byDomain.get(label);
+    row.attempted++;
+    row.checks += checks.length;
+    if (!book) continue;
+    const claims = lookups.flatMap(result => result.claims);
+    row.failures += lookups.filter(result => result.failure).length;
+    row.durations.push(lookups.reduce((sum, result) => sum + result.elapsedMs, 0));
+    for (const [, evidence] of checks) {
+      const alternatives = Array.isArray(evidence[0]) ? evidence : [evidence];
+      const keys = alternatives.flatMap(([, , keys]) => keys);
+      if (!keys.some(key => book.keys.includes(key))) continue;
+      row.inBook++;
+      const hits = claims.filter(claim => keys.includes(claim.key));
+      if (!hits.length) continue;
+      row.retrieved++;
+      if (alternatives.some(([path, line, keys]) => hits.some(claim => keys.includes(claim.key)
+          && claim.citations.some(cite => cite.path === path && cite.locator === 'L' + line)))) row.withCitation++;
+    }
   }
-  const row = byDomain.get(label);
-  row.attempted++;
-  row.checks += checks.length;
-  if (!book) continue;
-  const claims = lookups.flatMap(result => result.claims);
-  row.failures += lookups.filter(result => result.failure).length;
-  row.durations.push(lookups.reduce((sum, result) => sum + result.elapsedMs, 0));
-  for (const [, evidence] of checks) {
-    const alternatives = Array.isArray(evidence[0]) ? evidence : [evidence];
-    const keys = alternatives.flatMap(([, , keys]) => keys);
-    if (!keys.some(key => book.keys.includes(key))) continue;
-    row.inBook++;
-    const hits = claims.filter(claim => keys.includes(claim.key));
-    if (!hits.length) continue;
-    row.retrieved++;
-    if (alternatives.some(([path, line, keys]) => hits.some(claim => keys.includes(claim.key)
-        && claim.citations.some(cite => cite.path === path && cite.locator === 'L' + line)))) row.withCitation++;
-  }
+
+  const quantile = (values, quantile) => values.length
+    ? values.toSorted((a, b) => a - b)[Math.ceil(values.length * quantile) - 1]
+    : null;
+  const metrics = Object.fromEntries([...byDomain.entries()].sort().map(([label, { durations, ...row }]) => [
+    label, { ...row, p50Ms: quantile(durations, 0.5), p95Ms: quantile(durations, 0.95) },
+  ]));
+  return metrics;
 }
 
-const quantile = (values, quantile) => values.length
-  ? values.toSorted((a, b) => a - b)[Math.ceil(values.length * quantile) - 1]
-  : null;
-const metrics = Object.fromEntries([...byDomain.entries()].sort().map(([label, { durations, ...row }]) => [
-  label, { ...row, p50Ms: quantile(durations, 0.5), p95Ms: quantile(durations, 0.95) },
-]));
-console.log(JSON.stringify(metrics, null, 2));
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  console.log(JSON.stringify(review(process.argv[2]), null, 2));
+}
