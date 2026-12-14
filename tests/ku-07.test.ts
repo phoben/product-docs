@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +21,7 @@ const { worktreePin }: typeof import('../src/core/knowledge/transaction.ts') = a
   ? '../dist/core/knowledge/transaction.js' : '../src/core/knowledge/transaction.ts', import.meta.url).href);
 const { summarizeTaskContribution }: typeof import('../src/core/orchestration/task-contribution.ts') = await import(new URL(built
   ? '../dist/core/orchestration/task-contribution.js' : '../src/core/orchestration/task-contribution.ts', import.meta.url).href);
+const { openQuery }: typeof import('../src/sdk.ts') = await import(new URL(built ? '../dist/sdk.js' : '../src/sdk.ts', import.meta.url).href);
 
 const sha256 = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 const id = (kind: string, number: number) => kind + '_00000000-0000-4000-a000-' + String(number).padStart(12, '0');
@@ -138,6 +141,115 @@ test('U01 上架四路并发、翻页和重试后，三道源码题可用且部�
 
 const cite = (number: number) => ({ question: 'Q' + number,
   rules: [{ rule: id('claim', number), evidence: [id('evidence', number)] }] });
+
+test('KU-08 交付前只返回三项有据可用、两项实际采用和线上待查', async t => {
+  const { root, scope, authorization } = await project(t);
+  const client = await openQuery({ root, authorization });
+  t.after(() => client.close());
+  const task = { taskId: scope.taskId, goal };
+  await pages((maxTokens, cursor) => client.context({ ...task, maxTokens, cursor }));
+  const before = files(root);
+  const answer = await client.prepareDelivery(task, { kind: 'answer', answerEvidence: [cite(1), cite(3)] });
+  assert.equal(answer.status, 'completed');
+  assert.deepEqual(answer.summary, ['本轮 3 项有据可用，2 项实际采用。',
+    '还有 1 项待核实。目标部署中 U01 上架是否实际放行？请补查目标部署的运行观察。']);
+  assert.equal(answer.required_gap, null);
+  assert.equal(answer.usage.model_calls, 0);
+  assert.equal(answer.usage.output_bytes, Buffer.byteLength(answer.summary.join('\n')));
+  assert.ok(answer.usage.input_bytes > 0);
+  assert.doesNotMatch(JSON.stringify(answer), /claim_|evidence_|query-|节省|避免.*缺陷/);
+  const receipt = { kind: 'answer' as const, answerEvidence: [cite(1), cite(3)] };
+  const details = await client.deliveryDetails(task, receipt);
+  const repeated = await client.deliveryDetails(task, receipt);
+  assert.deepEqual(repeated, details);
+  assert.deepEqual(files(root), before);
+});
+
+test('KU-08 授权 MCP 连接在无 Hook 时沿用分题回执，调用方无法提交可信回执', async t => {
+  const { root, scope, authorization } = await project(t);
+  const { cursorKey, now, ...policy } = authorization;
+  const policyFile = join(dirname(root), 'mcp-policy.json');
+  writeFileSync(policyFile, JSON.stringify(policy));
+  const child = spawn(process.execPath, ['--import', clock, entry, 'mcp', '--project', root], {
+    env: { ...process.env, ONTOWICK_MCP_POLICY: undefined, ONTOWICK_QUERY_POLICY_FILE: policyFile },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  const request = async (method: string, params: object) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id: ++id }) + '\n');
+    const line = await lines.next();
+    assert.equal(line.done, false);
+    const response = JSON.parse(line.value);
+    assert.equal(response.id, id);
+    assert.equal(response.error, undefined, JSON.stringify(response));
+    return response.result;
+  };
+  await request('initialize', { protocolVersion: '2025-11-25', clientInfo: { name: '隔离测试' }, capabilities: {} });
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  const list = await request('tools/list', {});
+  assert.ok(list.tools.some((tool: { name: string }) => tool.name === 'ontowick_delivery_summary'));
+  const call = async (name: string, args: object) => (await request('tools/call', { name, arguments: args })).structuredContent;
+  const task = { taskId: scope.taskId, goal };
+  const before = files(root);
+  assert.deepEqual((await call('ontowick_delivery_summary', task)).summary, []);
+  const context = await call('ontowick_context', { ...task, maxTokens: 20000 });
+  assert.equal(context.status, 'needs_agent');
+  assert.deepEqual((await call('ontowick_delivery_summary', task)).summary, [
+    '本轮 3 项有据可用。', '还有 1 项待核实。目标部署中 U01 上架是否实际放行？请补查目标部署的运行观察。',
+  ]);
+  assert.equal((await call('ontowick_delivery_summary', { ...task, authorization: policy, answerEvidence: [cite(1)] })).status, 'blocked');
+  const details = await call('ontowick_delivery_details', task);
+  assert.deepEqual(details.counts, { available: 3, pending: 1 });
+  assert.ok(details.items.every((item: { receiptIds: string[] }) => item.receiptIds.length));
+  writeFileSync(policyFile, JSON.stringify({ ...policy, permissionVersion: '2', taskContexts: [] }));
+  assert.deepEqual((await call('ontowick_delivery_summary', task)).summary, []);
+  assert.deepEqual((await call('ontowick_delivery_details', task)).items, []);
+  assert.deepEqual(files(root), before);
+});
+
+test('KU-08 项目偏好控制附加摘要，关闭时仍交代线上缺口；新会话和撤权后静默', async t => {
+  const { root, scope, authorization, input, questions } = await project(t);
+  let current = authorization;
+  const client = await openQuery({ root, authorization, refreshAuthorization: () => current });
+  const other = await openQuery({ root, authorization });
+  t.after(() => Promise.all([client.close(), other.close()]));
+  const task = { taskId: scope.taskId, goal };
+  const empty = await client.prepareDelivery(task);
+  assert.deepEqual(empty.summary, []);
+  assert.equal(empty.required_gap, null);
+  assert.equal(empty.usage.output_bytes, 0);
+  await client.context(task);
+  const configPath = join(root, 'product-docs.config.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  const missing = '还有 1 项待核实。目标部署中 U01 上架是否实际放行？请补查目标部署的运行观察。';
+  writeFileSync(configPath, JSON.stringify({ ...config, delivery_summary: 'risks' }));
+  assert.deepEqual((await client.prepareDelivery(task)).summary, [missing]);
+  writeFileSync(configPath, JSON.stringify({ ...config, delivery_summary: 'off' }));
+  const hidden = await client.prepareDelivery(task);
+  assert.deepEqual(hidden.summary, []);
+  assert.equal(hidden.required_gap, missing);
+  const details = await client.deliveryDetails(task);
+  assert.deepEqual(details.counts, { available: 3, pending: 1 });
+  assert.ok(details.items.every((item: { receiptIds: string[] }) => item.receiptIds.length > 0));
+  assert.deepEqual((await other.deliveryDetails(task)).items, []);
+
+  const changed = input('task-' + scope.taskId, { questions: questions.slice(0, 1) });
+  current = { ...authorization, permissionVersion: '2', taskContexts: [{ id: scope.taskId, sha256: changed }] };
+  await client.context(task);
+  assert.deepEqual((await client.deliveryDetails(task)).counts, { available: 1, pending: 0 });
+  input('task-' + scope.taskId, { questions });
+  current = { ...authorization, permissionVersion: '3' };
+  assert.deepEqual((await client.deliveryDetails(task)).counts, { available: 3, pending: 1 });
+
+  current = { ...authorization, permissionVersion: '4', taskContexts: [] };
+  const revoked = await client.prepareDelivery(task);
+  assert.deepEqual(revoked.summary, []);
+  assert.equal(revoked.required_gap, null);
+  assert.deepEqual((await client.deliveryDetails(task)).items, []);
+});
 
 test('仅采纳终稿结构化引用，未提交引用时省略采用数', async t => {
   const { root, scope, authorization, query } = await project(t);
@@ -305,5 +417,13 @@ test('正式开发收尾回执只计已明确采纳的两道源码题', async t 
   } });
   assert.deepEqual(revoked.counts, { available: 2, pending: 1 });
   assert.ok(!revoked.items.some(item => item.questionId === 'Q3'));
+  assert.deepEqual(files(root), before);
+
+  const client = await openQuery({ root, authorization: request.authorization, includeDevelopmentTasks: true });
+  t.after(() => client.close());
+  const task = { taskId: scope.taskId, goal };
+  assert.notEqual((await client.context(task)).status, 'blocked');
+  const delivered = await client.prepareDelivery(task, { kind: 'development', result: finish });
+  assert.match(delivered.summary[0], /3 项有据可用，2 项实际采用/);
   assert.deepEqual(files(root), before);
 });
