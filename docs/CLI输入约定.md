@@ -234,6 +234,22 @@
 
 用 `maintenance closeout status [批次编号] --json` 查看本工作树的历史批次。派工已登记时可看到请求编号和预留额度。发布状态以实际发布回执为准。
 
+## 知识维护独立查证
+
+从正式收尾的 `processing` 项取得批次编号和 `request.id`。宿主在同一项目工作树使用下列命令，查证沿用项目已批准的准确模型。
+
+```powershell
+ontowick maintenance verification run <批次编号> <请求编号> <codex|claude> --json
+ontowick maintenance verification status <批次编号> <请求编号> --json
+ontowick maintenance verification candidate <回执编号> --json
+```
+
+`run` 在同批只有一个有效租约，取得租约后使用隔离会话。交接含短任务、获准材料的项目相对路径、版本、差异、规则和测试索引。查证人读取固定原件，返回条件、例外、逐行引用、测试结果和待查项。`submitted` 向主窗口返回摘要与回执编号。同一请求重放读回原回执。`candidate` 供具备当前读取授权的审核方查阅版本 1 候选，并核对项目、工作树、批次、授权修订、固定来源及宿主调用记录。
+
+`paused` 保留原因、先前证据和剩余维护额度。接续时运行原 `run` 命令。租约过期可以接续，旧持有者的提交会被拒绝。启动一次查证占用一个本地维护单位，完成后按累计使用量结算。本地维护单位不代表服务商计费金额。请求用完预留额度时保留断点，宿主不自动替换模型。
+
+Codex 使用新建的临时 App Server 线程。当前配置含其他 MCP 工具或不满足隔离条件时停止派工。做宿主验收时可将 `ONTOWICK_CODEX_VERIFICATION_HOME` 设为已单独准备的 Codex 配置目录，必要时用 `ONTOWICK_CODEX_VERIFICATION_BIN` 指定原生可执行文件的绝对路径。Claude Code 使用限制模式及单独的临时工作目录，仅开放读取工具。查证人提交的是知识候选，独立审核和发布由后续流程执行。
+
 ## Agent 任务分流
 
 用户可直接说「切换协作模式」「先暂停」「继续」「现在做到哪了」或「先帮我处理普通仓超收」。宿主在当前项目运行 `ontowick flow status --json` 找到原分流，技术参数由宿主填写。项目内各工作树单独保留清单、检查点、答复及提醒。

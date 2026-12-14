@@ -63,6 +63,7 @@ export async function run(args: string[]) {
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
       '知识维护授权：maintenance authorization status | grant --yes | pause|resume|revoke <当前修订> --yes。',
       '知识维护收尾：maintenance closeout prepare|finish <任务编号> | status [批次编号] | decide <批次编号> --yes。',
+      '知识维护查证：maintenance verification run <批次编号> <请求编号> <codex|claude> | status <批次编号> <请求编号> | candidate <回执编号>。',
       '授权说明与示例见 docs/知识维护授权.md。',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
@@ -315,6 +316,11 @@ export async function run(args: string[]) {
         if (subject === 'closeout') {
           const { maintenanceCloseoutCommand } = await import('../core/maintenance/closeout.ts');
           result = await maintenanceCloseoutCommand(root, rest.slice(1), used.has('--yes'), readInput);
+          break;
+        }
+        if (subject === 'verification') {
+          const { maintenanceVerificationCommand } = await import('../core/maintenance/verification.ts');
+          result = await maintenanceVerificationCommand(root, rest.slice(1), used.has('--yes'));
           break;
         }
         const { readMaintenanceAuthorization, grantMaintenanceAuthorization, changeMaintenanceAuthorization } =
