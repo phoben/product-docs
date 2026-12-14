@@ -61,6 +61,8 @@ export async function run(args: string[]) {
       '会话复核：review status | review claim <codex|claude> [租约秒数] | review submit <复核编号> <令牌>',
       '分题补查：review status | claim <宿主> <缺口> [租约秒数] | submit <缺口> <令牌>，附加 --task-id 编号。确认候选或人工决定见输入指南。',
       '维护：impact [--artifacts] | progress | update | recover-update <事务编号> | audit',
+      '知识维护授权：maintenance authorization status | grant --yes | pause|resume|revoke <当前修订> --yes。',
+      '授权说明与示例见 docs/知识维护授权.md。',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',
       '独立盘点：inventory save <entry|write|candidates|expected|questions> | inventory read <清单类别> <范围> [修订] | inventory audit <范围> [问题集修订]',
       '独立评测：evaluation open|freeze|blind|judge|follow-up|summary|report；publish|flag|revoke 需要 --yes。授权和标准输入格式见 CLI 输入约定。',
@@ -114,7 +116,7 @@ export async function run(args: string[]) {
       discovery: ['--host', '--workspace', '--yes'],
       build: ['--format', '--renderer', '--audience'], pack: [], serve: [], verify: ['--runner'],
       impact: ['--artifacts'], update: [], progress: [], 'recover-update': [], status: [], audit: [], batch: [], event: [], 'video-impact': ['--changed'], hooks: [],
-      knowledge: ['--valid-at', '--known-at', '--conditions'],
+      knowledge: ['--valid-at', '--known-at', '--conditions'], maintenance: ['--yes'],
       overview: ['--revision', ...answerFlags], roles: [...revisionFlags, ...answerFlags],
       flows: [...revisionFlags, ...answerFlags, '--operation'], glossary: [...revisionFlags, ...answerFlags],
       search: [...revisionFlags, ...timeFlags, ...answerFlags], rules: [...revisionFlags, ...timeFlags, ...answerFlags, '--receipt'],
@@ -305,6 +307,23 @@ export async function run(args: string[]) {
         else if (rest[0] === 'read' && (rest.length === 3 || rest.length === 4)) result = await readInventory(root, rest[1], rest[2], rest[3]);
         else if (rest[0] === 'audit' && (rest.length === 2 || rest.length === 3)) result = await auditInventory(root, rest[1], await readInput('knowledge'), rest[2]);
         else throw new Error('请按 --help 指定独立盘点命令、范围和修订');
+        break;
+      }
+      case 'maintenance': {
+        const { readMaintenanceAuthorization, grantMaintenanceAuthorization, changeMaintenanceAuthorization } =
+          await import('../core/maintenance/authorization.ts');
+        const [subject, action, revision] = rest;
+        if (subject !== 'authorization') throw new Error('请使用 maintenance authorization 查看管理入口。');
+        if (rest.length === 2 && action === 'status' && !used.has('--yes')) {
+          result = await readMaintenanceAuthorization(root);
+        } else if (rest.length === 2 && action === 'grant') {
+          if (!used.has('--yes')) throw new Error('请核对授权请求并使用 --yes 明确确认。');
+          result = await grantMaintenanceAuthorization(root, await readInput('maintenance-authorization'));
+        } else if (rest.length === 3 && (action === 'pause' || action === 'resume' || action === 'revoke')
+          && /^[1-9]\d*$/.test(revision)) {
+          if (!used.has('--yes')) throw new Error('请核对当前授权修订并使用 --yes 明确确认。');
+          result = await changeMaintenanceAuthorization(root, action, Number(revision));
+        } else throw new Error('知识维护授权参数不完整，请查看 --help。');
         break;
       }
       case 'knowledge': {
