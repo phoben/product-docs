@@ -13,7 +13,19 @@ const seed = 'kr22-codex-102-v1';
 const model = 'gpt-6.2-sol';
 const effort = 'medium';
 const timeoutMs = 120_000;
-const questions = { warehouse: ['W01', 'W02'], erpnext: ['P01', 'P02', 'P03'] };
+const questions = { warehouse: ['W01', 'W02'], erpnext: ['P01', 'P02', 'P03'], P03: ['P03'], W02: ['W02'] };
+const latestCandidate = 'a326a6144b14205e1f3797e52178e9b8d385daa5';
+const latestRuntime = '02d5b6fa52b600f3e1e0f18d7a7169616420c7552bfce460943d00ed7ebd039d';
+const latestSeed = 'kr22-codex-fixed-v1';
+const latestConditions = [
+  ['P03', 'complete', 'development'],
+  ['P03', 'missing-material', 'development'],
+  ['W02', 'complete', 'development'],
+  ['W02', 'complete', 'runtime'],
+];
+const adoption = fileURLToPath(new URL('./adoption.mjs', import.meta.url));
+const latestRubric = fileURLToPath(new URL('./codex-latest-review.md', import.meta.url));
+const rubricDigest = () => digest(readFileSync(latestRubric));
 const isolationFlags = ['--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--ephemeral',
   '-s', 'read-only', '-c', 'windows.sandbox="unelevated"', '-c', 'web_search="disabled"',
   '-c', 'mcp_servers={}', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort="' + effort + '"',
@@ -42,7 +54,8 @@ function prepare(stateFile, target) {
   const groups = [...new Set(oldPlan.map(trial => trial.group))].sort();
   const inputs = [];
   const plan = [];
-  for (const [sample, ids] of Object.entries(questions)) {
+  for (const sample of ['warehouse', 'erpnext']) {
+    const ids = questions[sample];
     for (const group of groups) {
       const prompt = ['根据给定材料逐题回答。每题将结论拆成简短的事实陈述，附实际支持它的文件行号，分别说明源码、上游断言和现场观察。'
         + ' 如果源码和断言足以完成该题的源码咨询，firstDecision 填 adopt，否则填 hold，并列出缺失信息。'
@@ -74,6 +87,38 @@ function prepare(stateFile, target) {
   const manifest = { seed, cli, model, effort, timeoutMs, versions, inputs, plan };
   store(join(directory, 'manifest.json'), manifest);
   console.log(JSON.stringify({ directory, planSha256: digest(JSON.stringify(plan)), inputs, versions }, null, 2));
+}
+
+function prepareLatest(stateFile, target) {
+  const state = load(stateFile);
+  assert.equal(state.latest, true);
+  assert.equal(state.candidate ?? state.checkout, latestCandidate);
+  assert.equal(state.runtime_digest, latestRuntime, '运行时与已集成的构建候选不符');
+  mkdirSync(target);
+  const directory = realpathSync(target);
+  for (const name of ['inputs', 'sessions', 'raw', 'review']) mkdirSync(join(directory, name));
+  store(join(directory, 'answer.schema.json'), schema);
+  const inputs = latestConditions.map(([sample, group, purpose]) => {
+    const key = [sample, group, purpose].join('-');
+    const packet = execFileSync(process.execPath, [adoption, 'packet', stateFile, sample, group, purpose], {
+      encoding: 'utf8', timeout: 30_000,
+    });
+    const common = '只用给定材料回答原题，说明结论的适用范围。将首答拆成简短事实，每条附支持它的文件和行号。'
+      + ' 在 answers 中提交一题，id 为 ' + sample + '，firstDecision 表示能否直接用于指定用途，可用填 adopt，需补查填 hold。'
+      + ' 在 gaps 具体写明仍需核对的事项，正文尽量不超过 550 个汉字。';
+    const material = common + '\n\n' + packet;
+    writeFileSync(join(directory, 'inputs', key + '.txt'), material, { flag: 'wx' });
+    return { key, sample, group, purpose, sha256: digest(material), bytes: Buffer.byteLength(material) };
+  });
+  const plan = inputs.flatMap(input => [1, 2, 3].map(repeat => ({
+    ...input, repeat, id: digest(JSON.stringify([latestSeed, input.key, repeat])).slice(0, 16),
+  }))).sort((a, b) => a.id.localeCompare(b.id));
+  const versions = { checkout: state.candidate ?? state.checkout, runtime: state.runtime_digest, erpnextCommit: state.erpnextCommit,
+    books: Object.fromEntries(Object.entries(state.revisions).map(([key, row]) => [key, row.digest])), originals: state.originals };
+  const manifest = { seed: latestSeed, latest: true, cli, model, effort, timeoutMs, versions, inputs, plan,
+    rubricSha256: rubricDigest(), schemaSha256: digest(readFileSync(join(directory, 'answer.schema.json'))) };
+  store(join(directory, 'manifest.json'), manifest);
+  console.log(JSON.stringify({ directory, planSha256: digest(JSON.stringify(plan)), rubricSha256: manifest.rubricSha256, inputs, versions }, null, 2));
 }
 
 function inspect(stdout, stderr, sample, exitCode, timedOut) {
@@ -136,19 +181,36 @@ async function attempt(directory, exe, trial) {
   if (result.outcome === 'completed') {
     store(join(directory, 'review', digest('review/' + trial.id).slice(0, 16) + '.json'), answer);
   }
-  console.log(JSON.stringify(receipt));
+  console.log(JSON.stringify({ outcome: receipt.outcome, elapsedMs, stop: receipt.stop, usage: receipt.usage,
+    ...(!['P03', 'W02'].includes(trial.sample) && receipt) }));
   return result.stop || result.outcome === 'failed';
 }
 
-async function run(target, exe, limit) {
+async function run(target, exe, limit, latest = false) {
   const directory = realpathSync(target);
-  assert.ok(Number.isSafeInteger(limit) && limit >= 1 && limit <= 24);
+  const size = latest ? 12 : 24;
+  assert.ok(Number.isSafeInteger(limit) && limit >= 1 && limit <= size);
   const manifest = load(join(directory, 'manifest.json'));
   assert.deepEqual(manifest.cli, cli);
-  assert.equal(manifest.plan.length, 24);
-  assert.equal(new Set(manifest.plan.map(trial => trial.id)).size, 24);
-  for (const sample of Object.keys(questions)) {
-    assert.equal(manifest.plan.filter(trial => trial.sample === sample).length, 12);
+  assert.equal(Boolean(manifest.latest), latest);
+  assert.equal(manifest.plan.length, size);
+  assert.equal(new Set(manifest.plan.map(trial => trial.id)).size, size);
+  if (latest) {
+    assert.equal(manifest.versions.checkout, latestCandidate);
+    assert.equal(manifest.versions.runtime, latestRuntime);
+    assert.equal(manifest.seed, latestSeed);
+    assert.equal(manifest.rubricSha256, rubricDigest(), '裁定口径在冻结后发生变化');
+    assert.equal(manifest.schemaSha256, digest(readFileSync(join(directory, 'answer.schema.json'))));
+    const keys = latestConditions.map(row => row.join('-'));
+    assert.deepEqual(new Set(manifest.plan.map(trial => trial.key)), new Set(keys));
+    for (const key of keys) {
+      const entries = manifest.plan.filter(trial => trial.key === key);
+      assert.deepEqual(entries.map(trial => trial.repeat).sort(), [1, 2, 3]);
+      for (const entry of entries) assert.equal(entry.id, digest(JSON.stringify([latestSeed, key, entry.repeat])).slice(0, 16));
+    }
+    assert.deepEqual(manifest.plan.map(trial => trial.id), manifest.plan.map(trial => trial.id).toSorted());
+  } else {
+    for (const sample of ['warehouse', 'erpnext']) assert.equal(manifest.plan.filter(trial => trial.sample === sample).length, 12);
   }
   const lock = join(directory, 'run.lock');
   store(lock, { pid: process.pid });
@@ -172,6 +234,8 @@ async function run(target, exe, limit) {
 }
 
 const [mode, first, second, third] = process.argv.slice(2);
-if (mode === 'prepare') prepare(first, second);
+if (mode === 'prepare-latest') prepareLatest(first, second);
+else if (mode === 'run-latest') await run(first, second, Number(third), true);
+else if (mode === 'prepare') prepare(first, second);
 else if (mode === 'run') await run(first, second, Number(third));
-else throw new Error('用法：prepare <本地基线状态> <新证据目录> | run <证据目录> <Codex 可执行文件> <本次最多启动数>');
+else throw new Error('用法：prepare|prepare-latest <本地基线状态> <新证据目录> | run|run-latest <证据目录> <Codex 可执行文件> <本次最多启动数>');

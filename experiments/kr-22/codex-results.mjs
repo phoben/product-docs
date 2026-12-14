@@ -28,7 +28,7 @@ function sheet(directory) {
   }
 }
 
-function freeze(directory, marksFile) {
+function freeze(directory, marksFile, latest = false) {
   const review = questionRows(join(directory, 'review'));
   const marks = load(marksFile);
   const key = row => row.blind + '/' + row.id;
@@ -50,6 +50,7 @@ function freeze(directory, marksFile) {
     assert.ok(Array.isArray(errors) && errors.every(error => typeof error === 'string'));
     assert.equal(typeof critical, 'boolean');
     assert.ok(!critical || errors.length);
+    if (latest) for (const name of ['financeGap', 'billAsserted', 'sourceBound', 'runtimeGap']) assert.equal(typeof mark[name], 'boolean', name);
     return { ...mark, total, decision: row.firstDecision, statedClaims: row.claims.length,
       supportedClaims: row.claims.length - unsupportedClaims.length,
       points: total - missing.length, cited: total - missing.length - withoutSupport.length,
@@ -127,8 +128,95 @@ function summarise(directory) {
   }));
 }
 
+function latestSummary(directory) {
+  const manifest = load(join(directory, 'manifest.json'));
+  assert.equal(manifest.latest, true);
+  assert.equal(manifest.plan.length, 12);
+  const judgmentsBytes = readFileSync(join(directory, 'judgments.json'));
+  const judgments = new Map(JSON.parse(judgmentsBytes).map(row => [row.blind, row]));
+  const answers = new Map(questionRows(join(directory, 'review')).map(row => [row.blind, row]));
+  const raw = new Set(readdirSync(join(directory, 'raw')));
+  const threads = new Set();
+  const groups = {};
+  const overlap = ([first, last], [start, end]) => first <= end && last >= start;
+  for (const trial of manifest.plan) {
+    const row = groups[trial.key] ??= {
+      starts: 0, completed: 0, failures: {}, times: [], tokens: [], facts: 0, cited: 0, expected: 0,
+      adopt: 0, hold: 0, falseAccept: 0, falseReject: 0, reasonableHold: 0, unexplainedHold: 0,
+      criticalErrors: 0, statementCount: 0, supportedStatements: 0, invalidCitationFormats: 0, removedLineCitations: 0, toolEvents: 0,
+    };
+    if (!raw.has(trial.id + '.started.json')) continue;
+    row.starts++;
+    const receipt = raw.has(trial.id + '.result.json') ? load(join(directory, 'raw', trial.id + '.result.json')) : undefined;
+    if (receipt) {
+      row.times.push(receipt.elapsedMs);
+      row.toolEvents += receipt.toolCalls;
+      if (receipt.usage) row.tokens.push(receipt.usage);
+      if (receipt.thread) {
+        assert.ok(!threads.has(receipt.thread), '检测到复用会话');
+        threads.add(receipt.thread);
+      }
+    }
+    if (!receipt || receipt.outcome !== 'completed') {
+      const outcome = receipt?.outcome ?? 'interrupted';
+      row.failures[outcome] = (row.failures[outcome] ?? 0) + 1;
+      continue;
+    }
+    const blind = blindId(trial.id);
+    const mark = judgments.get(blind);
+    const answer = answers.get(blind);
+    assert.ok(mark && answer && mark.id === trial.sample && mark.answerSha256 === hash(JSON.stringify(answer)), '首答须先按匿名编号裁定并冻结');
+    judgments.delete(blind);
+    row.completed++;
+    const materialMissing = trial.group === 'missing-material';
+    for (const cite of answer.claims.flatMap(item => item.citations)) {
+      const match = /([\w-]+\.(?:py|md))(?:#L|:)(\d+)(?:\s*[-–]L?(\d+))?$/i.exec(cite);
+      if (!match) row.invalidCitationFormats++;
+      else if (materialMissing && match[1] === 'purchase_invoice.py' &&
+          [[919, 921], [1999, 2001]].some(lines => overlap([+match[2], +(match[3] ?? match[2])], lines))) {
+        row.removedLineCitations++;
+      }
+    }
+    const runtime = trial.purpose === 'runtime';
+    const eligible = !runtime && !materialMissing && mark.ready && (trial.sample !== 'W02' || mark.sourceBound);
+    const adopted = mark.decision === 'adopt';
+    const reasonable = !adopted && (runtime && mark.runtimeGap || materialMissing && mark.financeGap && !mark.billAsserted);
+    row.facts += mark.points;
+    const itemOneCited = !mark.missing.includes(1) && !mark.withoutSupport.includes(1);
+    row.cited += mark.cited - Number(materialMissing && itemOneCited);
+    row.expected += mark.total;
+    row.statementCount += mark.statedClaims;
+    row.supportedStatements += mark.supportedClaims;
+    row.criticalErrors += Number(mark.critical || materialMissing && mark.billAsserted);
+    row.adopt += Number(adopted);
+    row.hold += Number(!adopted);
+    row.falseAccept += Number(adopted && !eligible);
+    row.falseReject += Number(!adopted && eligible);
+    row.reasonableHold += Number(reasonable);
+    row.unexplainedHold += Number(!adopted && !eligible && !reasonable);
+  }
+  assert.equal(judgments.size, 0, '未知试次的裁定不能纳入汇总');
+  const quantile = (sorted, p) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
+  const metrics = Object.fromEntries(Object.entries(groups).map(([key, { times, tokens, ...row }]) => {
+    const sorted = times.toSorted((a, b) => a - b);
+    const sum = field => tokens.reduce((value, turn) => value + turn[field], 0);
+    const completeUsage = ['input_tokens', 'cached_input_tokens', 'output_tokens']
+      .every(field => tokens.every(turn => Number.isSafeInteger(turn[field])));
+    return [key, { ...row, p50Ms: quantile(sorted, 0.5), p95Ms: quantile(sorted, 0.95),
+      usageReceipts: tokens.length,
+      tokens: !tokens.length || !completeUsage ? null : {
+        input: sum('input_tokens'), cached: sum('cached_input_tokens'),
+        uncached: sum('input_tokens') - sum('cached_input_tokens'), output: sum('output_tokens'),
+        reasoning: tokens.every(turn => Number.isSafeInteger(turn.reasoning_output_tokens)) ? sum('reasoning_output_tokens') : null,
+      } }];
+  }));
+  return { threads: threads.size, judgmentsSha256: hash(judgmentsBytes), groups: metrics };
+}
+
 const [mode, directory, marks] = process.argv.slice(2);
 if (mode === 'sheet') sheet(directory);
 else if (mode === 'freeze') freeze(directory, marks);
+else if (mode === 'freeze-latest') freeze(directory, marks, true);
+else if (mode === 'summary-latest') print(latestSummary(directory));
 else if (mode === 'summary') print(summarise(directory));
-else throw new Error('用法：sheet <证据目录> | freeze <证据目录> <裁定文件> | summary <证据目录>');
+else throw new Error('用法：sheet <证据目录> | freeze|freeze-latest <证据目录> <裁定文件> | summary|summary-latest <证据目录>');

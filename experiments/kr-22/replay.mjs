@@ -149,11 +149,16 @@ function book(project, rules, domain, version, sourceVersion, latest) {
   }));
 }
 
-function prepare(source, latest = false) {
+function prepare(source, latest = false, pinnedCandidate) {
   const publicRepo = resolve(source);
   assert.equal(git(publicRepo, 'rev-parse', 'HEAD').toString().trim(), erpnextCommit);
   assert.equal(git(publicRepo, 'status', '--porcelain', '--untracked-files=no').toString().trim(), '');
   if (!latest) assert.equal(git(root, 'diff', candidateCommit, '--', 'src', 'schemas', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json').length, 0);
+  if (pinnedCandidate) {
+    assert.match(pinnedCandidate, /^[a-f0-9]{40}$/);
+    assert.equal(git(root, 'diff', pinnedCandidate, '--', 'src', 'schemas', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json').length,
+      0, '当前源码、Schema 或构建配置与固定候选不同');
+  }
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'ontowick kr-22 ')));
   try {
     const oldRuntime = latest ? undefined : runtime(scratch, 'old');
@@ -193,7 +198,7 @@ function prepare(source, latest = false) {
     }
     const state = {
       scratch, node: process.version, erpnextCommit,
-      ...(latest ? { latest: true, checkout: git(root, 'rev-parse', 'HEAD').toString().trim(),
+      ...(latest ? { latest: true, checkout: git(root, 'rev-parse', 'HEAD').toString().trim(), ...(pinnedCandidate && { candidate: pinnedCandidate }),
         runtime_digest: runtimeDigest(join(scratch, 'new')) } : { oldRuntime, oldToolCommit, candidateCommit }),
       newRuntime, revisions, originals: Object.fromEntries(Object.entries(originals).map(([path, bytes]) => [path, hash(bytes)])),
     };
@@ -259,7 +264,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     print(prepare(first));
     break;
   case 'prepare-latest':
-    print(prepare(first, true));
+    print(prepare(first, true, second));
     break;
   case 'packet': {
     const trial = schedule(second).find(item => item.id === third);
