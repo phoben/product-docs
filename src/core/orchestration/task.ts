@@ -349,7 +349,8 @@ export async function readDevelopmentCloseout(root: string, id: string) {
   } : undefined;
   const ruleFiles = Object.fromEntries(context.scope.rule_verification?.rules.flatMap(rule =>
     [...rule.paths, ...rule.tests.map(test => test.path)].map(path => [path, context.inputs.rule_baseline?.files[path] ?? null])) ?? []);
-  return { context_digest: seal(context), files: { ...context.inputs.files, ...ruleFiles }, receipt };
+  return { context_digest: seal(context), files: { ...context.inputs.files, ...ruleFiles }, receipt,
+    git_head: context.project.git_head, git_ref: context.project.git_ref ?? null };
 }
 
 async function checkpoints(root: string, context: Context): Promise<Entry[]> {

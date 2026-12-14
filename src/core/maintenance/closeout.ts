@@ -233,7 +233,7 @@ async function makeBatch(root: string, plan: Plan, receipt: Receipt, run: Awaite
   return batch;
 }
 
-async function matchingPins(root: string, pins: ReadonlyArray<readonly [string, string | null]>) {
+export async function matchingPins(root: string, pins: ReadonlyArray<readonly [string, string | null]>) {
   for (const [path, expected] of pins) {
     const file = await canonicalProjectPath(root, path);
     const contents = await readFile(file).catch((error: NodeJS.ErrnoException) => {
