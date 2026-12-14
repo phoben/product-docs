@@ -175,7 +175,7 @@ async function serve(indexFile, trace) {
 }
 
 async function session(exe, specification, path, probe) {
-  const { task, trial, output, configured } = specification;
+  const { task, trial, output, configured, verifyIdentity } = specification;
   mkdirSync(path);
   const cwd = join(path, 'consumer');
   mkdirSync(cwd);
@@ -227,6 +227,11 @@ async function session(exe, specification, path, probe) {
   try {
     await rpc('initialize', { clientInfo: { name: 'kr22_native_pair', version: '1' }, capabilities: { experimentalApi: true } });
     send({ method: 'initialized' });
+    if (verifyIdentity) {
+      const identity = await rpc('account/read', { refreshToken: false });
+      assert.equal(identity.account?.type, 'chatgpt');
+      assert.ok(await rpc('account/rateLimits/read', {}), '当前宿主未读回服务端账户额度');
+    }
     const thread = await rpc('thread/start', { cwd, ephemeral: true, model, approvalPolicy: 'never', sandbox: 'read-only',
       config: { mcp_servers: servers, model_reasoning_effort: effort } });
     assert.equal(thread.model, model);
@@ -447,12 +452,48 @@ function report(output, verify) {
   print(aggregate);
 }
 
+async function resumeOne(exe, output) {
+  const manifest = json(join(output, 'manifest.json'));
+  assert.equal(manifest.candidate, candidate);
+  assert.equal(hash(JSON.stringify(manifest.order)), '3a82893baac593ce458ec6f4ff379b6c32ce47fef5c1e360e298fa02cbac17ca');
+  assert.equal(manifest.prompts.warehouse, hash(prompts.warehouse));
+  const checks = Object.values(json(join(output, 'probe-readonly.json')));
+  assert.equal(checks.filter(item => item.zeroModel).length, 4);
+  const directory = join(output, 'trials');
+  const seen = readdirSync(directory).filter(name => name.endsWith('.started.json'));
+  assert.equal(seen.length, 11);
+  assert.ok(seen.every(name => existsSync(join(directory, name.replace('.started.json', '.result.json')))));
+  const [trial, ...extra] = manifest.order.filter(item => !seen.includes(item.id + '.started.json'));
+  assert.equal(extra.length, 0);
+  assert.deepEqual([trial.id, trial.name, trial.arm, trial.repeat], ['cadf36fde057a901', 'warehouse', 'tool', 3]);
+  const task = manifest.lookups[trial.name];
+  const { runtimeDigest } = await import(pathToFileURL(join(manifest.candidateRoot, 'experiments/kr-22/replay.mjs')).href);
+  assert.equal(runtimeDigest(join(output, 'inputs/new')), manifest.runtime);
+  const trust = json(task.policyFile).evaluationAuthority;
+  assert.ok(trust.entries.length && trust.entries.every(item => Date.parse(item.report.expires_at) > Date.now() + 300_000),
+    '冻结授权已过期或不足以覆盖本次会话');
+  const configured = configuredServers(exe);
+  const spec = { output, trial, configured, task, verifyIdentity: true };
+  const proofPath = mkdtempSync(join(output, 'continuation-probe-'));
+  const proof = await session(exe, spec, join(proofPath, 'check'), true);
+  assert.equal(proof.zeroModel, true);
+  put(join(proofPath, 'receipt.json'), { ...proof, remoteAccountRead: true });
+  const base = join(directory, trial.id);
+  put(base + '.started.json', { at: new Date().toISOString(), name: trial.name, readOnlyTools: true, continuation: true });
+  let result;
+  try { result = await session(exe, spec, base, false); }
+  catch (error) { result = { status: 'failed', error: error.message }; }
+  put(base + '.result.json', result);
+  print(result);
+}
+
 const [mode, first, second, third] = process.argv.slice(2);
 if (mode === 'prepare') {
   mkdirSync(third);
   await projects(resolve(first), resolve(second), realpathSync(third));
 } else if (mode === 'serve') await serve(first, second);
 else if (mode === 'probe' || mode === 'run') await run(resolve(first), realpathSync(second), mode === 'probe');
+else if (mode === 'resume-one') await resumeOne(resolve(first), realpathSync(second));
 else if (mode === 'freeze') freeze(realpathSync(first), resolve(second));
 else if (mode === 'report') report(realpathSync(first), second === 'finish');
-else throw new Error('用法：prepare <固定候选检出> <重建库状态文件> <新证据目录> | probe/run <Codex.exe> <证据目录> | freeze <证据目录> <匿名裁定> | report <证据目录> [finish]');
+else throw new Error('用法：prepare <固定候选检出> <重建库状态文件> <新证据目录> | probe/run/resume-one <Codex.exe> <证据目录> | freeze <证据目录> <匿名裁定> | report <证据目录> [finish]');
