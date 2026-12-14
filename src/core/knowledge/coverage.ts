@@ -8,6 +8,7 @@ import { digest, knowledgeInstant, object, type KnowledgeRecord } from '../../sc
 import { digest as sourceIdentity } from '../../adapters/sources/selection.ts';
 import { readInventory, type Clue, type Target } from '../inventory.ts';
 import { inspectRun } from '../runs.ts';
+import { canonicalPath } from '../paths.ts';
 import { readSourceWatch } from '../sync/journal.ts';
 import { reconcileStoppedWatch, slash } from '../sync/reconcile.ts';
 import { projectKnowledge, traceProjection } from '../query/projection.ts';
@@ -121,6 +122,7 @@ export function sourceCheckpoint(state: Awaited<ReturnType<typeof reviewWatch>>)
 }
 
 export async function assessCoverage(root: string, revision: PublishedRevision, at: number) {
+  root = await canonicalPath(root);
   const coverage = await readCoverage(root, revision);
   if (!coverage?.reports.length) return;
   const reports = coverage.reports;

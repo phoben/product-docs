@@ -6,12 +6,14 @@ import { gitOutput } from '../../adapters/sources/git-objects.ts';
 import { digest, distinctStagedManifest, exclusionReason, fileManifest, sourceScanRules } from '../../adapters/sources/selection.ts';
 import { readSnapshotText } from '../../adapters/sources/text.ts';
 import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from '../config.ts';
+import { canonicalPath } from '../paths.ts';
 import { acquireWatchWriter, clearWatchGap, openWatchJournal, recordWatchGap, watchDirectory, type WatchManifest } from './journal.ts';
 
 export const slash = (path: string) => path.split(sep).join('/');
 export const isOutside = (path: string) => path === '..' || path.startsWith('../') || isAbsolute(path);
 
 export async function watchSources(root: string) {
+  root = await canonicalPath(root);
   const [output, settings] = await Promise.all([documentationDirectory(root), sourceSettings(root)]);
   const sources = [...new Map(settings.map(source => [source.path, source])).values()];
   const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs'),

@@ -97,7 +97,8 @@ function isolatedReads(project, permission, scratch) {
     fileURLToPath(new URL('./rubric.json', import.meta.url)), peerLog], project, { env: subjectEnvironment }));
 }
 
-const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'ontowick kr-01 ')));
+// 权限模型按 Windows 原生路径核对，白名单与 cwd 都使用同一份长路径。
+const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), 'ontowick kr-01 ')));
 try {
   const runtime = join(scratch, 'runtime');
   const project = join(scratch, 'subject');

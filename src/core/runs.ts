@@ -5,6 +5,7 @@ import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot 
 import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
 import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
+import { canonicalPath } from './paths.ts';
 import { sameSources } from './state.ts';
 import { saveTaskCheckpoint } from './checkpoint.ts';
 import { readGitSnapshot } from '../adapters/sources/git.ts';
@@ -192,6 +193,7 @@ export async function sourceIdentity(root: string, source: string): Promise<stri
 }
 
 export async function createRun(root: string, source: string | string[], options: { intent?: string; scope?: string[] } = {}): Promise<RunRecord> {
+  root = await canonicalPath(root);
   const knownPackage = await documentationDirectory(root);
   const settings = await sourceSettings(root);
   const inputs = Array.isArray(source) ? source : [source];
