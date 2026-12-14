@@ -1,6 +1,7 @@
 import { mkdir, stat } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { LocalSnapshot } from '../../adapters/sources/local.ts';
 import { digest } from '../../schema/knowledge.ts';
 import { documentationDirectory, knowledgeRevisionDirectories } from '../config.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -119,10 +120,22 @@ export async function listKnowledgeClues(root: string, project_id: string): Prom
   } finally { db?.close(); }
 }
 
+export async function knowledgeChangeFilter(root: string) {
+  const managed = [await documentationDirectory(root), ...knowledgeRevisionDirectories(root),
+    resolve(root, '.product-docs'), resolve(root, 'docs/knowledge/content'), resolve(root, 'docs/knowledge/reliability')];
+  return (absolute: string) => absolute !== resolve(root, 'product-docs.lock.json') &&
+    !managed.some(directory => !isOutside(slash(relative(directory, absolute))));
+}
+
+export function sourceGapAtPath(source: LocalSnapshot, path: string) {
+  return Boolean(source.unavailable?.some(gap => gap.path === '.' || gap.path === path || path.startsWith(gap.path + '/')));
+}
+
 /** 从当前开发任务的固定来源重算差异，监听中断后仍可补查。 */
-export async function reconcileKnowledgeClues(root: string, input: ReconcileCluesInput, persistence: CluePersistence) {
+export async function reconcileKnowledgeClues(root: string, input: ReconcileCluesInput, persistence: CluePersistence,
+  options?: { observeSource: (source: LocalSnapshot) => void; allowCompletePaths?: boolean }) {
   root = await canonicalProjectPath(root, '.');
-  const observed = new Map<string, { version: string; unavailable: boolean }>();
+  const observed = new Map<string, LocalSnapshot>();
   const run = await inspectRun(root, input.run_id, {
     verifyRun(record) {
       if (record.task.allowed_output !== resolve(root, '.product-docs/runs', input.run_id, 'result')) {
@@ -130,12 +143,13 @@ export async function reconcileKnowledgeClues(root: string, input: ReconcileClue
       }
     },
     observeSource(source) {
-      observed.set(source.source_id, { version: source.snapshot_id, unavailable: Boolean(source.unavailable?.length) });
+      observed.set(source.source_id, source);
+      options?.observeSource(source);
     },
   }).catch(() => undefined);
   if (!run) return { status: 'report_only' as const, code: 'CLUE_BASELINE_UNAVAILABLE', clues: [], gaps: [] };
   const missing = (run.source_drift ?? []).filter(({ source_id }) => !observed.has(source_id)).map(({ source_id }) => source_id);
-  const gaps = unique([...missing, ...[...observed].filter(([, source]) => source.unavailable).map(([id]) => id)])
+  const gaps = unique([...missing, ...[...observed].filter(([, source]) => source.unavailable?.length).map(([id]) => id)])
     .map(source_id => ({ source_id, code: 'CLUE_SOURCE_RECONCILIATION_INCOMPLETE' }));
   const { snapshots, failure } = await queryRevisions(root, false);
   if (failure && failure.diagnostics[0]?.code !== 'KNOWLEDGE_NOT_FOUND') {
@@ -152,18 +166,16 @@ export async function reconcileKnowledgeClues(root: string, input: ReconcileClue
     const graph = traceProjection({ ...projection, edges: projection.edges.filter(edge => !edge.valid_time || activeAt(edge.valid_time, at)) });
     sides.push(impactSourceSide(selected, graph, at));
   }
-  const managed = [await documentationDirectory(root), ...knowledgeRevisionDirectories(root),
-    resolve(root, '.product-docs'), resolve(root, 'docs/knowledge/content'), resolve(root, 'docs/knowledge/reliability')];
+  const isBusinessPath = await knowledgeChangeFilter(root);
   const sources = new Map(run.sources.map(source => [source.source_id, source.root]));
   const worktree = await worktreePin(root);
   const clues = matchSourceChanges(root, run, sides, true).flatMap(file => {
     const current = observed.get(file.source_id);
-    if (!current || current.unavailable) return [];
+    if (!current || (options?.allowCompletePaths ? sourceGapAtPath(current, file.path) : current.unavailable?.length)) return [];
     const absolute = resolve(sources.get(file.source_id)!, file.path);
-    if (absolute === resolve(root, 'product-docs.lock.json') ||
-        managed.some(directory => !isOutside(slash(relative(directory, absolute))))) return [];
+    if (!isBusinessPath(absolute)) return [];
     if (input.no_business_impact?.some(reviewed => reviewed.source_id === file.source_id &&
-        reviewed.path === file.path && reviewed.source_version === current.version)) return [];
+        reviewed.path === file.path && reviewed.source_version === current.snapshot_id)) return [];
     const mappedScopes = file.scopes ?? [];
     const overlapping = input.scopes.filter(scope => mappedScopes.includes(scope));
     // 新入口尚未建立精确关系，集合映射无法覆盖当前任务时保留其申报范围。
@@ -172,7 +184,7 @@ export async function reconcileKnowledgeClues(root: string, input: ReconcileClue
     const affected_records = file.basis === 'direct' ? file.affected.map(record => record.id) : [];
     const rules = file.basis === 'direct' ? file.affected.filter(record => record.kind === 'claim') : [];
     return [makeClue(worktree, { project_id: input.project_id, task_id: input.task_id, test_evidence: input.test_evidence,
-      scopes, source_id: file.source_id, source_version: current.version,
+      scopes, source_id: file.source_id, source_version: current.snapshot_id,
       location: { path: file.path }, ...(rules.length === 1 ? { rule_id: rules[0].id } : {}), affected_records })];
   });
   return { ...await recordClues(root, clues, persistence), gaps };
