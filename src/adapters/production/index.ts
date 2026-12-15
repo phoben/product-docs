@@ -29,9 +29,11 @@ const noControls = (value: unknown): value is string => typeof value === 'string
 const terms = (words: string[]) => words.map(word => word.normalize('NFKC').toLowerCase().trim());
 
 type Source = { type: 'selection' } | { type: 'materials'; version: string; text: string; images: { path: string; label: string }[] };
-type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string; settings?: unknown; slides?: SlideOptions };
+type Audience = { role: string; purpose: string };
+type Request = { format: string; title: string; source: Source; restricted: string[]; artifactId?: string; settings?: unknown; slides?: SlideOptions;
+  audience?: Audience };
 type Frozen = { fingerprint: string; source: object; material: Material; references: ReferenceInput[]; version: string; referenceTexts: string[]; sectionTargets?: string[];
-  slides?: SlideRecord; slideUpdate?: SlideUpdate; notices?: Diagnostic[] };
+  slides?: SlideRecord; slideUpdate?: SlideUpdate; notices?: Diagnostic[]; audience?: Audience; authorizationSeal?: string };
 type Lock = { version: 1; input: string; format: string; maker: string; source: object; references: ReferenceInput[]; slides?: SlideRecord };
 type Preview = Lock & { entry: string; files: string[][]; review?: object; notices?: Diagnostic[] };
 
@@ -56,7 +58,14 @@ function request(raw: unknown): Request {
       !Array.isArray(images) || images.length > 50 || !images.every(item => object(item) && portablePath(item.path) && noControls(item.label))) {
     throw new Error('独立材料需要固定版本、项目相对文本路径及图片白名单');
   }
-  return { ...common, source: { type: 'materials', version: source.version, text: source.text, images: images.map(({ path, label }) => ({ path, label })) } };
+  let audience: Audience | undefined;
+  if (raw.audience !== undefined) {
+    const value = raw.audience;
+    if (!object(value) || !noControls(value.role) || !noControls(value.purpose)) throw new Error('请指定交付受众的岗位和用途');
+    audience = { role: value.role, purpose: value.purpose };
+  }
+  return { ...common, ...(audience && { audience }),
+    source: { type: 'materials', version: source.version, text: source.text, images: images.map(({ path, label }) => ({ path, label })) } };
 }
 
 async function freezeMaterial(root: string, job: Request, maker: Maker): Promise<Frozen | ReturnType<typeof blocked>> {
@@ -83,6 +92,7 @@ async function freezeMaterial(root: string, job: Request, maker: Maker): Promise
     const source = { type: 'selection', ...internal, items, latest_knowledge_digest: head.snapshots[0].digest };
     const notices = withoutImages ? internal.diagnostics.map(item => ({ code: item.code, file: item.location ?? 'selection' })) : undefined;
     return { fingerprint: digest([job, reader, source]), source, material, references,
+      audience: { role: internal.role, purpose: internal.purpose }, authorizationSeal: selection.authorizationSeal,
       version: internal.product_version, referenceTexts: selection.referenceTexts ?? [], sectionTargets: internal.items.map(item => item.target), notices };
   }
   const { source } = job;
@@ -109,7 +119,7 @@ async function freezeMaterial(root: string, job: Request, maker: Maker): Promise
   if (diagnostics.length) return blocked('MATERIAL_UNAVAILABLE', { diagnostics });
   const pins = { ...source, text: { path: source.text, sha256: sha(text) }, images: imagePins };
   return { fingerprint: digest([job, pins]), source: pins, references: [], version: source.version, referenceTexts: [],
-    material: { text: decoded, images: [...images.values()] } };
+    audience: job.audience, material: { text: decoded, images: [...images.values()] } };
 }
 
 async function freeze(root: string, job: Request, maker: Maker) {
@@ -127,6 +137,16 @@ async function freeze(root: string, job: Request, maker: Maker) {
 async function json(root: string, path: string) {
   const text = await readOptional(root, path);
   return text === undefined ? undefined : JSON.parse(text);
+}
+
+function imageReviewBinding(id: string, frozen: Frozen, files: string[][]) {
+  const images = frozen.material.images.map(image => ({ path: image.path, sha256: sha(image.bytes) }));
+  if (!images.length && !frozen.slideUpdate) return;
+  return { batch: id,
+    role: frozen.audience?.role ?? null, purpose: frozen.audience?.purpose ?? null,
+    input_sha256: frozen.fingerprint, reader_sha256: digest(files), images,
+    ...(frozen.authorizationSeal && { authorization_sha256: frozen.authorizationSeal }),
+    ...(frozen.slideUpdate && { design_sha256: sha(frozen.slideUpdate.bytes) }) };
 }
 
 async function directoryExists(path: string) {
@@ -181,14 +201,17 @@ export function production(makers: readonly Maker[]) {
       return prior ? blocked('INPUT_CHANGED', { ...(withholdPreview ? {} : { preview: previousEntry }), cause: frozen }) : frozen;
     }
     if (prior && (prior.input !== frozen.fingerprint || prior.maker !== maker.version)) return blocked('INPUT_CHANGED', { preview: previousEntry });
+    const previousImageReview = prior && imageReviewBinding(id, frozen, prior.files);
     const stageParent = await canonicalProjectPath(root, area);
     const unchanged = async () => {
       const again = await current().catch(() => undefined);
       return again && 'fingerprint' in again && again.fingerprint === frozen.fingerprint &&
+        again.authorizationSeal === frozen.authorizationSeal &&
         (await json(root, installed))?.version === 1;
     };
     if (action === 'preview') {
       if (previousEntry) return { status: 'completed', entry: previousEntry, ...(prior?.review && { review: prior.review }),
+        image_review: previousImageReview,
         ...(prior?.notices?.length ? { diagnostics: prior.notices } : {}) };
       const target = await canonicalProjectPath(root, preview(id));
       await mkdir(await canonicalProjectPath(root, area + '/previews'), { recursive: true });
@@ -228,6 +251,7 @@ export function production(makers: readonly Maker[]) {
         const saved: Preview = await json(root, preview(id) + '/check.json');
         if (saved.input !== lock.input || saved.maker !== lock.maker) return blocked('INPUT_CHANGED', { preview: preview(id) + '/reader/' + saved.entry });
         return { status: 'completed', entry: preview(id) + '/reader/' + saved.entry, ...(saved.review && { review: saved.review }),
+          image_review: imageReviewBinding(id, frozen, saved.files),
           ...(saved.notices?.length ? { diagnostics: saved.notices } : {}) };
       } catch (error) {
         if (error instanceof MakerBlocked) return blocked(error.code, { message: error.message, diagnostics: error.diagnostics });
@@ -244,12 +268,23 @@ export function production(makers: readonly Maker[]) {
     if (diagnostics.length) return blocked('READER_CHECK_FAILED', { preview: previousEntry, diagnostics });
     if (digest(pinFiles(work.files)) !== digest(prior.files)) return blocked('PREVIEW_CHANGED', { preview: previousEntry });
     const checkRelease = async () => {
-      if (!maker.checkRelease) return;
-      try { maker.checkRelease(work, await json(root, input(id).replace(/\.json$/, '.' + maker.format + '-review.json')).catch(() => undefined)); }
-      catch (error) {
-        if (error instanceof MakerBlocked) return blocked(error.code, { preview: previousEntry, message: error.message });
-        throw error;
+      if (maker.checkRelease) {
+        try { maker.checkRelease(work, await json(root, input(id).replace(/\.json$/, '.' + maker.format + '-review.json')).catch(() => undefined)); }
+        catch (error) {
+          if (error instanceof MakerBlocked) return blocked(error.code, { preview: previousEntry, message: error.message });
+          throw error;
+        }
       }
+      const binding = previousImageReview;
+      if (!binding) return;
+      const record = await json(root, input(id).replace(/\.json$/, '.image-review.json')).catch(() => undefined);
+      const detail = { preview: previousEntry, image_review: binding };
+      if (!binding.role || !binding.purpose || !object(record) || record.method !== 'manual' || !noControls(record.reviewer) ||
+          !object(record.binding) || digest(record.binding) !== digest(binding) ||
+          record.conclusion !== 'approved' && record.conclusion !== 'rejected') {
+        return blocked('IMAGE_REVIEW_REQUIRED', { ...detail, message: '请明确读者岗位和用途，并复核当前成品实际呈现的图片与文字。' });
+      }
+      if (record.conclusion === 'rejected') return blocked('IMAGE_REVIEW_REJECTED', detail);
     };
     const reviewBlock = await checkRelease();
     if (reviewBlock) return reviewBlock;

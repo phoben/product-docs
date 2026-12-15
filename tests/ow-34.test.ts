@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { production } from '../src/adapters/production/index.ts';
+import { reviewImages } from './helpers/image-review.ts';
 
 const entry = process.env.OW34_CORE_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1YAAAAASUVORK5CYII=', 'base64');
@@ -35,7 +36,7 @@ test('独立材料经过可选连接层生成并展开读者包，登记两端�
   write('materials/示意.png', png);
   write('materials/内部清单.json', { owner: '内部数据' });
   write('.product-docs/inputs/production/receiving.json', {
-    format: 'html', title: '到货确认', source: { type: 'materials', version: 'v1', text: 'materials/工位.txt',
+    format: 'html', title: '到货确认', audience: { role: '仓管员', purpose: 'training' }, source: { type: 'materials', version: 'v1', text: 'materials/工位.txt',
       images: [{ path: 'materials/示意.png', label: '收货示意' }] },
   });
   assert.equal(cli('produce', 'preview', 'receiving').code, 'CONNECTOR_NOT_INSTALLED');
@@ -43,6 +44,7 @@ test('独立材料经过可选连接层生成并展开读者包，登记两端�
   const preview = cli('produce', 'preview', 'receiving');
   assert.equal(preview.status, 'completed', JSON.stringify(preview));
   assert.match(read(preview.entry), /到货后先核对采购单号/);
+  reviewImages(cwd, 'receiving', preview);
   const result = cli('produce', 'publish', 'receiving');
   assert.equal(result.status, 'completed', JSON.stringify(result));
   assert.match(read(result.entry), /收货示意/);
@@ -75,7 +77,7 @@ test('项目选集重查授权和业务依据，保留已经打开的旧版并�
     { format: 'html', title: '新仓管员 · 采购到货确认', source: { type: 'selection' }, ...extra });
   cli('produce', 'install');
   create('training-v1');
-  cli('produce', 'preview', 'training-v1');
+  reviewImages(project, 'training-v1', cli('produce', 'preview', 'training-v1'));
   const published = cli('produce', 'publish', 'training-v1');
   assert.equal(published.status, 'completed', JSON.stringify(published));
   const html = read(published.entry);
@@ -87,6 +89,7 @@ test('项目选集重查授权和业务依据，保留已经打开的旧版并�
   create('training-v2', { artifact_id: receipt.id, title: '收货前的订单核对' });
   const preview = cli('produce', 'preview', 'training-v2');
   assert.equal(preview.status, 'completed');
+  reviewImages(project, 'training-v2', preview);
   const grants = '.product-docs/selection-grants.json';
   const original = read(grants);
   write(grants, { grants: [] });

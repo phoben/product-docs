@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,7 @@ function preview(id, text, image) {
   writeFileSync(join(project, id + '.md'), text);
   writeFileSync(join(input, id + '.json'), JSON.stringify({
     format: 'site', title: '受众核验用合成材料', restricted: [marker],
+    audience: { role: '仓管员', purpose: 'training' },
     source: { type: 'materials', version: '2026.12', text: id + '.md', images: [{ path: image, label: '合成截图' }] },
   }));
   return cli('produce', 'preview', id);
@@ -47,20 +48,32 @@ assert.equal(textControl.code, 'READER_CHECK_FAILED');
 assert.ok(textControl.diagnostics.some(item => item.code === 'RESTRICTED_TERM'));
 
 const pixelPreview = preview('pixel-only', body, 'pixel-only.png');
-const report = { body_control: 'RESTRICTED_TERM', pixel_preview: pixelPreview.code ?? pixelPreview.status };
-if (pixelPreview.status === 'completed') {
-  const release = cli('produce', 'publish', 'pixel-only');
-  report.pixel_delivery = release.code ?? release.status;
-  if (release.status === 'completed') {
-    const folder = join(dirname(join(project, release.entry)), 'images');
-    const [file] = readdirSync(folder);
-    const bytes = readFileSync(join(folder, file));
-    report.delivered_pixels_equal = bytes.equals(pixels);
-  }
-}
+const pixelSha = createHash('sha256').update(pixels).digest('hex');
+assert.equal(pixelPreview.status, 'completed');
+assert.equal(pixelPreview.image_review.images[0].sha256, pixelSha);
+const unreviewed = cli('produce', 'publish', 'pixel-only');
+assert.equal(unreviewed.code, 'IMAGE_REVIEW_REQUIRED', JSON.stringify(unreviewed));
+const review = (id, binding, conclusion) => writeFileSync(join(input, id + '.image-review.json'),
+  JSON.stringify({ binding, method: 'manual', reviewer: 'OW-44 合成图片复核', conclusion }));
+review('pixel-only', pixelPreview.image_review, 'rejected');
+assert.equal(cli('produce', 'publish', 'pixel-only').code, 'IMAGE_REVIEW_REJECTED');
+assert.ok(!existsSync(join(project, 'build/product-docs/works/pixel-only')));
 
-assert.equal(preview('approved-recovery', body, 'approved.png').status, 'completed');
-assert.equal(cli('produce', 'publish', 'approved-recovery').status, 'completed');
-report.approved_after_replacing = 'completed';
-report.pixel_sha256 = createHash('sha256').update(pixels).digest('hex');
-console.log(JSON.stringify(report, null, 2));
+const safe = preview('approved-recovery', body, 'approved.png');
+assert.equal(safe.status, 'completed');
+review('approved-recovery', safe.image_review, 'approved');
+copyFileSync(pixelOnlyImage, join(project, 'approved.png'));
+assert.equal(cli('produce', 'publish', 'approved-recovery').code, 'INPUT_CHANGED');
+const renamed = preview('same-name-replacement', body, 'approved.png');
+assert.equal(renamed.image_review.images[0].sha256, pixelSha);
+review('same-name-replacement', safe.image_review, 'approved');
+assert.equal(cli('produce', 'publish', 'same-name-replacement').code, 'IMAGE_REVIEW_REQUIRED');
+copyFileSync(approved, join(project, 'approved.png'));
+const release = cli('produce', 'publish', 'approved-recovery');
+assert.equal(release.status, 'completed', JSON.stringify(release));
+const folder = join(dirname(join(project, release.entry)), 'images');
+const [file] = readdirSync(folder);
+assert.deepEqual(readFileSync(join(folder, file)), readFileSync(approved));
+console.log(JSON.stringify({ body_control: 'RESTRICTED_TERM', unreviewed: unreviewed.code,
+  rejected: 'IMAGE_REVIEW_REJECTED', replaced: 'INPUT_CHANGED', obsolete_review: 'IMAGE_REVIEW_REQUIRED',
+  approved_after_restoring: release.status, pixel_sha256: pixelSha }, null, 2));

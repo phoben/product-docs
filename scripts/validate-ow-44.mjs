@@ -107,6 +107,14 @@ function pngMetadata(bytes) {
   return Buffer.concat([bytes.subarray(0, -12), size, data, crc, bytes.subarray(-12)]);
 }
 
+function reviewSyntheticImages(project, id, binding) {
+  // 这张合成单据已目视检查。新图片不能复用本轮的自动复跑记录。
+  assert.ok(binding?.images.length && binding.images.every(image => image.sha256 === sha(join(repo, 'fixtures/ow-22/receipt.png'))));
+  write(join(project, '.product-docs/inputs/production', id + '.image-review.json'), {
+    binding, method: 'manual', reviewer: 'OW-44 合成单据复核', conclusion: 'approved',
+  });
+}
+
 async function build(cwd, entry, format, version) {
   const title = '普通 A 仓采购入库';
   const req = { title, version, text: '操作.md', images, restricted: [term] };
@@ -345,7 +353,7 @@ async function connected() {
         evidence.blocked.review = expectBlock(cli('produce', 'publish', id), 'VIDEO_REVIEW_REQUIRED');
         // 解码证据与播放器复核分别记录。只有实际打开本批预览后才可填写授权复核。
         command(project, 'ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-']);
-        paths.project.video = { id, path, review: preview.review };
+        paths.project.video = { id, path, review: preview.review, imageReview: preview.image_review };
         evidence.status = 'needs-playback-review';
         save();
         continue;
@@ -355,6 +363,10 @@ async function connected() {
         evidence.blocked.authorization = expectBlock(cli('produce', 'publish', id), 'INPUT_CHANGED');
       } finally {
         write(grants, original);
+      }
+      if (preview.image_review) {
+        evidence.blocked.image_review = expectBlock(cli('produce', 'publish', id), 'IMAGE_REVIEW_REQUIRED');
+        reviewSyntheticImages(project, id, preview.image_review);
       }
       const release = cli('produce', 'publish', id);
       assert.equal(release.status, 'completed', JSON.stringify(release));
@@ -399,7 +411,7 @@ function finishVideo() {
   const playbackFile = process.platform === 'linux' ? 'linux-reader.json' : 'ego-result.json';
   const playback = JSON.parse(readFileSync(join(root, playbackFile))).connected;
   assert.ok(playback?.ended && playback.duration === 14, '此批还缺实际播放器完整播放结果');
-  const { cwd, core, video: { id, path, review } } = paths.project;
+  const { cwd, core, video: { id, path, review, imageReview } } = paths.project;
   const cli = (...args) => JSON.parse(command(cwd, process.execPath, [core, ...args, '--json'], { acceptFailure: true }).stdout);
   assert.equal(sha(path), review.video_sha256);
   assert.equal(sha(join(dirname(path), 'captions.vtt')), review.captions_sha256);
@@ -418,6 +430,11 @@ function finishVideo() {
     result.blocked.authorization = blocked.code;
   } finally {
     write(grants, saved);
+  }
+  if (imageReview) {
+    assert.equal(cli('produce', 'publish', id).code, 'IMAGE_REVIEW_REQUIRED');
+    result.blocked.image_review = 'IMAGE_REVIEW_REQUIRED';
+    reviewSyntheticImages(cwd, id, imageReview);
   }
   const release = cli('produce', 'publish', id);
   assert.equal(release.status, 'completed', JSON.stringify(release));
