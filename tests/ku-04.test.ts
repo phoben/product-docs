@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 const entry = process.env.KU04_ENTRY ? resolve(process.env.KU04_ENTRY) : fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const rootModule = (path: string) => process.env.KU04_ENTRY ? pathToFileURL(resolve(entry, '..', path + '.js'))
@@ -147,7 +148,7 @@ test('独立上下文不可用保留额度，已提交证据与剩余额度随�
   const { root, batchId, requestId, check } = fixture(t);
   const { runMaintenanceVerification } = await import(rootModule('core/maintenance/verification').href);
   const unavailable = await runMaintenanceVerification(root, batchId, requestId, async () =>
-    ({ status: 'paused', reason: 'independent_context_unavailable' }));
+    ({ status: 'paused', reason: 'independent_context_unavailable', charge: false }));
   assert.equal(unavailable.reason, 'independent_context_unavailable');
   assert.equal(unavailable.remaining_units, 2);
   const paused = await runMaintenanceVerification(root, batchId, requestId, async (_handoff, read) => {
@@ -418,7 +419,7 @@ test('未知推理强度和没有获准的 Claude 完整型号在派工前被拒
   for (const [handoff, reason] of [[{ model: 'deepseek-flash[1m] --help' }, 'model_mismatch'],
     [{ model: 'deepseek-flash[1m]', effort: null }, 'effort_not_allowed']]) {
     const result = await host(handoff, () => assert.fail('坏参数不能读取材料'), AbortSignal.timeout(1000));
-    assert.deepEqual(result, { status: 'paused', reason });
+    assert.deepEqual(result, { status: 'paused', reason, charge: false });
   }
 });
 
@@ -459,6 +460,113 @@ test('撤权或来源漂移阻止新调用', async t => {
   assert.equal((await runMaintenanceVerification(root, batchId, requestId, neverInvoke)).code, 'authorization_revoked');
   assert.equal(cli(root, 'maintenance', 'verification', 'status', batchId, requestId).code, 'authorization_revoked');
   assert.equal(cli(root, 'maintenance', 'authorization', 'status').budget.used, 0);
+});
+
+test('查证中撤权后按已完成的查证结一次账，旧任务保持拒绝', async t => {
+  const { root, batchId, requestId, check } = fixture(t);
+  const { runMaintenanceVerification } = await import(rootModule('core/maintenance/verification').href);
+  const result = await runMaintenanceVerification(root, batchId, requestId, async (_handoff, read) => {
+    assert.equal(await read(file, 'after'), after);
+    assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
+    assert.equal(cli(root, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes').reason, 'in_progress');
+    assert.deepEqual(cli(root, 'maintenance', 'authorization', 'status').budget,
+      { limit: 2, used: 0, reserved: 2, remaining: 0 });
+    assert.equal(await read(file, 'before'), undefined);
+    return { status: 'completed', call: { host: 'codex', model, session_id: 'withdrawn-fixture' },
+      output: { summary: '普通仓上限 10%', conditions: ['普通仓'], exceptions: [],
+        citations: [{ path: file, version: 'after', line: 1 }],
+        tests: [{ evidence_id: check, result: 'passed' }], pending: [] } };
+  });
+  assert.equal(result.code, 'authorization_revoked');
+  const retry = await runMaintenanceVerification(root, batchId, requestId, async () => {
+    assert.fail('撤权后不得启动宿主');
+  });
+  assert.equal(retry.code, 'authorization_revoked');
+  const replay = cli(root, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes');
+  assert.equal(replay.status, 'settled');
+  assert.equal(replay.used_units, 1);
+  assert.deepEqual(cli(root, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes'), replay);
+  assert.deepEqual(cli(root, 'maintenance', 'authorization', 'status').budget,
+    { limit: 2, used: 1, reserved: 0, remaining: 1 });
+});
+
+test('未领取的旧预留可并发释放，关联工作树和新授权均不能借结账领取旧任务', async t => {
+  const { root, batchId, requestId } = fixture(t);
+  const settle = (...options: string[]) => cli(root, 'maintenance', 'verification', 'settle', batchId, requestId, ...options);
+  assert.equal(settle().code, 'VERIFICATION_ARGUMENT_INVALID');
+  assert.equal(settle('--yes').code, 'VERIFICATION_AUTHORIZATION_ACTIVE');
+  assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
+  const sibling = join(root, '关联树');
+  execFileSync('git', ['-C', root, 'worktree', 'add', '--detach', sibling, 'HEAD'], { stdio: 'pipe' });
+  cpSync(join(root, '.product-docs', 'maintenance'), join(sibling, '.product-docs', 'maintenance'), { recursive: true });
+  assert.equal(cli(sibling, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes').code,
+    'VERIFICATION_REQUEST_NOT_FOUND');
+  writeFileSync(join(root, '.product-docs/inputs/maintenance-authorization.json'), JSON.stringify({
+    base_revision: 2, scopes: [{ scope_id: '收货', materials: [file] }], models: [model],
+    actions: ['read', 'dispatch', 'claim', 'submit', 'publish'], budget_limit: 2,
+  }));
+  assert.equal(cli(root, 'maintenance', 'authorization', 'grant', '--yes').authorization.revision, 3);
+  const settleProcess = async () => {
+    const { stdout } = await promisify(execFile)(process.execPath,
+      [entry, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes', '--json'], { cwd: root, timeout: 15000 });
+    return JSON.parse(stdout);
+  };
+  const [released, concurrent] = await Promise.all([settleProcess(), settleProcess()]);
+  assert.equal(released.status, 'released');
+  assert.equal(released.used_units, 0);
+  assert.deepEqual(concurrent, released);
+  assert.deepEqual(settle('--yes'), released);
+  assert.equal(cli(root, 'maintenance', 'verification', 'run', batchId, requestId, 'codex').code, 'authorization_stale');
+  assert.deepEqual(cli(root, 'maintenance', 'authorization', 'status').budget,
+    { limit: 2, used: 0, reserved: 0, remaining: 2 });
+});
+
+test('查证前置检查明确未执行并发撤权时释放全部原预留', async t => {
+  const { root, batchId, requestId } = fixture(t);
+  const { runMaintenanceVerification } = await import(rootModule('core/maintenance/verification').href);
+  await runMaintenanceVerification(root, batchId, requestId, async () => {
+    assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
+    return { status: 'paused', reason: 'independent_context_unavailable', charge: false };
+  });
+  assert.deepEqual(cli(root, 'maintenance', 'authorization', 'status').budget,
+    { limit: 2, used: 0, reserved: 0, remaining: 2 });
+});
+
+test('查证进程强退后按已持久的计量确认结账，片段计量留待核对', async t => {
+  const { once } = await import('node:events');
+  const { createInterface } = await import('node:readline');
+  for (const confirmed of [true, false]) await t.test(confirmed ? '最终计量已确认' : '只有片段计量', async t => {
+    const { root, batchId, requestId } = fixture(t);
+    const script = join(root, 'ledger-process.mjs');
+    writeFileSync(script, `
+      import { runMaintenanceVerification } from ${JSON.stringify(rootModule('core/maintenance/verification').href)};
+      import { once } from 'node:events';
+      await runMaintenanceVerification(...process.argv.slice(2, 5), async (_handoff, _read, _signal, observe) => {
+        const tokens = { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 };
+        await observe({ session_id: 'local-ledger-process', observed: tokens,
+          ...(${confirmed} ? { final: { tokens, confirmed: true } } : {}) });
+        const wait = once(process.stdin, 'data');
+        console.log('已写入本地替身用量');
+        await wait;
+      }, { now: () => Date.now() - 300000 });
+    `);
+    const worker = spawn(process.execPath, [script, root, batchId, requestId]);
+    t.after(() => worker.kill());
+    const closed = once(worker, 'close');
+    const lines = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
+    assert.equal((await lines.next()).value, '已写入本地替身用量');
+    assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
+    worker.kill('SIGKILL');
+    await closed;
+    const settle = () => cli(root, 'maintenance', 'verification', 'settle', batchId, requestId, '--yes');
+    const first = settle();
+    assert.equal(first.status, confirmed ? 'settled' : 'pending_review');
+    if (!confirmed) assert.equal(first.reason, 'execution_unverified');
+    assert.deepEqual(settle(), first);
+    assert.equal(cli(root, 'maintenance', 'verification', 'run', batchId, requestId, 'claude').code, 'authorization_revoked');
+    assert.deepEqual(cli(root, 'maintenance', 'authorization', 'status').budget,
+      { limit: 2, used: confirmed ? 1 : 0, reserved: confirmed ? 0 : 2, remaining: confirmed ? 1 : 0 });
+  });
 });
 
 test('同批的另一个请求等待当前会话释放租约', async t => {

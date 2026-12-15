@@ -308,8 +308,20 @@ export async function reserveMaintenanceBudget(project: string, request: Mainten
   });
 }
 
+/** 查证结账只读回原请求的账本状态，不返回当前业务授权或候选内容。 */
+export async function readRetiredMaintenanceBudget(project: string, request: MaintenanceDispatchRequest, reservedUnits: number) {
+  const root = await canonicalPath(project);
+  const state = await readAuthorization(root);
+  const ref = request.authorization;
+  if (!state || !ref || ref.project_id !== projectIdentity(root)) return;
+  const entry = state.ledger.find(item => item.attempt_id === request.attempt_id);
+  if (!entry || entry.reserved_units !== reservedUnits || !matchesDispatch(entry, ref, request)) return;
+  const retired = state.status === 'revoked' || !sameRef(state.authorization, ref);
+  return { retired, status: entry.status, attempt_id: entry.attempt_id, used_units: entry.used_units };
+}
+
 /** 撤回或暂停后仍可记录同一笔已预留额度的结果，不能取得新的维护权限。 */
-export async function finalizeMaintenanceBudget(project: string, result: MaintenanceBudgetFinalization) {
+export async function finalizeMaintenanceBudget(project: string, result: MaintenanceBudgetFinalization, requireActive = false) {
   const root = await canonicalPath(project);
   if (result.authorization.project_id !== projectIdentity(root)) return denied('project_mismatch');
   if (!identifier(result.attempt_id) || (result.outcome !== 'settle' && result.outcome !== 'release')) return denied('budget_invalid');
@@ -320,6 +332,8 @@ export async function finalizeMaintenanceBudget(project: string, result: Mainten
     const state = await readAuthorization(root);
     const entry = state?.ledger.find(item => item.attempt_id === result.attempt_id);
     if (!state || !entry || !sameRef(entry.authorization, result.authorization)) return denied('budget_reservation_required');
+    if (requireActive && state.status !== 'active') return denied(state.status === 'revoked' ? 'authorization_revoked' : 'authorization_paused');
+    if (requireActive && !sameRef(state.authorization, result.authorization)) return denied('authorization_stale');
     if (used > entry.reserved_units) return denied('budget_invalid');
     const status = result.outcome === 'settle' ? 'settled' : 'released';
     if (entry.status === 'reserved') {
@@ -327,7 +341,7 @@ export async function finalizeMaintenanceBudget(project: string, result: Mainten
       entry.used_units = used;
       await writeAuthorization(root, state);
     } else if (entry.status !== status || entry.used_units !== used) return denied('budget_attempt_conflict');
-    return { status, attempt_id: entry.attempt_id, used_units: used };
+    return { status, attempt_id: entry.attempt_id, used_units: used } as const;
   });
 }
 

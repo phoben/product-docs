@@ -9,9 +9,10 @@ import { withWriteOnceLock } from '../knowledge/write-once-lock.ts';
 import { readDevelopmentCloseout } from '../orchestration/task.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { readRun } from '../runs.ts';
-import { finalizeMaintenanceBudget, withMaintenanceAuthorization, withReadOnlyMaintenanceAuthorization } from './authorization.ts';
+import { finalizeMaintenanceBudget, readRetiredMaintenanceBudget, withMaintenanceAuthorization,
+  withReadOnlyMaintenanceAuthorization } from './authorization.ts';
 import { matchingPins, readMaintenanceCloseoutBatch } from './closeout.ts';
-import { mergeEvidence, readCall, readEvidence, type MaterialVersion, type ObserveVerificationUsage, type VerificationCall,
+import { mergeEvidence, readCall, readEvidence, readVerificationTokens, type MaterialVersion, type ObserveVerificationUsage, type VerificationCall,
   type VerificationEvidence, type VerificationHandoff, type VerificationHost, type VerificationHostResult,
   type VerificationUsage } from './verification-contract.ts';
 
@@ -46,7 +47,7 @@ export type MaintenanceCandidate = {
 };
 type State = {
   version: 1; receipt_id: string; batch_id: string; request_id: string; fingerprint: string;
-  worktree_id: string; used_units: number; reason?: string;
+  worktree_id: string; used_units: number; verified_units?: number; reason?: string;
   lease?: { token: string; expires_at: number };
   usage?: (VerificationUsage & { attempt: number })[];
   progress?: { evidence: VerificationEvidence; calls: VerificationCall[] };
@@ -214,11 +215,51 @@ async function original(job: Job, path: string, version: MaterialVersion) {
 }
 
 type Timing = { leaseMs?: number; timeoutMs?: number; now?: () => number };
-const noCharge = new Set(['host_unavailable', 'independent_context_unavailable', 'effort_mismatch', 'effort_not_allowed']);
+function hasConfirmedUsage(usage: VerificationUsage) {
+  return usage.final?.confirmed === true && !!readVerificationTokens(usage.final.tokens, true);
+}
+
+function confirmedUsage(state: State, attempt: number) {
+  return state.usage?.some(entry => entry.attempt === attempt && hasConfirmedUsage(entry)) ?? false;
+}
+
+function verifiedUnits(state: State) {
+  if (state.verified_units !== undefined) return state.verified_units;
+  // 旧宿主回执没有尝试编号，可能与最终计量重叠。分别计数取较大值，且当前租约单独核对。
+  const lastFinished = state.used_units - Number(!!state.lease);
+  const attempts = new Set(state.usage?.filter(entry => Number.isSafeInteger(entry.attempt) &&
+    entry.attempt > 0 && entry.attempt <= lastFinished && hasConfirmedUsage(entry)).map(entry => entry.attempt));
+  return Math.max(state.candidate?.calls.length ?? state.progress?.calls.length ?? 0, attempts.size);
+}
+
+async function closeRetiredBudget(job: Job, state: State | undefined, now: number) {
+  const entry = await readRetiredMaintenanceBudget(job.root, { ...job.access, action: 'dispatch', mode: 'closeout',
+    attempt_id: job.reservation.attempt_id }, job.reservation.units);
+  if (!entry) return blocked('VERIFICATION_SETTLEMENT_PENDING');
+  if (!entry.retired) return blocked('VERIFICATION_AUTHORIZATION_ACTIVE');
+  const { status, attempt_id, used_units } = entry;
+  if (status !== 'reserved') return { status, attempt_id, used_units };
+  if (state?.lease && state.lease.expires_at > now) return { status: 'pending_review' as const, reason: 'in_progress', attempt_id };
+  const used = state?.used_units ?? 0;
+  const confirmed = state ? verifiedUnits(state) + Number(!!state.lease && confirmedUsage(state, used)) : 0;
+  if (used !== confirmed) return { status: 'pending_review' as const, reason: 'execution_unverified', attempt_id };
+  return finalizeMaintenanceBudget(job.root, { authorization: job.access.authorization, attempt_id,
+    ...(used ? { outcome: 'settle', used_units: used } : { outcome: 'release' }) });
+}
+
+async function settleRetiredVerification(root: string, batchId: string, requestId: string) {
+  const job = await lookup(root, batchId, requestId);
+  if (!job) return blocked('VERIFICATION_REQUEST_NOT_FOUND');
+  return serialize(job, async () => closeRetiredBudget(job, await readState(job), Date.now()));
+}
 
 async function recoverSettlement(job: Job, state: State) {
   const result = await finalizeMaintenanceBudget(job.root, { authorization: job.access.authorization,
-    attempt_id: job.reservation.attempt_id, outcome: 'settle', used_units: state.used_units });
+    attempt_id: job.reservation.attempt_id, outcome: 'settle', used_units: state.used_units }, true);
+  if (result.status === 'denied' && ['authorization_revoked', 'authorization_paused', 'authorization_stale'].includes(result.reason)) {
+    await closeRetiredBudget(job, state, Date.now());
+    return blocked(result.reason);
+  }
   if (result.status !== 'settled') return blocked('VERIFICATION_SETTLEMENT_PENDING');
   if (!state.settled) {
     state.settled = true;
@@ -245,6 +286,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     const state: State = existing ?? { version: 1, receipt_id: job.receipt, batch_id: batchId, request_id: requestId,
       fingerprint: job.fingerprint, worktree_id: job.batch.worktree_id, used_units: 0 };
     if (state.used_units >= job.reservation.units) {
+      state.verified_units = verifiedUnits(state) + Number(!!state.lease && confirmedUsage(state, state.used_units));
       delete state.lease;
       state.reason = 'budget_exceeded';
       await saveState(job.root, state);
@@ -260,6 +302,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     const leased = await withMaintenanceAuthorization(job.root, { ...job.access, action: 'dispatch', mode: 'closeout',
       attempt_id: job.reservation.attempt_id }, async () => {
       delete state.reason;
+      state.verified_units = verifiedUnits(state) + Number(!!state.lease && confirmedUsage(state, state.used_units));
       state.lease = { token, expires_at: now() + (timing.leaseMs ?? timeoutMs + 30_000) };
       state.used_units++;
       await saveState(job.root, state);
@@ -317,12 +360,18 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     if (!state?.lease || state.lease.token !== claim.token || state.lease.expires_at <= now()) return blocked('VERIFICATION_LEASE_EXPIRED');
     delete state.lease;
     const call = result.status !== 'paused' ? readCall(result.call, job.access.model, job.access.effort) : undefined;
+    state.verified_units = verifiedUnits(state) + Number(!!call || confirmedUsage(state, claim.attempt));
     const evidence = result.status !== 'paused' && call ? readEvidence(result.output, opened, handoff.evidence) : undefined;
     if (!call || !evidence) {
       state.reason = result.status === 'paused' ? result.reason : call ? 'invalid_candidate' : 'model_mismatch';
-      if (result.status === 'paused' && !result.charge && noCharge.has(state.reason) &&
+      if (result.status === 'paused' && result.charge === false &&
           !state.usage?.some(entry => entry.attempt === claim.attempt)) state.used_units--;
       await saveState(job.root, state);
+      const access = await permits(job, 'read');
+      if (access.status !== 'allowed') {
+        await closeRetiredBudget(job, state, now());
+        return blocked(access.reason);
+      }
       if (state.used_units >= job.reservation.units) return recoverSettlement(job, state);
       return view(job, state, now());
     }
@@ -330,6 +379,11 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     if (!source) {
       state.reason = 'VERIFICATION_SOURCE_CHANGED';
       await saveState(job.root, state);
+      const access = await permits(job, 'read');
+      if (access.status !== 'allowed') {
+        await closeRetiredBudget(job, state, now());
+        return blocked(access.reason);
+      }
       return view(job, state, now());
     }
     const submission = await withMaintenanceAuthorization(job.root, { ...job.access, action: 'submit' }, async () => {
@@ -353,6 +407,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     if (submission.status !== 'allowed') {
       state.reason = submission.reason;
       await saveState(job.root, state);
+      await closeRetiredBudget(job, state, now());
       return blocked(submission.reason);
     }
     return state.candidate || state.used_units >= job.reservation.units
@@ -361,6 +416,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
 }
 
 export async function maintenanceVerificationCommand(root: string, args: string[], confirmed: boolean) {
+  if (confirmed && args[0] === 'settle' && args.length === 3) return settleRetiredVerification(root, args[1], args[2]);
   if (!confirmed && args[0] === 'status' && args.length === 3) return readMaintenanceVerification(root, args[1], args[2]);
   if (!confirmed && args[0] === 'candidate' && args.length === 2) return readMaintenanceCandidate(root, args[1]);
   if (!confirmed && args[0] === 'run' && args.length === 4 && (args[3] === 'codex' || args[3] === 'claude')) {

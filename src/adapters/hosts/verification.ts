@@ -12,7 +12,7 @@ import type { MaterialVersion, ReadVerificationMaterial, VerificationCall, Verif
 type Host = VerificationCall['host'];
 type Launch = (host: Host, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
 type Paused = Extract<VerificationHostResult, { status: 'paused' }>;
-const paused = (reason: Paused['reason'], charge = false): Paused => ({ status: 'paused', reason, ...(charge ? { charge } : {}) });
+const paused = (reason: Paused['reason'], charge?: boolean): Paused => ({ status: 'paused', reason, ...(charge === undefined ? {} : { charge }) });
 const fields = (value: unknown) => object(value) ? value : {};
 const readTool = 'read_verification_material';
 const instructions = [
@@ -33,7 +33,7 @@ function launchNative(host: Host, args: string[], options: SpawnOptionsWithoutSt
   const executable = host === 'codex' ? process.env.ONTOWICK_CODEX_VERIFICATION_BIN : undefined;
   if (executable) {
     if (!isAbsolute(executable) || (process.platform === 'win32' && !/\.exe$/iu.test(executable))) {
-      throw paused('host_unavailable');
+      throw paused('host_unavailable', false);
     }
     return spawn(executable, args, options);
   }
@@ -79,7 +79,8 @@ function protocol(child: ChildProcessWithoutNullStreams, signal: AbortSignal) {
       const line = await stream.next();
       if (line.done) {
         if (signal.aborted) throw paused('timeout');
-        if (unavailable || /not recognized as an internal|找不到.*命令/iu.test(diagnostics)) throw paused('host_unavailable');
+        if (unavailable) throw paused('host_unavailable', false);
+        if (/not recognized as an internal|找不到.*命令/iu.test(diagnostics)) throw paused('host_unavailable');
         if (quotaFailure(diagnostics)) throw paused('host_quota');
         if (/unknown option|unexpected argument|unknown flag/iu.test(diagnostics)) throw paused('independent_context_unavailable');
         throw paused('host_failed');
@@ -146,7 +147,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
         effective.instructions || effective.developer_instructions || effective.compact_prompt ||
         Object.keys(fields(effective.tools)).some(key => fields(effective.tools)[key] === true) ||
         disabledCodexFeatures.some(feature => fields(effective.features)[feature] !== false)) {
-      return paused('independent_context_unavailable');
+      return paused('independent_context_unavailable', false);
     }
     const setup = await request('thread/start', {
       model: handoff.model, modelProvider: 'openai', allowProviderModelFallback: false, cwd,
@@ -158,15 +159,15 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
     });
     const thread = fields(setup.thread);
     const sandbox = fields(setup.sandbox);
-    if (setup.model !== handoff.model) return paused('model_mismatch');
-    if (setup.reasoningEffort !== effort) return paused('effort_mismatch');
+    if (setup.model !== handoff.model) return paused('model_mismatch', false);
+    if (setup.reasoningEffort !== effort) return paused('effort_mismatch', false);
     if (typeof thread.id !== 'string' || thread.ephemeral !== true || thread.path !== null ||
         thread.forkedFromId !== null || thread.parentThreadId !== null ||
         setup.cwd !== cwd || setup.approvalPolicy !== 'never' || sandbox.type !== 'readOnly' || sandbox.networkAccess !== false ||
         !Array.isArray(thread.environments) || thread.environments.length ||
-        !Array.isArray(setup.instructionSources) || setup.instructionSources.length) return paused('independent_context_unavailable');
+        !Array.isArray(setup.instructionSources) || setup.instructionSources.length) return paused('independent_context_unavailable', false);
     const mcp = await request('mcpServerStatus/list', { threadId: thread.id });
-    if (!Array.isArray(mcp.data) || mcp.data.length || mcp.nextCursor !== null) return paused('independent_context_unavailable');
+    if (!Array.isArray(mcp.data) || mcp.data.length || mcp.nextCursor !== null) return paused('independent_context_unavailable', false);
 
     started = true;
     // 模型调用仅从这里开始。等待 turn/start 时保留先到的事件，供同一轮校验。
@@ -217,6 +218,9 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
           ...(typeof thread.cliVersion === 'string' ? { version: thread.cliVersion } : {}) });
       }
     }
+  } catch (error) {
+    if (!started && object(error) && error.status === 'paused') return { ...error as Paused, charge: false };
+    throw error;
   } finally { await rpc.dispose(); }
 }
 
@@ -349,13 +353,13 @@ export function nativeVerificationHost(host: Host, launch: Launch = launchNative
   return async (handoff, read, signal, observeUsage) => {
     // Claude 的长上下文后缀是型号的一部分，完整值仍原样传入 argv 和核对回执。
     const model = host === 'claude' && handoff.model.endsWith('[1m]') ? handoff.model.slice(0, -4) : handoff.model;
-    if (model.trim() !== model || !/^[a-z0-9][a-z0-9.-]{0,99}$/u.test(model)) return paused('model_mismatch');
+    if (model.trim() !== model || !/^[a-z0-9][a-z0-9.-]{0,99}$/u.test(model)) return paused('model_mismatch', false);
     const effort = handoff.effort === undefined ? 'low' : handoff.effort;
-    if (!isVerificationEffort(effort)) return paused('effort_not_allowed');
+    if (!isVerificationEffort(effort)) return paused('effort_not_allowed', false);
     const temporary = await realpath(tmpdir());
     const cwd = await realpath(await mkdtemp(join(temporary, 'ontowick-verification-')));
     if (dirname(cwd) !== temporary || !basename(cwd).startsWith('ontowick-verification-')) {
-      return paused('independent_context_unavailable');
+      return paused('independent_context_unavailable', false);
     }
     try {
       return await (host === 'codex' ? codexRun : claudeRun)(launch, cwd, handoff, read, signal, effort, observeUsage);

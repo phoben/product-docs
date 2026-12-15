@@ -45,6 +45,7 @@ export type ReadVerificationMaterial = (path: string, version: MaterialVersion) 
 export type ObserveVerificationUsage = (usage: VerificationUsage) => Promise<void>;
 export type VerificationHostResult =
   | { status: 'completed' | 'checkpoint'; call: VerificationCall; output: unknown }
+  // 只有明确未执行模型回合时才报告 charge: false。未提供或 true 都不能证明应释放额度。
   | { status: 'paused'; reason: 'host_unavailable' | 'independent_context_unavailable' | 'timeout' | 'host_quota' |
       'host_failed' | 'authentication_failed' | 'model_mismatch' | 'effort_mismatch' | 'effort_not_allowed'; charge?: boolean };
 export type VerificationHost = (handoff: VerificationHandoff, read: ReadVerificationMaterial,

@@ -314,6 +314,11 @@ test('KU-05 后续来源变化、切换分支和撤权均保留旧知识', async
   assert.equal(JSON.parse(compare.stdout || compare.stderr).code, 'VERIFICATION_RECEIPT_NOT_FOUND');
   assert.equal(p.git('worktree', 'remove', '--force', other), '');
   assert.equal(p.cli('maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
+  const settlement = p.cli('maintenance', 'verification', 'settle', p.batch.id, p.item.request.id, '--yes');
+  assert.equal(settlement.status, 'settled');
+  assert.equal(settlement.used_units, 1);
+  assert.equal(settlement.candidate, undefined);
+  assert.equal(p.cli('maintenance', 'verification', 'candidate', p.submitted.receipt_id).code, 'authorization_revoked');
   assert.equal(p.knowledge('publish-scope', 'stock').code, 'authorization_revoked');
   const hidden = p.knowledge('maintenance-status', p.submitted.receipt_id);
   assert.equal(hidden.code, 'authorization_revoked');
