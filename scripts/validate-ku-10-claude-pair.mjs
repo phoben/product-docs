@@ -9,8 +9,8 @@ import { pathToFileURL } from 'node:url';
 
 const [directory, archivePath, archiveSha, previousPath, binary, mode] = process.argv.slice(2);
 assert.ok(directory && archivePath && /^[a-f0-9]{64}$/.test(archiveSha ?? '') && previousPath && binary
-  && ['prepare', 'run', 'run-once', 'inspect'].includes(mode) && process.platform === 'win32',
-  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|inspect');
+  && ['prepare', 'run', 'run-once', 'preflight-once', 'inspect'].includes(mode) && process.platform === 'win32',
+  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|preflight-once|inspect');
 const root = resolve(directory);
 const archive = resolve(archivePath);
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -29,8 +29,17 @@ const { source } = read(fixture);
 const project = join(root, 'warehouse');
 const dist = join(root, 'node_modules/product-docs-workspace/dist');
 const cli = join(dist, 'index.js');
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^(?:ORCA_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|SSE_PORT|ENTRYPOINT)|GIT_)/iu.test(key)));
+const transportKeys = new Set([
+  'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS',
+  'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID',
+  'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_VERTEX_BASE_URL', 'ANTHROPIC_FOUNDRY_BASE_URL',
+  'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_FOUNDRY_RESOURCE',
+  'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+]);
+const envKeys = Object.keys(process.env).filter(key =>
+  !/^(?:ORCA_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|SSE_PORT|ENTRYPOINT)|GIT_)/iu.test(key));
+const injected = envKeys.filter(key => transportKeys.has(key.toUpperCase()));
+const env = Object.fromEntries(envKeys.filter(key => mode === 'run' || !injected.includes(key)).map(key => [key, process.env[key]]));
 const seat = { previous_main_slots: 2, previous_child_slots: 0, previous_tokens: previous.total };
 const cap = 400_000;
 const childReserve = 120_000;
@@ -93,7 +102,7 @@ if (mode === 'prepare') {
   // 已准备的隔离目录可复用，已挂起的预算审计必须先完成。
   const auditFile = join(root, 'budget-audit.json');
   const audit = existsSync(auditFile) ? read(auditFile) : null;
-  const separate = mode === 'run-once' ? oneTimeAuthorization(auditFile) : null;
+  const separate = ['run-once', 'preflight-once'].includes(mode) ? oneTimeAuthorization(auditFile) : null;
   if (audit && !separate) {
     assert.equal(audit.archive_sha256, archiveSha, '预算审计与当前归档不符');
     assert.ok(audit.can_start_new_trial === true
@@ -103,8 +112,8 @@ if (mode === 'prepare') {
   }
   const available = separate ? separate.token_cap : audit ? audit.verified_remaining : cap - seat.previous_tokens;
   const currentCap = separate ? separate.token_cap : cap;
-  const budget = separate ? { authorization_id: separate.authorization_id, independent_token_cap: available } : legacyBudget(audit, available);
-  const claudeEnv = separate ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2048' } : existingClaudeRoute();
+  const budget = separate ? { authorization_id: separate.authorization_id, independent_token_cap: available,
+    account: separate.account, ...(separate.gateway ? { gateway: separate.gateway } : {}) } : legacyBudget(audit, available);
   const pin = read(join(root, 'fixture.json'));
   assert.equal(pin.archiveSha, archiveSha);
   assert.equal(pin.cli_sha256, sha(cli));
@@ -118,6 +127,16 @@ if (mode === 'prepare') {
   assert.equal(auth.budget.used, 0);
   assert.equal(auth.budget.reserved, 1);
   assert.equal(invoke('maintenance', 'verification', 'status', pin.batch, pin.request).status, 'ready');
+  if (mode === 'preflight-once') {
+    console.log(JSON.stringify({ status: 'ready', model, account: separate.account,
+      ...(separate.gateway ? { gateway: separate.gateway } : {}), model_turns: 0 }));
+    process.exit(0);
+  }
+  const claudeEnv = separate ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2048' } : existingClaudeRoute();
+  if (separate?.gateway) {
+    // 仅为宿主进程传递获准变量，本地 CLI 只收到剥离认证的环境。
+    for (const key of injected) claudeEnv[key] = process.env[key];
+  }
   const { nativeVerificationHost } = await import(pathToFileURL(join(dist, 'adapters/hosts/verification.js')).href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(pathToFileURL(join(dist, 'core/maintenance/verification.js')).href);
   let tracked;
@@ -191,13 +210,30 @@ function oneTimeAuthorization(auditFile) {
   assert.equal(approval.token_cap, childReserve + mainReserve);
   assert.equal(approval.main_slots, 1);
   assert.equal(approval.child_slots, 1);
-  assert.equal(approval.account, 'existing_cli');
   assert.ok(!['child-started.json', 'main-started.json', 'verification.json'].some(file => existsSync(join(root, file))),
     '单次试跑已占用名额，停止');
-  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']) {
-    assert.ok(!Object.hasOwn(env, key), '检测到独立于现有 CLI 配置的环境覆盖');
+  if (approval.account === 'existing_cli') {
+    assert.ok(approval.gateway === undefined && injected.length === 0, '默认 CLI 认证不允许未获准的环境覆盖');
+  } else {
+    assert.equal(approval.account, 'process_gateway', '单次授权的认证方式无效');
+    checkProcessGateway(approval.gateway, injected.map(key => key.toUpperCase()));
   }
   return approval;
+}
+
+function checkProcessGateway(gateway, injected) {
+  assert.ok(gateway && Object.keys(gateway).length === 2
+    && typeof gateway.endpoint_sha256 === 'string' && /^[a-f0-9]{64}$/u.test(gateway.endpoint_sha256)
+    && ['bearer', 'api_key'].includes(gateway.authentication), '进程网关授权须明确端点摘要和认证方式');
+  const credential = gateway.authentication === 'bearer' ? 'ANTHROPIC_AUTH_TOKEN' : 'ANTHROPIC_API_KEY';
+  assert.ok(injected.length === 2 && injected.includes('ANTHROPIC_BASE_URL') && injected.includes(credential)
+    && /\S/u.test(process.env[credential] ?? ''),
+    '进程网关须注入获准端点和唯一对应凭据，存在缺项、混用认证或未获准覆盖');
+  const endpoint = process.env.ANTHROPIC_BASE_URL;
+  const url = URL.parse(endpoint);
+  assert.ok(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+    && !/[\s?#]/u.test(endpoint), '网关端点须为不含账号、查询或片段的 HTTP(S) URL');
+  assert.ok(hash(endpoint) === gateway.endpoint_sha256, '注入的网关端点与获准摘要不符');
 }
 
 function existingClaudeRoute() {
