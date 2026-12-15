@@ -1,0 +1,292 @@
+{
+  "commit": "be2b9ec44e0d39417569282f3b949947ab6dba5e",
+  "date": "2026-12-15",
+  "agent": {
+    "host": "Orca Codex",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "additional_model_sessions": 0
+  },
+  "core_sha256": "e9db4485c49742ab12fd6bebb7090568666badf484ddf92932997ba9a3e8ecee",
+  "selection": {
+    "revision": 1,
+    "digest": "56d48066e671a1f60dc16b5a24839d7d029551186d290c93744e8032bda727c5"
+  },
+  "audience": {
+    "主管": "SELECTION_NOT_AUTHORIZED",
+    "财务": "SELECTION_NOT_AUTHORIZED",
+    "仓管员": "completed"
+  },
+  "packages": {
+    "ontowick-markdown": {
+      "zip_sha256": "e57c9ad7d01a8c56e332ddd3dcff4d01358606cb2bb27590bc3e9cd139733231",
+      "windows_output_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5",
+      "ubuntu_output_sha256": "dbaf55060cbaabc121a9fd9243b5578ea58dee7e374064d7ed6f095304f488d5",
+      "previous_commit": "bbf9018",
+      "previous_zip_sha256": "e946295d4041b3bc600c7ebcc2b6d5828551d22682cedfda7a0c6b241a0c81ae",
+      "previous_has_entry": true
+    },
+    "manual-site": {
+      "zip_sha256": "4679c9db27414f4c1f3e4019351259a44f942a40db171a61b1c3d26d6bbb41bd",
+      "windows_output_sha256": "b69a32facef6cd987684204778014e20f79f49ab646bb6b7d523ab0b9a81d9b8",
+      "ubuntu_output_sha256": "b69a32facef6cd987684204778014e20f79f49ab646bb6b7d523ab0b9a81d9b8",
+      "previous_commit": "51203e6",
+      "previous_zip_sha256": "7eabc56cb7e24011e51e1b1cf47a14b31177d360c24cb224413caf2df89e4f05",
+      "previous_has_entry": false
+    },
+    "ontowick-print": {
+      "zip_sha256": "2deefcc5dec48e8e0b85150fef6896992e9529ba8e3d5027efdc2f872d47be61",
+      "windows_output_sha256": "2fe84b739f3cbbec67c5afe264744fa1054187378fd856f411be221b645f5d71",
+      "ubuntu_output_sha256": "ecb0fe35fa8221b3245ce63993204c963d9445962e778980cd5dc7c45d42ac5a"
+    },
+    "manual-slides": {
+      "zip_sha256": "b2cd6aa382afa328576d501e67c67650c9ee6f7e2cb1a8f6184df66453daf126",
+      "windows_output_sha256": "f2431df05d6a3151ce0efd318e40936c5e46254c35f1efd43c7339a19d778889",
+      "ubuntu_output_sha256": "68c9cb137b501abfaa1f57dd9ec3b3552399c3eb11ddf669902156a5bf8d5384",
+      "previous_commit": "51203e6",
+      "previous_zip_sha256": "68b6d9bf98458ae758a5c764ee5a6de75cdceba5a697c58879651d4791a09d82",
+      "previous_has_entry": false
+    },
+    "manual-video": {
+      "zip_sha256": "b2dde6ca36b19a08936cf91dca888feb2d0fd2211e8466fcab8a75cbe9504098",
+      "windows_output_sha256": "406467d916b222f074d560cd29cac97af5f555e31e89d4d81b7a212f6ac45dd0",
+      "ubuntu_output_sha256": "49b827fe94076771d752fde75b84f1df7b89ba63aa4b3ff36fa73e7dfd1d9625",
+      "previous_commit": "51203e6",
+      "previous_zip_sha256": "dae5ad511eeb74080c5214eaf2dba51dc4ef855cf698ed0aeaf00c42966c382f",
+      "previous_has_entry": false
+    }
+  },
+  "deliveries": {
+    "markdown": {
+      "blocked": {
+        "body": "RESTRICTED_TERM",
+        "authorization": "INPUT_CHANGED"
+      },
+      "windows_archive_sha256": "a146c7accb049d20cc86e490600167ccdf8c66fe2b68fd1e4fdb46ac12156834",
+      "ubuntu_archive_sha256": "57c26884f582b070ed33b94fbf7f71e56d157c1f14fbb0846b0fe703060956fd",
+      "files": [
+        "images/1c61a7cbdf8bd530564e0226519862508ca270619b7e23f1f6983fd69ab29060.png",
+        "README.md"
+      ],
+      "decision": "approve",
+      "references": [
+        {
+          "chapter": "1. 操作要点",
+          "knowledge_revision": 1
+        }
+      ]
+    },
+    "site": {
+      "blocked": {
+        "index": "RESTRICTED_TERM",
+        "image": "RESTRICTED_TERM",
+        "authorization": "INPUT_CHANGED",
+        "archive": "DELIVERY_CHANGED"
+      },
+      "windows_archive_sha256": "fe3d91a760ebf69247d8e78c6339c534960a3bb4126aa9d5c65ff43af5f08bc3",
+      "ubuntu_archive_sha256": "81465fbef993b27a4e8c3d9abf2fc4eb891a0d75ed581e0b3f96427c516f29f2",
+      "files": [
+        "favicon.png",
+        "images/1c61a7cbdf8bd530564e0226519862508ca270619b7e23f1f6983fd69ab29060.png",
+        "index.html",
+        "search-index.json",
+        "search.js",
+        "site.css"
+      ],
+      "decision": "skip",
+      "references": null
+    },
+    "pdf": {
+      "blocked": {
+        "authorization": "INPUT_CHANGED"
+      },
+      "windows_archive_sha256": "e1781fd1ddbad3d88749e601f736d77b146460e0bc265e1bbdc909f23be6271f",
+      "ubuntu_archive_sha256": "b6e454eb4a46ffa5769fb7b8e2631d0b6d8e0d1c45d38f338bc302f7a6c972b1",
+      "files": [
+        "manual.pdf"
+      ],
+      "decision": "approve",
+      "references": [
+        {
+          "page": 1,
+          "knowledge_revision": 1
+        }
+      ]
+    },
+    "pptx": {
+      "blocked": {
+        "hidden": "HIDDEN_SLIDE",
+        "notes": "RESTRICTED_TERM",
+        "authorization": "INPUT_CHANGED"
+      },
+      "windows_archive_sha256": "199151d4f1ac9f57e05e640f3febc3015c42ae6c696fb530dce0e4fcd332caa9",
+      "ubuntu_archive_sha256": "aa6c859ea683ad63a31f31a9ecc2b64d469415332af69ca5e8cc3f8789b0b5c7",
+      "files": [
+        "training.pptx"
+      ],
+      "decision": "approve",
+      "references": [
+        {
+          "page": 2,
+          "knowledge_revision": 1
+        }
+      ]
+    },
+    "video": {
+      "blocked": {
+        "captions": "RESTRICTED_TERM",
+        "review": "VIDEO_REVIEW_REQUIRED",
+        "authorization": "INPUT_CHANGED"
+      },
+      "windows_archive_sha256": "e26fcfa6bf47930b64607e1115cfebff25f251a193564925dc35cc53f4d309ad",
+      "ubuntu_archive_sha256": "44e1b729c1de53381ae61c0a9b1514b9566a0be69cdeda37bf1127309499fa9f",
+      "files": [
+        "captions.vtt",
+        "training.webm"
+      ],
+      "decision": "approve",
+      "references": [
+        {
+          "scene": 1,
+          "knowledge_revision": 1
+        },
+        {
+          "scene": 2,
+          "knowledge_revision": 1
+        },
+        {
+          "scene": 3,
+          "knowledge_revision": 1
+        }
+      ]
+    }
+  },
+  "after_uninstall": {
+    "select": true,
+    "export": true,
+    "read": true
+  },
+  "windows_reader": {
+    "操作手册": [
+      [
+        780,
+        380
+      ]
+    ],
+    "系统说明": [
+      [
+        780,
+        380
+      ]
+    ],
+    "培训讲稿": [
+      [
+        780,
+        380
+      ]
+    ],
+    "site": [
+      {
+        "width": 1280,
+        "viewport": 1265,
+        "scroll": 1265,
+        "images": [
+          [
+            780,
+            380
+          ]
+        ],
+        "offline": true
+      },
+      {
+        "width": 390,
+        "viewport": 375,
+        "scroll": 375,
+        "images": [
+          [
+            780,
+            380
+          ]
+        ],
+        "offline": true
+      }
+    ],
+    "independent": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 357,
+      "dropped": 0
+    },
+    "connected": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 358,
+      "dropped": 0
+    }
+  },
+  "ubuntu_reader": {
+    "chromium": "160.0.8195.19",
+    "markdown": {
+      "操作手册": [
+        [
+          780,
+          380
+        ]
+      ],
+      "系统说明": [
+        [
+          780,
+          380
+        ]
+      ],
+      "培训讲稿": [
+        [
+          780,
+          380
+        ]
+      ]
+    },
+    "site": [
+      {
+        "width": 1280,
+        "viewport": 1280,
+        "scroll": 1280,
+        "local": true
+      },
+      {
+        "width": 390,
+        "viewport": 390,
+        "scroll": 390,
+        "local": true
+      }
+    ],
+    "independent": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 355,
+      "dropped": 0
+    },
+    "connected": {
+      "duration": 14,
+      "ended": true,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "frames": 355,
+      "dropped": 0
+    }
+  }
+}
