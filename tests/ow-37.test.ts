@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { reviewImages } from './helpers/image-review.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -94,6 +95,7 @@ test('项目选集 PDF 交付前复查授权，读者归档只包含 PDF', chine
   writeFileSync(grants, '{"grants":[]}');
   assert.equal(cli('produce', 'publish', 'print').code, 'INPUT_CHANGED');
   writeFileSync(grants, original);
+  reviewImages(project, 'print', preview);
   const published = cli('produce', 'publish', 'print');
   assert.equal(published.status, 'completed', JSON.stringify(published));
   const pages = run(project, skill, 'inspect', published.entry).pages;

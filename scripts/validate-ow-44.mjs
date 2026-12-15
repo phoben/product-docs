@@ -10,7 +10,8 @@ import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
-const commit = 'c2408f6aba7cfc3dc315a9e80de3eda55730c8d2';
+const commit = process.env.OW44_COMMIT ?? 'c2408f6aba7cfc3dc315a9e80de3eda55730c8d2';
+assert.match(commit, /^[a-f0-9]{40}$/i, 'OW44_COMMIT 必须是完整提交 SHA');
 const [mode, directory] = process.argv.slice(2);
 assert.ok(!mode || mode === '--confirm-video-review' && directory,
   '用 --confirm-video-review <运行目录> 提交实际画面、声音和字幕复核');
@@ -44,6 +45,7 @@ mkdirSync(archives, { recursive: true });
 const results = mode ? JSON.parse(readFileSync(join(root, 'result.json'))) :
   { commit, platform: process.platform, node: process.version, npm: npm(root, '--version'), packages: {}, connector: {} };
 const paths = mode ? JSON.parse(readFileSync(join(root, 'paths.json'))) : {};
+assert.equal(results.commit, commit, '运行目录必须与 OW44_COMMIT 一致');
 const save = () => {
   write(join(root, 'result.json'), JSON.stringify(results, null, 2));
   write(join(root, 'paths.json'), JSON.stringify(paths, null, 2));
@@ -103,6 +105,14 @@ function pngMetadata(bytes) {
   size.writeUInt32BE(data.length - 4);
   crc.writeUInt32BE(crc32(data));
   return Buffer.concat([bytes.subarray(0, -12), size, data, crc, bytes.subarray(-12)]);
+}
+
+function reviewSyntheticImages(project, id, binding) {
+  // 这张合成单据已目视检查。新图片不能复用本轮的自动复跑记录。
+  assert.ok(binding?.images.length && binding.images.every(image => image.sha256 === sha(join(repo, 'fixtures/ow-22/receipt.png'))));
+  write(join(project, '.product-docs/inputs/production', id + '.image-review.json'), {
+    binding, method: 'manual', reviewer: 'OW-44 合成单据复核', conclusion: 'approved',
+  });
 }
 
 async function build(cwd, entry, format, version) {
@@ -205,15 +215,23 @@ async function standalone([skill, name, previous, format]) {
 }
 
 async function connected() {
-  // 验收脚本和报告可更新，打包时使用固定基线的产品实现。
-  command(repo, 'git', ['diff', '--exit-code', commit, '--', 'src', 'skills', 'schemas', 'package.json',
-    'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json']);
   const consumer = join(root, 'connected');
   mkdirSync(consumer);
-  const packDir = mkdtempSync(join(tmpdir(), 'ow44-core-'));
-  const pack = JSON.parse(npm(repo, 'pack', '--ignore-scripts', '--pack-destination', packDir, '--json'));
-  const packageInfo = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
-  const coreArchive = join(packDir, packageInfo.filename);
+  let coreArchive = process.env.OW44_CORE_ARCHIVE;
+  if (coreArchive) {
+    coreArchive = resolve(coreArchive);
+    assert.match(process.env.OW44_CORE_SHA256 ?? '', /^[a-f0-9]{64}$/i, '复用核心包时请给出 OW44_CORE_SHA256');
+    assert.equal(sha(coreArchive), process.env.OW44_CORE_SHA256.toLowerCase(), '复用核心包的 SHA-256 不符');
+  } else {
+    // 验收脚本和报告可更新，打包时使用固定基线的产品实现。
+    command(repo, 'git', ['diff', '--exit-code', commit, '--', 'src', 'skills', 'schemas', 'package.json',
+      'package-lock.json', 'tsconfig.json', 'tsconfig.sdk.json']);
+    const packDir = join(root, 'core-package');
+    mkdirSync(packDir);
+    const pack = JSON.parse(npm(repo, 'pack', '--ignore-scripts', '--pack-destination', packDir, '--json'));
+    const packageInfo = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
+    coreArchive = join(packDir, packageInfo.filename);
+  }
   results.connector.core_sha256 = sha(coreArchive);
   write(join(consumer, 'package.json'), { name: 'ow44-consumer', private: true });
   npm(consumer, 'install', '--ignore-scripts', coreArchive);
@@ -258,6 +276,26 @@ async function connected() {
     ...(format === 'pptx' ? { slides: { business_name: '普通 A 仓采购收货', teaching } } : {}),
     ...(format === 'video' ? { video: video(title + ' video', 'v2', 'receipt', action, target) } : {}),
   });
+  const selectionInput = join(project, '.product-docs/inputs/select.json');
+  const selected = readFileSync(selectionInput);
+  const authorization = connector.audience = {};
+  const audienceId = 'receiving-audience';
+  write(output(audienceId), job('markdown'));
+  try {
+    for (const role of ['主管', '财务']) {
+      write(selectionInput, { ...JSON.parse(selected), role });
+      const denied = cli('produce', 'preview', audienceId);
+      assert.equal(denied.code, 'SELECTION_UNAVAILABLE_FOR_PRODUCTION', JSON.stringify(denied));
+      assert.equal(denied.reason, 'SELECTION_NOT_AUTHORIZED', JSON.stringify(denied));
+      assert.ok(!denied.entry && !denied.preview);
+      authorization[role] = denied.reason;
+    }
+  } finally {
+    write(selectionInput, selected);
+  }
+  assert.equal(cli('produce', 'preview', audienceId).status, 'completed');
+  authorization['仓管员'] = 'completed';
+
   function expectBlock(reply, code, diagnostic) {
     assert.equal(reply.code, code, JSON.stringify(reply));
     if (diagnostic) assert.ok(reply.diagnostics?.some(item => item.code === diagnostic), JSON.stringify(reply));
@@ -315,7 +353,7 @@ async function connected() {
         evidence.blocked.review = expectBlock(cli('produce', 'publish', id), 'VIDEO_REVIEW_REQUIRED');
         // 解码证据与播放器复核分别记录。只有实际打开本批预览后才可填写授权复核。
         command(project, 'ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-']);
-        paths.project.video = { id, path, review: preview.review };
+        paths.project.video = { id, path, review: preview.review, imageReview: preview.image_review };
         evidence.status = 'needs-playback-review';
         save();
         continue;
@@ -325,6 +363,10 @@ async function connected() {
         evidence.blocked.authorization = expectBlock(cli('produce', 'publish', id), 'INPUT_CHANGED');
       } finally {
         write(grants, original);
+      }
+      if (preview.image_review) {
+        evidence.blocked.image_review = expectBlock(cli('produce', 'publish', id), 'IMAGE_REVIEW_REQUIRED');
+        reviewSyntheticImages(project, id, preview.image_review);
       }
       const release = cli('produce', 'publish', id);
       assert.equal(release.status, 'completed', JSON.stringify(release));
@@ -366,9 +408,10 @@ async function connected() {
 }
 
 function finishVideo() {
-  const playback = JSON.parse(readFileSync(join(root, 'ego-result.json'))).connected;
+  const playbackFile = process.platform === 'linux' ? 'linux-reader.json' : 'ego-result.json';
+  const playback = JSON.parse(readFileSync(join(root, playbackFile))).connected;
   assert.ok(playback?.ended && playback.duration === 14, '此批还缺实际播放器完整播放结果');
-  const { cwd, core, video: { id, path, review } } = paths.project;
+  const { cwd, core, video: { id, path, review, imageReview } } = paths.project;
   const cli = (...args) => JSON.parse(command(cwd, process.execPath, [core, ...args, '--json'], { acceptFailure: true }).stdout);
   assert.equal(sha(path), review.video_sha256);
   assert.equal(sha(join(dirname(path), 'captions.vtt')), review.captions_sha256);
@@ -387,6 +430,11 @@ function finishVideo() {
     result.blocked.authorization = blocked.code;
   } finally {
     write(grants, saved);
+  }
+  if (imageReview) {
+    assert.equal(cli('produce', 'publish', id).code, 'IMAGE_REVIEW_REQUIRED');
+    result.blocked.image_review = 'IMAGE_REVIEW_REQUIRED';
+    reviewSyntheticImages(cwd, id, imageReview);
   }
   const release = cli('produce', 'publish', id);
   assert.equal(release.status, 'completed', JSON.stringify(release));

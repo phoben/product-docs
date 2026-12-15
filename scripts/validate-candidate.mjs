@@ -3,22 +3,28 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, writeFile, access, realpath, readdir } from 'node:fs/promises';
-import { delimiter, dirname, join, resolve, relative, isAbsolute } from 'node:path';
+import { basename, delimiter, dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { arch, release, tmpdir, version } from 'node:os';
 import { createRequire } from 'node:module';
+import { parseArgs } from 'node:util';
 import { validateCoreScenarios } from './lib/candidate-core.mjs';
 
 const execute = promisify(execFile);
 const repository = fileURLToPath(new URL('../', import.meta.url));
-const [mode, ...extraArgs] = process.argv.slice(2);
-assert.ok((mode === undefined || mode === '--core-only') && extraArgs.length === 0, '用法：node scripts/validate-candidate.mjs [--core-only]');
+const { values: flags } = parseArgs({ options: {
+  'core-only': { type: 'boolean' }, archive: { type: 'string' }, sha256: { type: 'string' },
+} });
+assert.ok(flags.archive ? /^[a-f0-9]{64}$/i.test(flags.sha256 ?? '') : flags.sha256 === undefined,
+  '用法：node scripts/validate-candidate.mjs [--core-only] [--archive 候选.tgz --sha256 摘要]');
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const frozen = flags.archive ? await readFile(resolve(flags.archive)) : null;
+if (frozen) assert.equal(hash(frozen), flags.sha256.toLowerCase(), '候选归档 SHA-256 不一致');
 const output = join(repository, 'build/product-docs/candidate', randomUUID());
 const stage = join(output, 'package-source');
 const installation = await mkdtemp(join(process.env.OW43_TEMP_ROOT ?? tmpdir(), 'ow43-'));
 const consumer = join(installation, '干净安装 with spaces');
 const metadata = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const options = { windowsHide: true, timeout: 300000, maxBuffer: 8 * 1024 * 1024 };
 
 async function npmEntries() {
@@ -87,8 +93,21 @@ await writeFile(storyboardPath, JSON.stringify(storyboard, null, 2) + '\n');
 await cp(join(repository, 'package-lock.json'), join(stage, 'npm-shrinkwrap.json'));
 await writeFile(join(stage, 'package.json'), JSON.stringify({ ...metadata, files: [...metadata.files, 'npm-shrinkwrap.json'] }, null, 2) + '\n');
 // 先检查计划文件清单，保证不会生成缺少依赖锁的候选包。
-const { npm, npmVersion, attempts } = await chooseLockedPacker();
-const packed = await pack(npm, ['--pack-destination', output]);
+let npm, npmVersion, attempts, packed;
+if (frozen) {
+  [npm] = await npmEntries();
+  assert.ok(npm, '找不到原生 npm 入口');
+  npmVersion = (await run(process.execPath, [npm, '--version'], stage)).stdout.trim();
+  attempts = [];
+  const archive = join(output, basename(flags.archive));
+  await writeFile(archive, frozen, { flag: 'wx' });
+  packed = await pack(npm, ['--dry-run', archive]);
+  // npm 报告的名称来自包内元数据，安装沿用已核对的原归档。
+  packed.filename = basename(archive);
+} else {
+  ({ npm, npmVersion, attempts } = await chooseLockedPacker());
+  packed = await pack(npm, ['--pack-destination', output]);
+}
 assert.ok(packed.files.some(file => file.path === 'npm-shrinkwrap.json'));
 assert.ok(!packed.files.some(file => /(?:^|\/)(?:\.product-docs|node_modules|\.git|\.env)(?:\/|$)|^(?:src|build|tests|fixtures)\//.test(file.path)));
 const archive = join(output, packed.filename);
@@ -99,6 +118,7 @@ await run(process.execPath, [npm, 'install', '--omit=dev', '--ignore-scripts', '
 const installed = join(consumer, 'node_modules', metadata.name);
 const cli = join(installed, 'dist/index.js');
 const shrinkwrap = JSON.parse(await readFile(join(installed, 'npm-shrinkwrap.json'), 'utf8'));
+assert.deepEqual(shrinkwrap, JSON.parse(await readFile(join(repository, 'package-lock.json'), 'utf8')));
 assert.deepEqual(shrinkwrap.packages[''].bin, metadata.bin);
 const consumerLock = await readFile(join(consumer, 'package-lock.json'));
 const installedPackages = JSON.parse(consumerLock).packages;
@@ -288,7 +308,7 @@ const coreResult = { schema_version: '1.0', status: 'passed', source_commit: (aw
   real_business: 'pending' };
 await writeFile(join(output, 'core-result.json'), JSON.stringify(coreResult, null, 2) + '\n');
 console.log(JSON.stringify(coreResult, null, 2));
-if (mode !== '--core-only') await validateProducts();
+if (!flags['core-only']) await validateProducts();
 
 async function validateProducts() {
   // 核心收据落盘后才安装并执行可选制作依赖。
