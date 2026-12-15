@@ -2,17 +2,20 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { digest } from '../../src/schema/knowledge.ts';
 
 const repo = fileURLToPath(new URL('../..', import.meta.url));
-const [labArg, codex] = process.argv.slice(2);
+const [labArg, codex, mode = 'git'] = process.argv.slice(2);
 assert(process.platform === 'win32' && labArg && codex && isAbsolute(codex), '需要 Windows、新样例目录和 Codex 本机可执行文件');
+assert(['git', 'directory'].includes(mode), '来源类型须为 git 或 directory');
 const lab = resolve(labArg);
-const labLocation = relative(join(repo, 'build'), lab);
-assert(labLocation && !labLocation.startsWith('..') && !isAbsolute(labLocation), '样例须置于未跟踪的 build 子目录');
+const labParent = mode === 'git' ? join(repo, 'build') : tmpdir();
+const labLocation = relative(labParent, lab);
+assert(labLocation && !labLocation.startsWith('..') && !isAbsolute(labLocation), 'Git 样例须在 build 内，普通目录样例须在本机临时目录内');
 const root = join(lab, 'sample');
 const log = join(lab, 'commands.jsonl');
 const inputs = join(root, '.product-docs/inputs');
@@ -25,6 +28,7 @@ const agreements = [
   '仓储人员从库存查询查看仓库现有库存；销售员核对已登记的销售订单。',
 ];
 const fixture = agreements.join('\n') + '\n';
+const modifiedFixture = fixture + '合成样例新增规则：入库申请必须填写到货日期。\n';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const put = (name, value) => writeFileSync(join(inputs, name + '.json'), JSON.stringify(value));
 const results = [];
@@ -70,18 +74,27 @@ function seed() {
   writeFileSync(stage, `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 const [file, content] = process.argv.slice(2);
-if (!/^\\.product-docs\\/inputs\\/(?:investigation\\.json|(?:investigation-results\\/[a-f0-9]{64})\\.json)$/.test(file)) throw new Error('不在样例输入范围');
+if (file !== 'business/agreement.md' && !/^\\.product-docs\\/inputs\\/(?:investigation\\.json|(?:investigation-results\\/[a-f0-9]{64})\\.json)$/.test(file)) throw new Error('不在样例输入范围');
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, Buffer.from(content, 'base64'));
 console.log(JSON.stringify({status:'staged'}));`);
   put('init', { hosts: ['codex', 'claude'], sources: ['business'], hooks: false, artifactSkills: false });
   assert.deepEqual(ok(cli('初始化', false, 'init', '--yes'), '样例初始化').registered_platforms, ['codex', 'claude']);
-  for (const args of [['init', '-q'], ['add', '--', 'business/agreement.md'], [
-    '-c', 'user.name=OW-12 样例', '-c', 'user.email=ow12@example.invalid', 'commit', '-qm', '固定合成业务来源',
-  ]]) {
-    assert.equal(spawnSync('git', args, { cwd: root, windowsHide: true }).status, 0, '初始化样例 Git');
+  if (mode === 'directory') {
+    const scope = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: root, windowsHide: true, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' },
+    });
+    assert.match(scope.stderr ?? '', /not a git repository/i, '普通目录样例不能位于 Git 工作区内');
+  } else {
+    for (const args of [['init', '-q'], ['add', '--', 'business/agreement.md'], [
+      '-c', 'user.name=OW-12 样例', '-c', 'user.email=ow12@example.invalid', 'commit', '-qm', '固定合成业务来源',
+    ]]) {
+      assert.equal(spawnSync('git', args, { cwd: root, windowsHide: true }).status, 0, '初始化样例 Git');
+    }
   }
   const run = ok(cli('固定来源', false, 'run', 'create'), '固定来源');
+  assert.equal(run.source.kind, mode);
+  assert.deepEqual(run.source.files.map(file => [file.path, file.hash]), [['agreement.md', hash(fixture)]]);
   const ref = { source_id: run.source.source_id, path: 'agreement.md', locator: agreements[0] };
   const views = ['menu', 'permission', 'interface', 'configuration', 'background', 'test', 'requirement', 'runtime'];
   put('inventory', { scope: 'full', base_digest: null, run_id: run.run_id, unavailable_sources: [],
@@ -94,7 +107,7 @@ console.log(JSON.stringify({status:'staged'}));`);
   ok(cli('保存应有对象', false, 'inventory', 'save', 'expected'), '保存应有对象');
   put('investigation', { run_id: run.run_id, inventory_scope: 'full', max_items: 3, lease_seconds: 20,
     scopes: [{ id: 'stock', title: '库存查询' }, { id: 'sales', title: '销售订单' }] });
-  return { baseline: ok(cli('种植原计划', false, 'knowledge', 'create'), '创建原计划'), ref };
+  return { baseline: ok(cli('建立原计划', false, 'knowledge', 'create'), '创建原计划'), ref, snapshot: run.source.snapshot_id };
 }
 
 function current() {
@@ -168,18 +181,20 @@ function substitute(baseline) {
   return controller(body, baseline, claim, receipt);
 }
 
-const { baseline, ref } = seed();
+const { baseline, ref, snapshot } = seed();
 const initial = ok(cli('直接读回原计划', true, 'knowledge', 'investigation'), '沙箱读回原计划');
 assert.deepEqual(initial.full, { completed: 0, total: 2 });
 assert.deepEqual(initial.budget, { spent: 0, max_items: 3, urgent_slots: 1 });
 assert.equal(initial.plan_id, baseline.plan_id);
 const stageInput = (name, path, value) => invoke(name, stage, [path, Buffer.from(JSON.stringify(value)).toString('base64')]);
+const stageText = (name, path, value) => invoke(name, stage, [path, Buffer.from(value).toString('base64')]);
 const diskBefore = current();
 let stopReason;
 let handoff;
 let final;
 let diagnostics;
 let sourceDiagnosticWritten;
+let drift;
 
 try {
   const planInput = JSON.parse(readFileSync(join(inputs, 'investigation.json'), 'utf8'));
@@ -230,9 +245,23 @@ if (!handoff) {
     sourceDiagnosticWritten = true;
   }
 }
+if (mode === 'directory') {
+  const changed = stageText('修改样例原件', 'business/agreement.md', modifiedFixture);
+  if (changed.exit === 0) {
+    const actual = hash(readFileSync(join(root, 'business/agreement.md')));
+    assert.equal(actual, hash(modifiedFixture));
+    const resumed = cli('修改原件后接续', true, 'knowledge', 'resume');
+    const check = cli('修改原件后核对固定来源', true, 'run', 'resume', baseline.run_id);
+    assert.equal(resumed.exit, 1);
+    assert.equal(resumed.response?.status, 'blocked');
+    drift = { originalSha256: hash(fixture), editedSha256: actual, resumeExit: resumed.exit,
+      diagnostics: check.response?.diagnostics?.map(item => item.code) };
+    if (final) assert(drift.diagnostics?.includes('source_changed'), '修改原件后应识别来源漂移');
+  }
+}
 const diskAfter = current();
 const readback = ok(cli('受阻后只读核对', true, 'knowledge', 'investigation'), '结束后原计划读回');
-const summary = { fixtureSha256: hash(fixture), results, stopReason, handoff, diagnostics, sourceDiagnosticWritten,
+const summary = { mode, snapshot, fixtureSha256: hash(fixture), results, stopReason, handoff, diagnostics, sourceDiagnosticWritten, drift,
   before: { seq: diskBefore.sequence, budget: initial.budget, full: initial.full },
   after: { seq: diskAfter.sequence, budget: readback.budget, full: readback.full },
   candidate: final?.candidate?.digest };
