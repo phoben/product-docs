@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, realpath, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
+import { captureLocalSource, exclusionReason, recaptureLocalSource, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
 import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
 import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
@@ -297,8 +297,9 @@ export async function inspectRun(root: string, id: string, options?: {
     let now: LocalSnapshot;
     try {
       now = source.capture_mode === 'git_object' ? await readGitSnapshot(source.root, source.commit, source.source_id, { scanRules: source.scan_rules, legacy: source.rules_version === '1' })
-        : await captureLocalSource(source.root, source.source_id, source.scan_rules
+        : await recaptureLocalSource(source, source.scan_rules
           ? { scanRules: source.scan_rules } : { excludeDirectories: [record.task.known_package] });
+      if (source.kind === 'git' && now.kind !== 'git') throw new Error('无法再将固定 Git 来源识别为 Git 仓库');
       if (now.snapshot_id !== source.snapshot_id) {
         const paths = [
           ...changedManifestPaths(fileManifest(source.files), fileManifest(now.files)),
