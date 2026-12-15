@@ -113,7 +113,7 @@ if (frozen) {
 assert.ok(packed.files.some(file => file.path === 'npm-shrinkwrap.json'));
 assert.ok(!packed.files.some(file => /(?:^|\/)(?:\.product-docs|node_modules|\.git|\.env)(?:\/|$)|^(?:src|build|tests|fixtures)\//.test(file.path)));
 const archive = join(output, packed.filename);
-const publicArchive = await verifyPublicCandidate(archive, join(output, 'public-check'));
+const { files: archiveFiles, ...publicArchive } = await verifyPublicCandidate(archive, npm, packed.files.map(file => file.path));
 const installationArchive = join(installation, packed.filename);
 await cp(archive, installationArchive);
 await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'product-docs-candidate-consumer', private: true, type: 'module' }, null, 2));
@@ -300,7 +300,7 @@ const coreScenarios = await validateCoreScenarios({ repository, output, npm, cli
 const coreResult = { schema_version: '1.0', status: 'passed', source_commit: (await run('git', ['rev-parse', 'HEAD'], repository)).stdout.trim(),
   platform: process.platform, os: version(), kernel: release(), architecture: arch(), node: process.version, npm: npmVersion, packaging_attempts: attempts,
   package: metadata.name, package_version: metadata.version, archive_file: packed.filename, archive_sha256: hash(await readFile(archive)),
-  file_count: packed.files.length, public_archive: publicArchive, package_file_list_sha256: hash(JSON.stringify(packed.files.map(file => file.path).sort())),
+  file_count: archiveFiles.length, public_archive: publicArchive, package_file_list_sha256: hash(JSON.stringify(archiveFiles)),
   source_lock_sha256: hash(await readFile(join(repository, 'package-lock.json'))),
   installed_shrinkwrap_sha256: hash(await readFile(join(installed, 'npm-shrinkwrap.json'))),
   installed_lock_sha256: hash(consumerLock), project_lock_sha256: hash(sharedCoreLock), runtime_dependencies: actualRuntime,
