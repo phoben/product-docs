@@ -46,3 +46,5 @@ $env:KU04_ENTRY = 'dist/index.js'
 node --test tests/ku-04.test.ts
 git diff --check
 ```
+
+新终端的启动入口、固定候选及原生设置零模型结果见 [Claude 新终端试跑准备](KU-10-Claude新终端试跑准备.md)。

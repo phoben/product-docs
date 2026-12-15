@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const [directory, archivePath, archiveSha, previousPath, binary, mode] = process.argv.slice(2);
 assert.ok(directory && archivePath && /^[a-f0-9]{64}$/.test(archiveSha ?? '') && previousPath && binary
-  && ['prepare', 'run', 'run-once', 'preflight-once', 'inspect'].includes(mode) && process.platform === 'win32',
-  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|preflight-once|inspect');
+  && ['prepare', 'run', 'run-once', 'preflight-once', 'probe-gateway', 'probe-settings', 'inspect'].includes(mode) && process.platform === 'win32',
+  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|preflight-once|probe-gateway|probe-settings|inspect');
 const root = resolve(directory);
 const archive = resolve(archivePath);
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -57,7 +57,18 @@ const file = join(project, source.path);
 const render = text => `# ${source.locator}\n\n${text}\n`;
 const actions = ['read', 'dispatch', 'claim', 'submit'];
 
-if (mode === 'prepare') {
+if (mode === 'probe-gateway') {
+  const gatewayNames = injected.map(key => key.toUpperCase());
+  const credentials = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'].filter(key => gatewayNames.includes(key));
+  console.log(JSON.stringify({
+    endpoint_sha256: gatewayNames.includes('ANTHROPIC_BASE_URL') ? gatewayEndpointSha() : null,
+    credential_variables_present: credentials,
+    other_route_overrides: gatewayNames.filter(key => key !== 'ANTHROPIC_BASE_URL' && !credentials.includes(key)).length,
+    model_turns: 0,
+  }));
+} else if (mode === 'probe-settings') {
+  console.log(JSON.stringify(probeNativeSettings(nativeSettingsBinding())));
+} else if (mode === 'prepare') {
   mkdirSync(root);
   write('package.json', { name: 'ku10-claude-pair', private: true });
   run(process.execPath, [join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
@@ -127,6 +138,12 @@ if (mode === 'prepare') {
   assert.equal(auth.budget.used, 0);
   assert.equal(auth.budget.reserved, 1);
   assert.equal(invoke('maintenance', 'verification', 'status', pin.batch, pin.request).status, 'ready');
+  if (separate?.account === 'native_settings') {
+    // 登录状态不证明最终模型路由或会话能力。缺这些零模型证据时，禁止执行试次。
+    assert.equal(mode, 'preflight-once', '原生设置路径仍欠有效路由、模型和宿主能力的零模型证据');
+    console.log(JSON.stringify(probeNativeSettings(nativeSettingsBinding(separate.settings))));
+    process.exit(0);
+  }
   if (mode === 'preflight-once') {
     console.log(JSON.stringify({ status: 'ready', model, account: separate.account,
       ...(separate.gateway ? { gateway: separate.gateway } : {}), model_turns: 0 }));
@@ -213,12 +230,50 @@ function oneTimeAuthorization(auditFile) {
   assert.ok(!['child-started.json', 'main-started.json', 'verification.json'].some(file => existsSync(join(root, file))),
     '单次试跑已占用名额，停止');
   if (approval.account === 'existing_cli') {
-    assert.ok(approval.gateway === undefined && injected.length === 0, '默认 CLI 认证不允许未获准的环境覆盖');
+    assert.ok(approval.gateway === undefined && approval.settings === undefined && injected.length === 0,
+      '默认 CLI 认证不允许未获准的环境覆盖');
+  } else if (approval.account === 'native_settings') {
+    assert.ok(approval.gateway === undefined && approval.settings, '原生设置授权须单独绑定');
+    nativeSettingsBinding(approval.settings);
   } else {
     assert.equal(approval.account, 'process_gateway', '单次授权的认证方式无效');
+    assert.equal(approval.settings === undefined, true, '进程网关不能同时使用原生设置授权');
     checkProcessGateway(approval.gateway, injected.map(key => key.toUpperCase()));
   }
   return approval;
+}
+
+function nativeSettingsBinding(approved) {
+  assert.equal(injected.length, 0, '原生设置路径拒绝未获准的认证或路由环境覆盖');
+  assert.ok(env.USERPROFILE, '未找到当前 Windows 用户目录');
+  let binding;
+  try {
+    const configured = join(env.USERPROFILE, '.claude', 'settings.json');
+    if (lstatSync(configured).isFile()) {
+      const nativePath = realpathSync(configured);
+      binding = { nativePath, path_sha256: hash(nativePath.toLowerCase()), file_sha256: sha(nativePath) };
+    }
+  } catch { /* 文件不存在或摘要不可读时只返回脱敏诊断。 */ }
+  assert.ok(binding, '现有 Claude 设置须为可核验摘要的正规文件');
+  if (approved !== undefined) {
+    assert.ok(Object.keys(approved).length === 2 && approved.path_sha256 === binding.path_sha256
+      && approved.file_sha256 === binding.file_sha256, '原生设置路径或文件与批准摘要不符');
+  }
+  return binding;
+}
+
+function probeNativeSettings(binding) {
+  const result = spawnSync(resolve(binary), ['--restricted', '--safe-mode', '--settings', binding.nativePath, 'auth', 'status'],
+    { cwd: project, env, encoding: 'utf8', timeout: 15_000, windowsHide: true });
+  nativeSettingsBinding({ path_sha256: binding.path_sha256, file_sha256: binding.file_sha256 });
+  let auth;
+  try { auth = JSON.parse(result.stdout); } catch { /* 不输出原始认证响应。 */ }
+  return {
+    status: 'blocked', account: 'native_settings', path_sha256: binding.path_sha256, file_sha256: binding.file_sha256,
+    logged_in: result.status === 0 && auth?.loggedIn === true,
+    first_party_reported: auth?.apiProvider === 'firstParty',
+    effective_route_verified: false, approved_model_verified: false, host_capabilities_verified: false, model_turns: 0,
+  };
 }
 
 function checkProcessGateway(gateway, injected) {
@@ -226,14 +281,18 @@ function checkProcessGateway(gateway, injected) {
     && typeof gateway.endpoint_sha256 === 'string' && /^[a-f0-9]{64}$/u.test(gateway.endpoint_sha256)
     && ['bearer', 'api_key'].includes(gateway.authentication), '进程网关授权须明确端点摘要和认证方式');
   const credential = gateway.authentication === 'bearer' ? 'ANTHROPIC_AUTH_TOKEN' : 'ANTHROPIC_API_KEY';
-  assert.ok(injected.length === 2 && injected.includes('ANTHROPIC_BASE_URL') && injected.includes(credential)
-    && /\S/u.test(process.env[credential] ?? ''),
+  assert.ok(injected.length === 2 && injected.includes('ANTHROPIC_BASE_URL') && injected.includes(credential),
     '进程网关须注入获准端点和唯一对应凭据，存在缺项、混用认证或未获准覆盖');
+  assert.ok(gatewayEndpointSha() === gateway.endpoint_sha256, '注入的网关端点与获准摘要不符');
+  if (mode === 'run-once') assert.ok(/\S/u.test(process.env[credential] ?? ''), '获准认证变量为空，停止启动宿主');
+}
+
+function gatewayEndpointSha() {
   const endpoint = process.env.ANTHROPIC_BASE_URL;
   const url = URL.parse(endpoint);
   assert.ok(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
     && !/[\s?#]/u.test(endpoint), '网关端点须为不含账号、查询或片段的 HTTP(S) URL');
-  assert.ok(hash(endpoint) === gateway.endpoint_sha256, '注入的网关端点与获准摘要不符');
+  return hash(endpoint);
 }
 
 function existingClaudeRoute() {

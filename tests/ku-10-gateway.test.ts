@@ -53,16 +53,16 @@ function setup(t: TestContext) {
     archive_sha256: archiveSha, fixture_sha256: fixtureSha, historical_audit_sha256: auditSha, account, ...(gateway ? { gateway } : {}),
   });
   const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ANTHROPIC_|CLAUDE_)/i.test(key)));
-  const preflight = (overrides: Record<string, string>) => {
+  const preflight = (overrides: Record<string, string>, mode = 'preflight-once') => {
     const before = readdirSync(root);
     const result = spawnSync(process.execPath, ['scripts/validate-ku-10-claude-pair.mjs', root, join(root, 'candidate.tgz'),
-      archiveSha, join(root, 'previous.json'), join(root, '不存在的Claude.exe'), 'preflight-once'],
+      archiveSha, join(root, 'previous.json'), join(root, '不存在的Claude.exe'), mode],
     { encoding: 'utf8', env: { ...base, ...overrides }, timeout: 15000 });
     assert.deepEqual(readdirSync(root), before);
     assert.ok(!(result.stdout + result.stderr).includes(fakeCredential));
     return result;
   };
-  return { approve, preflight, write };
+  return { approve, preflight, write, root, pin: { archiveSha, fixtureSha, auditSha } };
 }
 
 test('预先注入已获准的网关与唯一 Bearer 认证只通过离线预检', { skip: process.platform !== 'win32' }, t => {
@@ -94,7 +94,6 @@ test('API Key 网关拒绝漂移端点、缺失凭据、混用和第三方覆盖
   for (const [variables, reason] of [
     [{ ...valid, ANTHROPIC_BASE_URL: endpoint + '/' }, /与获准摘要不符/],
     [{ ANTHROPIC_BASE_URL: endpoint }, /唯一对应凭据/],
-    [{ ...valid, ANTHROPIC_API_KEY: '   ' }, /唯一对应凭据/],
     [{ ...valid, ANTHROPIC_AUTH_TOKEN: fakeCredential }, /混用认证/],
     [{ ...valid, CLAUDE_CODE_USE_BEDROCK: '1' }, /未获准覆盖/],
     [{ ...valid, CLAUDE_CONFIG_DIR: 'different-profile' }, /未获准覆盖/],
@@ -105,6 +104,48 @@ test('API Key 网关拒绝漂移端点、缺失凭据、混用和第三方覆盖
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, reason);
   }
+  const blank = pilot.preflight({ ...valid, ANTHROPIC_API_KEY: '   ' }, 'run-once');
+  assert.notEqual(blank.status, 0);
+  assert.match(blank.stderr, /获准认证变量为空/);
+});
+
+test('网关探测只公开摘要和变量名，未批准的探测不占名额', { skip: process.platform !== 'win32' }, t => {
+  const pilot = setup(t);
+  const result = pilot.preflight({ ANTHROPIC_BASE_URL: endpoint, ANTHROPIC_AUTH_TOKEN: fakeCredential }, 'probe-gateway');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!result.stdout.includes(endpoint));
+  assert.deepEqual(JSON.parse(result.stdout), { endpoint_sha256: hash(endpoint),
+    credential_variables_present: ['ANTHROPIC_AUTH_TOKEN'], other_route_overrides: 0, model_turns: 0 });
+});
+
+test('原生设置绑定正规文件，零模型预检不能把登录状态当作路由许可', { skip: process.platform !== 'win32' }, t => {
+  const pilot = setup(t);
+  const settings = join(pilot.root, '.claude', 'settings.json');
+  mkdirSync(join(pilot.root, '.claude'));
+  const content = JSON.stringify({ fixture: fakeCredential });
+  writeFileSync(settings, content);
+  const { archiveSha, fixtureSha, auditSha } = pilot.pin;
+  pilot.write('one-time-authorization.json', { authorization_id: 'ctx_0123', host: 'claude', model: 'deepseek-flash[1m]',
+    token_cap: 180_000, main_slots: 1, child_slots: 1, archive_sha256: archiveSha, fixture_sha256: fixtureSha,
+    historical_audit_sha256: auditSha, account: 'native_settings',
+    settings: { path_sha256: hash(settings.toLowerCase()), file_sha256: hash(content) } });
+  const local = { USERPROFILE: pilot.root };
+  const ready = pilot.preflight(local);
+  assert.equal(ready.status, 0, ready.stderr);
+  const report = JSON.parse(ready.stdout);
+  assert.equal(report.status, 'blocked');
+  assert.equal(report.effective_route_verified, false);
+  assert.equal(report.model_turns, 0);
+  const refused = pilot.preflight(local, 'run-once');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /仍欠有效路由/);
+  const override = pilot.preflight({ ...local, ANTHROPIC_AUTH_TOKEN: fakeCredential });
+  assert.notEqual(override.status, 0);
+  assert.match(override.stderr, /拒绝未获准的认证或路由环境覆盖/);
+  writeFileSync(settings, '{}');
+  const drift = pilot.preflight(local);
+  assert.notEqual(drift.status, 0);
+  assert.match(drift.stderr, /路径或文件与批准摘要不符/);
 });
 
 test('改成新授权文件或变更认证路径时仍不能重放已开始的试次', { skip: process.platform !== 'win32' }, t => {
