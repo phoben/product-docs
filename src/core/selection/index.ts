@@ -203,6 +203,7 @@ async function select(root: string, mode: Mode) {
     { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
     ...(mode.production ? { referenceTexts } : {}),
+    ...('production' in mode ? { authorizationSeal: knowledgeDigest(authorized) } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics,
       ...('production' in mode && decisionSeals.length ? { decision_seal: knowledgeDigest(decisionSeals) } : {}) } };
 }
