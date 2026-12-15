@@ -1,0 +1,61 @@
+{
+  "case_id": "P01",
+  "public_source_commit": "835041c951e2b8e33c6c8c7362a16b704d6232ec",
+  "question": "同一采购订单行先由收货单入库，又有直接更新库存的发票。采购人员取消一张单据，随后用不同单位退回另一张的一部分。哪些数量会重新计算，哪些单据及单位会进入计算？",
+  "files": [
+    {
+      "path": "erpnext/stock/doctype/purchase_receipt/purchase_receipt.py",
+      "bytes": 72297,
+      "sha256": "6118a82bcba08f4ff989b0e6d43602af23941dfa5d49149a4f2b62e4a2ac9c58"
+    },
+    {
+      "path": "erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py",
+      "bytes": 84127,
+      "sha256": "e561c6f62e724c6cacd0ce8960e410fa78577a60f1184f983be865f216a01be2"
+    },
+    {
+      "path": "erpnext/controllers/status_updater.py",
+      "bytes": 26145,
+      "sha256": "374ab1700e99dd11bb6f232c747e7abcfe3bcbce41424590064e607e4cc1ad1c"
+    },
+    {
+      "path": "erpnext/stock/doctype/purchase_receipt/test_purchase_receipt.py",
+      "bytes": 332765,
+      "sha256": "8350822b9a098cca5e24daef0d55e643f0b388865df214e34d53924c2e79d1d9"
+    }
+  ],
+  "reference_ranges": [
+    [
+      "erpnext/stock/doctype/purchase_receipt/purchase_receipt.py",
+      168,
+      188
+    ],
+    [
+      "erpnext/stock/doctype/purchase_receipt/purchase_receipt.py",
+      240,
+      262
+    ],
+    [
+      "erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py",
+      832,
+      853
+    ],
+    [
+      "erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py",
+      874,
+      891
+    ],
+    [
+      "erpnext/controllers/status_updater.py",
+      486,
+      501
+    ],
+    [
+      "erpnext/stock/doctype/purchase_receipt/test_purchase_receipt.py",
+      1375,
+      1395
+    ]
+  ],
+  "independent_rubric_source": "experiments/kr-22/review.mjs 的 P01 六项冻结口径",
+  "model_calls": 0
+}

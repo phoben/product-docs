@@ -64,7 +64,7 @@ export async function run(args: string[]) {
       '知识维护授权：maintenance authorization status | grant --yes | pause|resume|revoke <当前修订> --yes。',
       '知识维护收尾：maintenance closeout prepare|finish <任务编号> | status [批次编号] | decide <批次编号> --yes。',
       '摘要展示确认：maintenance closeout acknowledge <批次编号> <展示编号> --yes。',
-      '知识维护查证：maintenance verification run <批次编号> <请求编号> <codex|claude> | status <批次编号> <请求编号> | candidate <回执编号>。',
+      '知识维护查证：maintenance verification run <批次编号> <请求编号> <codex|claude> | status <批次编号> <请求编号> | candidate <回执编号> | handoff <回执编号>。',
       '已失效授权的查证结账：maintenance verification settle <批次编号> <请求编号> --yes。',
       '授权说明与示例见 docs/知识维护授权.md。',
       '监听：watch 在当前目录前台记录来源文件变化；watch status 查看序号、批次与降级状态。',

@@ -104,14 +104,27 @@ export async function currentCoverage(root: string, revision: { raw: Record<stri
 
 export async function reviewWatch(root: string, since: number, refresh: boolean, strictReadOnly = false) {
   const read = () => readSourceWatch(root, new Set(), undefined, since, strictReadOnly);
+  if (strictReadOnly) return read();
+  const waitMs = 5500;
+  async function settled(state: Awaited<ReturnType<typeof read>>) {
+    const deadline = AbortSignal.timeout(waitMs);
+    // 另一进程可能正在离线核对同一来源。等它提交检查点，期间只读日志。
+    while (state.status === 'stopped' && state.compensation === 'pending' && !deadline.aborted) {
+      await delay(50);
+      state = await read();
+    }
+    return state;
+  }
   const state = await read();
-  if (!refresh || strictReadOnly || state.writer_active) return state;
-  const deadline = AbortSignal.timeout(5500);
+  if (!refresh) return settled(state);
+  if (state.writer_active) return state;
+  const deadline = AbortSignal.timeout(waitMs);
   // 两个离线查询或发布共用同一把对账锁。等在先的扫描释放锁，再取得可靠检查点。
   do {
     const result = await reconcileStoppedWatch(root);
     const latest = await read();
-    if (result === 'complete' || latest.writer_active) return latest;
+    if (latest.writer_active) return latest;
+    if (result === 'complete') return settled(latest);
     if (result === 'failed' || deadline.aborted) return { ...latest, review: undefined };
     await delay(50);
   } while (true);
