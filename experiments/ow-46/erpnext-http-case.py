@@ -31,7 +31,7 @@ def insert(doctype, **fields):
     return frappe.get_doc({"doctype": doctype, **fields}).insert()
 
 
-def seed():
+def seed(mixed=""):
     from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_receipt
     from erpnext.setup.setup_wizard.operations.install_fixtures import install
     from frappe.utils import add_days, nowdate
@@ -55,9 +55,14 @@ def seed():
     supplier = insert("Supplier", supplier_name="OW46 Synthetic Supplier", supplier_group=supplier_group,
                       supplier_type="Company", default_currency="USD")
     item = insert("Item", item_code="OW46 Synthetic Item", item_group=item_group, stock_uom="Nos",
-                  is_stock_item=1)
+                  is_stock_item=1, over_delivery_receipt_allowance=0)
+    if mixed:
+        settings = frappe.get_single("Stock Settings")
+        settings.over_delivery_receipt_allowance = 10
+        settings.role_allowed_to_over_deliver_receive = "Stock Manager"
+        settings.save()
     order = insert("Purchase Order", supplier=supplier.name, company=company.name, schedule_date=add_days(nowdate(), 1),
-                   currency="USD", conversion_rate=1, items=[{"item_code": item.name, "qty": 10, "rate": 50,
+                   currency="USD", conversion_rate=1, items=[{"item_code": item.name, "qty": 100 if mixed else 10, "rate": 50,
                                                                "warehouse": warehouse}]).submit()
     receipt = make_purchase_receipt(order.name)
     receipt.items[0].update({"qty": 4, "received_qty": 4})
