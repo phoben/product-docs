@@ -74,7 +74,7 @@ function seed() {
   writeFileSync(stage, `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 const [file, content] = process.argv.slice(2);
-if (file !== 'business/agreement.md' && !/^\\.product-docs\\/inputs\\/(?:investigation\\.json|(?:investigation-results\\/[a-f0-9]{64})\\.json)$/.test(file)) throw new Error('不在样例输入范围');
+if (!['business/agreement.md', 'business/.git'].includes(file) && !/^\\.product-docs\\/inputs\\/(?:investigation\\.json|(?:investigation-results\\/[a-f0-9]{64})\\.json)$/.test(file)) throw new Error('不在样例输入范围');
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, Buffer.from(content, 'base64'));
 console.log(JSON.stringify({status:'staged'}));`);
@@ -195,8 +195,10 @@ let final;
 let diagnostics;
 let sourceDiagnosticWritten;
 let drift;
+let marker;
 
 try {
+  cli('未修改时复查固定来源', true, 'run', 'resume', baseline.run_id);
   const planInput = JSON.parse(readFileSync(join(inputs, 'investigation.json'), 'utf8'));
   ok(stageInput('验证沙箱内写入', '.product-docs/inputs/investigation.json', planInput), '沙箱内输入写入受阻');
   const stock = ok(cli('认领库存', true, 'knowledge', 'claim', 'codex'), '认领库存受阻');
@@ -256,12 +258,24 @@ if (mode === 'directory') {
     assert.equal(resumed.response?.status, 'blocked');
     drift = { originalSha256: hash(fixture), editedSha256: actual, resumeExit: resumed.exit,
       diagnostics: check.response?.diagnostics?.map(item => item.code) };
-    if (final) assert(drift.diagnostics?.includes('source_changed'), '修改原件后应识别来源漂移');
+    if (final) {
+      assert(drift.diagnostics?.includes('source_changed'), '修改原件后应识别来源漂移');
+      assert.deepEqual(check.response.source_drift[0].changed_paths, ['agreement.md']);
+      ok(stageText('恢复样例原件', 'business/agreement.md', fixture), '恢复样例原件');
+      ok(cli('恢复原件后复查', true, 'run', 'resume', baseline.run_id), '恢复原件后复查');
+      ok(stageText('新增工作树标记', 'business/.git', 'gitdir: ../other/.git\n'), '新增工作树标记');
+      const probe = cli('复查新增工作树标记', true, 'run', 'resume', baseline.run_id);
+      assert.equal(probe.exit, 1);
+      const diagnostic = probe.response?.diagnostics?.[0];
+      assert.equal(diagnostic?.code, 'source_unavailable');
+      assert.match(diagnostic.message, /工作树标记/);
+      marker = { exit: probe.exit, code: diagnostic.code, refused: true };
+    }
   }
 }
 const diskAfter = current();
 const readback = ok(cli('受阻后只读核对', true, 'knowledge', 'investigation'), '结束后原计划读回');
-const summary = { mode, snapshot, fixtureSha256: hash(fixture), results, stopReason, handoff, diagnostics, sourceDiagnosticWritten, drift,
+const summary = { mode, snapshot, fixtureSha256: hash(fixture), results, stopReason, handoff, diagnostics, sourceDiagnosticWritten, drift, marker,
   before: { seq: diskBefore.sequence, budget: initial.budget, full: initial.full },
   after: { seq: diskAfter.sequence, budget: readback.budget, full: readback.full },
   candidate: final?.candidate?.digest };

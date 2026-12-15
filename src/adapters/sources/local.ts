@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { digest, exclusionReason, explicitlyIncluded, fileManifest, snapshotId, sourceScanRules, stagedManifest, type Exclusion, type SnapshotFile, type SnapshotScanRules, type SourceScanOptions, type StagedChange } from './selection.ts';
 import { readSnapshotText } from './text.ts';
 import { gitOutput, gitWorkingScope, readGitText } from './git-objects.ts';
@@ -25,6 +25,31 @@ export interface LocalSnapshot {
   excluded: Exclusion[];
   unavailable?: Exclusion[];
   staged?: StagedChange[];
+}
+
+const gitRoutingEnvironment = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|IMPLICIT_WORK_TREE|PREFIX|QUARANTINE_PATH|CONFIG(?:_.*)?)$/i;
+
+async function assertStillDirectory(root: string, signal?: AbortSignal) {
+  if (Object.keys(process.env).some(name => gitRoutingEnvironment.test(name))) {
+    throw new Error('当前 Git 路由环境存在覆盖，无法确认固定来源仍为普通目录');
+  }
+  for (let path = root; ; path = dirname(path)) {
+    signal?.throwIfAborted();
+    if (!(await lstat(path)).isDirectory()) throw new Error('无法确认固定来源的目录层级');
+    const names = new Set((await readdir(path)).map(name => name.toLowerCase()));
+    const gitMetadata = names.has('head') && names.has('objects');
+    if (names.has('.git') || names.has('commondir') || names.has('gitdir') || gitMetadata) {
+      throw new Error('固定普通目录或其祖先出现 Git 仓库或工作树标记');
+    }
+    if (path === dirname(path)) break;
+  }
+}
+
+export function recaptureLocalSource(source: LocalSnapshot, options: SourceScanOptions) {
+  // 历史记录若还带有 Git 范围或暂存区信息，继续走原 Git 探测。
+  const fixedDirectory = source.kind === 'directory' && source.commit === null &&
+    source.source_scope === undefined && source.staged === undefined;
+  return scanLocalSource(source.root, source.source_id, options, fixedDirectory);
 }
 
 export function sourceVersion(snapshot: LocalSnapshot) {
@@ -59,16 +84,23 @@ async function stagedChanges(root: string, rules: SnapshotScanRules, excluded: E
   return staged.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export async function captureLocalSource(directory: string, sourceId = `source_${randomUUID()}`,
+export function captureLocalSource(directory: string, sourceId = `source_${randomUUID()}`,
   options: SourceScanOptions & { signal?: AbortSignal } = {}): Promise<LocalSnapshot> {
+  return scanLocalSource(directory, sourceId, options, false);
+}
+
+async function scanLocalSource(directory: string, sourceId: string,
+  options: SourceScanOptions & { signal?: AbortSignal }, fixedDirectory: boolean): Promise<LocalSnapshot> {
   const { signal } = options;
   const root = await realpath(directory);
+  if (fixedDirectory && root !== directory) throw new Error('固定普通目录的实际位置已变化');
   if (!(await lstat(root)).isDirectory()) throw new Error('代码来源必须是目录');
   const scan_rules = sourceScanRules(root, options);
   const legacy = scan_rules.version === '2';
   async function scan() {
     signal?.throwIfAborted();
-    const source_scope = await gitWorkingScope(root, signal);
+    if (fixedDirectory) await assertStillDirectory(root, signal);
+    const source_scope = fixedDirectory ? undefined : await gitWorkingScope(root, signal);
     let commit: string | null = null;
     if (source_scope && (!legacy || source_scope === '.')) {
       commit = (await gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal).catch(error => {
@@ -155,6 +187,7 @@ export async function captureLocalSource(directory: string, sourceId = `source_$
   }
   const first = await scan();
   const second = await scan();
+  if (fixedDirectory) await assertStillDirectory(root, signal);
   if (first.snapshot_id !== second.snapshot_id || first.commit !== second.commit || first.source_scope !== second.source_scope) throw new Error('扫描期间代码发生变化，请固定工作区后重试');
   return { source_id: sourceId, root, kind: (legacy ? second.commit : second.source_scope) ? 'git' : 'directory',
     capture_mode: 'worktree', rules_version: scan_rules.version, scan_rules, ...second };
