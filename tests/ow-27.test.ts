@@ -195,10 +195,14 @@ test('进程强退后下个进程取得写入权，已落盘序号继续增长',
     try {
       assert.ok(replacement.ready.sequence >= before.sequence);
       await writeFile(join(root, 'agreement.md'), agreement);
-      await poll(() => cli(root, 'watch', 'status'), state => state.sequence > replacement.ready.sequence);
+      // 原始通知到达时合并批次可能仍在运行，先等恢复原件的通知完成对账。
+      const settled = await poll(() => cli(root, 'watch', 'status'), state =>
+        state.sequence > replacement.ready.sequence && state.merged_sequence === state.sequence);
       const result = await cli(root, 'locate', rule);
       assert.equal(result.source_check.compensation, 'complete');
       assert.equal(result.source_check.status, 'checked');
+      assert.ok(result.source_check.merged_sequence >= settled.sequence);
+      assert.equal(result.results[0].record.id, rule);
       assert.deepEqual(result.reconciliation?.changes ?? [], []);
     } finally { await replacement.stop(); }
   });
