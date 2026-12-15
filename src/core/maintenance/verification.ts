@@ -27,8 +27,8 @@ async function lookup(project: string, batchId: string, requestId: string) {
   if (!batch) return;
   const item = batch.items.find(entry => entry.status === 'processing' && entry.request?.id === requestId);
   if (!item?.request) return;
-  const { authorization, materials, model, reservation } = item.request;
-  const access = { authorization, materials, model, scope_id: item.scope_id };
+  const { authorization, materials, model, effort, reservation } = item.request;
+  const access = { authorization, materials, model, effort, scope_id: item.scope_id };
   return { root, batch, item, access, reservation, receipt: receiptId(batchId, requestId), requestId,
     fingerprint: digest([batch.worktree_id, batch.baseline_versions, batch.receipt, item]) };
 }
@@ -212,7 +212,7 @@ async function original(job: Job, path: string, version: MaterialVersion) {
 }
 
 type Timing = { leaseMs?: number; timeoutMs?: number; now?: () => number };
-const noCharge = new Set(['host_unavailable', 'independent_context_unavailable']);
+const noCharge = new Set(['host_unavailable', 'independent_context_unavailable', 'effort_mismatch', 'effort_not_allowed']);
 
 async function recoverSettlement(job: Job, state: State) {
   const result = await finalizeMaintenanceBudget(job.root, { authorization: job.access.authorization,
@@ -270,6 +270,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     ({ path, source_id, source_version, before, after }));
   const handoff: VerificationHandoff = { goal: '独立核对新旧业务规则、例外与既有测试记录，提交候选和缺口。',
     model: job.access.model, scope_id: job.access.scope_id, materials: job.access.materials,
+    ...(job.access.effort !== undefined ? { effort: job.access.effort } : {}),
     baseline_versions: Object.fromEntries(scopedChanges.map(change =>
       [change.source_id, job.batch.baseline_versions[change.source_id]])), changes: scopedChanges,
     rules: job.item.rule_ids, evidence: job.item.test_evidence,
@@ -304,7 +305,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     const state = await readState(job);
     if (!state?.lease || state.lease.token !== claim.token || state.lease.expires_at <= now()) return blocked('VERIFICATION_LEASE_EXPIRED');
     delete state.lease;
-    const call = result.status !== 'paused' ? readCall(result.call, job.access.model) : undefined;
+    const call = result.status !== 'paused' ? readCall(result.call, job.access.model, job.access.effort) : undefined;
     const evidence = result.status !== 'paused' && call ? readEvidence(result.output, opened, handoff.evidence) : undefined;
     if (!call || !evidence) {
       state.reason = result.status === 'paused' ? result.reason : call ? 'invalid_candidate' : 'model_mismatch';

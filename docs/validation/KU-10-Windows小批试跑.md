@@ -34,3 +34,13 @@ node scripts/validate-ku-10-pilot.mjs claude $sampleRoot $claudeExe
 `$sampleRoot` 取授权环境内的新隔离目录，`$archive` 指向已冻结归档，宿主使用实际可执行文件路径。Codex 最后列出当前本机注册的 MCP 服务名，脚本只对本次进程禁用。后两条逐条执行，每次进入模型回合前写入消耗名额的标记。同一批次的已启动组不可重试。原有账户配置仍须核对且使用同一授权。子查证前置用已安装包与 `tests/ku-04.test.ts` 的「适配器启动独立线程」用例复现。
 
 Claude 原生事件文件 SHA-256 为 `7959a5bbb98425fa005c51282424d30c5db620bf8b62fd9ff587fa76360ac7f3`。原始事件与本地项目留在授权的 Windows 隔离目录。远端 CI、完整矩阵和 #120 待协调者后续安排。
+
+## KU-04 兼容补丁和重建前置
+
+补丁基于集成提交 `f37e1c2eeed71bb2cb21cb79d68aca837c618b8c`。合成替身复现了传入 `medium` 后 Codex 仍收到 `low`，以及 Claude 的型号参数校验在启动前拒绝 `deepseek-flash[1m]`。
+
+- 取得明确批准后，将准确型号保留在项目维护授权的 `models`，并在 `.product-docs/inputs/maintenance-authorization.json` 加入 `"model_efforts": {"gpt-6.1-terra": "medium"}`，用当前授权修订执行 `maintenance authorization grant --yes`。可用档位为 `low`、`medium`、`high`、`xhigh`。新派工默认沿用已批准的型号档位，无配置的历史路径沿用 `low`。收尾输入可显式写 `"effort": "medium"`，请求值必须与授权一致。Codex 用同一档位启动线程和回合，线程返回不同档位时停在回合前。
+- Claude 项目授权和收尾计划均使用完整的 `deepseek-flash[1m]`。替身核对该字符串是单个 argv 参数，并从启动、消息和用量回执读回完全一致的名称。仅授权基础型号时会阻止带后缀的请求。
+- 协调者集成补丁后，在固定提交上执行 `npm run check`、`npm run build` 和 `npm pack`，冻结新归档及 SHA-256。Windows 与 Ubuntu 以新归档用 `node scripts/validate-candidate.mjs --archive <归档> --sha256 <新摘要>` 复验。隔离试跑使用新授权和新的查证批次。已登记的旧请求继续绑定原授权修订及原配置。
+
+本补丁验证使用合成材料和受控替身，实际模型回合为 0。源码相关回归 45 项通过。设置 `$env:KU04_ENTRY = 'dist/index.js'` 后运行 `node --test tests/ku-04.test.ts`，构建产物专项 13 项通过。类型检查、构建和差异检查通过。上文原生试跑和用量记录仍对应原归档。Codex 主会话隔离、真实双宿主子查证及计费继续待验。

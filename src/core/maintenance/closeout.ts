@@ -11,8 +11,9 @@ import { readDevelopmentCloseout } from '../orchestration/task.ts';
 import { canonicalProjectPath } from '../paths.ts';
 import { readRun } from '../runs.ts';
 import { isOutside, slash } from '../sync/reconcile.ts';
-import { finalizeMaintenanceBudget, readMaintenanceAuthorization, reserveMaintenanceBudget, withMaintenanceAuthorization,
+import { authorizedModelEffort, finalizeMaintenanceBudget, readMaintenanceAuthorization, reserveMaintenanceBudget, withMaintenanceAuthorization,
   type MaintenanceAuthorizationRef, type MaintenanceDispatchRequest } from './authorization.ts';
+import { isVerificationEffort, type VerificationEffort } from './verification-contract.ts';
 
 const directory = '.product-docs/maintenance/closeout';
 const planPath = (task: string) => `${directory}/plan-${task}.json`;
@@ -29,9 +30,9 @@ type Development = NonNullable<Awaited<ReturnType<typeof readDevelopmentCloseout
 type Receipt = NonNullable<Development['receipt']>;
 type ScopePlan = { scope_id: string; paths: string[]; units: number; decision_prompt?: string };
 type Plan = { worktree_id: string; task_id: string; context_digest: string; project_id: string; run_id: string;
-  model: string; items: ScopePlan[]; source_pin: string; baseline_versions: Record<string, string> };
+  model: string; effort?: VerificationEffort; items: ScopePlan[]; source_pin: string; baseline_versions: Record<string, string> };
 type Change = Receipt['changes'][number] & { source_id: string; source_version: string; source_path: string };
-type Request = { id: string; authorization: MaintenanceAuthorizationRef; materials: string[]; model: string;
+type Request = { id: string; authorization: MaintenanceAuthorizationRef; materials: string[]; model: string; effort?: VerificationEffort;
   reservation: { attempt_id: string; units: number } };
 const decisions = ['allow', 'deny', 'defer'] as const;
 type Decision = typeof decisions[number];
@@ -88,6 +89,7 @@ async function lockTask<T>(root: string, task: string, action: () => Promise<T>)
 
 function readPlanInput(input: unknown, development: Development) {
   if (!object(input) || !label(input.project_id) || !label(input.model) || typeof input.run_id !== 'string' ||
+      input.effort !== undefined && !isVerificationEffort(input.effort) ||
       !/^run_[a-f0-9-]{36}$/.test(input.run_id) || !Array.isArray(input.items) || !input.items.length || input.items.length > 128) return;
   const items: ScopePlan[] = [];
   for (const item of input.items) {
@@ -100,7 +102,8 @@ function readPlanInput(input: unknown, development: Development) {
       ...(item.decision_prompt ? { decision_prompt: item.decision_prompt } : {}) });
   }
   if (Object.keys(development.files).some(path => !items.some(item => item.paths.includes(path)))) return;
-  return { project_id: input.project_id, run_id: input.run_id, model: input.model, items };
+  return { project_id: input.project_id, run_id: input.run_id, model: input.model, items,
+    ...(input.effort !== undefined ? { effort: input.effort } : {}) };
 }
 
 async function fixedRun(root: string, id: string) {
@@ -254,8 +257,9 @@ async function releasePending(root: string, batch: MaintenanceCloseoutBatch, ite
   await saveBatch(root, batch);
 }
 
-async function dispatch(root: string, batch: MaintenanceCloseoutBatch, model: string) {
+async function dispatch(root: string, batch: MaintenanceCloseoutBatch, plan: Pick<Plan, 'model' | 'effort'>) {
   const current = await readMaintenanceAuthorization(root);
+  const { model } = plan;
   for (const item of batch.items) {
     if (item.request || item.decision === 'deny' || item.decision === 'defer' ||
         item.reason === 'source_reconciliation_incomplete' || item.reason === 'test_evidence_required') continue;
@@ -265,15 +269,17 @@ async function dispatch(root: string, batch: MaintenanceCloseoutBatch, model: st
       continue;
     }
     const authorization = current.authorization;
+    const effort = plan.effort ?? authorizedModelEffort(current.policy, model);
+    const execution = effort === undefined ? { model } : { model, effort };
     if (item.reservation_pending && digest(item.reservation_pending.authorization) !== digest(authorization)) {
       await releasePending(root, batch, item);
     }
     const attempt_id = 'reservation-' + digest([item.id, authorization, item.reservation_round ?? 0]);
     const materials = sorted([...item.changes.map(change => change.path), ...Object.keys(item.evidence_pins)]);
     const request: MaintenanceDispatchRequest = { authorization, scope_id: item.scope_id, materials,
-      model, action: 'dispatch', mode: 'closeout', attempt_id };
+      ...execution, action: 'dispatch', mode: 'closeout', attempt_id };
     const access = await withMaintenanceAuthorization(root, { authorization, scope_id: item.scope_id,
-      materials, model, action: 'read' }, () => true);
+      materials, ...execution, action: 'read' }, () => true);
     if (access.status !== 'allowed') {
       item.status = 'blocked';
       item.reason = 'reason' in access ? access.reason : 'authorization_pending';
@@ -302,7 +308,7 @@ async function dispatch(root: string, batch: MaintenanceCloseoutBatch, model: st
       item.reason = 'source_reconciliation_incomplete';
       continue;
     }
-    const registration = { id: 'request-' + item.id, authorization, materials, model, reservation: { attempt_id, units: item.units } };
+    const registration = { id: 'request-' + item.id, authorization, materials, ...execution, reservation: { attempt_id, units: item.units } };
     if (!item.reservation_pending) {
       item.reservation_pending = registration;
       await saveBatch(root, batch);
@@ -394,7 +400,7 @@ export async function finishMaintenanceCloseout(project: string, task: string, r
       return { ...recovered, ...(item.decision ? { decision: item.decision } : {}),
         ...(item.reservation_round ? { reservation_round: item.reservation_round } : {}) };
     });
-    await dispatch(root, batch, plan.model);
+    await dispatch(root, batch, plan);
     return finishView(root, batch);
   });
 }
@@ -422,7 +428,7 @@ export async function decideMaintenanceCloseout(project: string, id: string, inp
       await saveBatch(root, batch);
     }
     const plan = (await readSaved<Plan>(root, planPath(first.task_id), worktree))!;
-    await dispatch(root, batch, plan.model);
+    await dispatch(root, batch, plan);
     return { status: 'completed' as const, batch, ...await delivery(root, batch, true) };
   });
 }

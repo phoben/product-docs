@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { withWriteOnceLock } from '../knowledge/write-once-lock.ts';
 import { canonicalPath, canonicalProjectPath } from '../paths.ts';
+import { isVerificationEffort, type VerificationEffort } from './verification-contract.ts';
 
 const directory = '.product-docs/maintenance';
 const stateFile = directory + '/authorization.json';
@@ -18,6 +19,7 @@ interface RequestContext {
   scope_id: string;
   materials: readonly string[];
   model: string;
+  effort?: VerificationEffort;
 }
 export interface MaintenanceDispatchRequest extends RequestContext {
   action: 'dispatch';
@@ -33,6 +35,7 @@ interface Policy {
   mode: MaintenanceMode;
   scopes: Array<{ scope_id: string; materials: string[] }>;
   models: string[];
+  model_efforts?: Record<string, VerificationEffort>;
   actions: MaintenanceAction[];
   budget_limit: number;
 }
@@ -86,8 +89,10 @@ function sameRef(left: MaintenanceAuthorizationRef, right: MaintenanceAuthorizat
 
 function validPolicy(value: unknown): value is Policy {
   if (!record(value)) return false;
-  const { mode, scopes, models, actions: requested, budget_limit } = value;
+  const { mode, scopes, models, model_efforts, actions: requested, budget_limit } = value;
   return (mode === 'closeout' || mode === 'silent') && identifiers(models) && identifiers(requested)
+    && (model_efforts === undefined || record(model_efforts) && Object.entries(model_efforts)
+      .every(([model, effort]) => models.includes(model) && isVerificationEffort(effort)))
     && requested.every(action => actions.includes(action as MaintenanceAction)) && units(budget_limit)
     && Array.isArray(scopes) && scopes.length > 0
     && scopes.every(scope => record(scope) && identifier(scope.scope_id) && identifiers(scope.materials)
@@ -149,6 +154,7 @@ const denialMessages = {
   scope_not_allowed: '当前授权未包含该业务范围。',
   material_not_allowed: '请求包含未授权材料，或缺少明确的材料清单。',
   model_not_allowed: '当前授权未批准该模型，请使用已批准的模型或重新授权。',
+  effort_not_allowed: '当前授权未批准该模型使用所请求的推理强度。',
   action_not_allowed: '当前授权未批准该操作。',
   mode_not_allowed: '请求的维护模式与当前授权不符。',
   budget_reservation_required: '当前派工须先使用同一批次或尝试编号预留额度。',
@@ -172,6 +178,9 @@ function refusal(state: AuthorizationState | undefined, request: MaintenanceRequ
     return denied('material_not_allowed');
   }
   if (!state.policy.models.includes(request.model)) return denied('model_not_allowed');
+  if (request.effort !== undefined && !isVerificationEffort(request.effort)) return denied('effort_not_allowed');
+  if ((request.action === 'dispatch' || request.effort !== undefined) &&
+      (request.effort ?? 'low') !== (authorizedModelEffort(state.policy, request.model) ?? 'low')) return denied('effort_not_allowed');
   if (!state.policy.actions.includes(request.action)) return denied('action_not_allowed');
   if (request.action === 'dispatch' && request.mode !== state.policy.mode) return denied('mode_not_allowed');
 }
@@ -181,9 +190,16 @@ function summary(state: AuthorizationState) {
   return { authorization, status, policy, budget: budgetTotals(policy.budget_limit, state.ledger) };
 }
 
+export function authorizedModelEffort(policy: Policy, model: string) {
+  const efforts = policy.model_efforts;
+  return efforts && Object.hasOwn(efforts, model) ? efforts[model] : undefined;
+}
+
 function dispatchFingerprint(request: MaintenanceDispatchRequest) {
   return createHash('sha256').update(JSON.stringify([
     request.scope_id, [...request.materials].sort(), request.model, request.mode,
+    // 保持旧版和默认 low 的预留可重放，显式非默认强度绑定到同一笔预留。
+    ...(request.effort && request.effort !== 'low' ? [request.effort] : []),
   ])).digest('hex');
 }
 
@@ -318,11 +334,12 @@ export async function finalizeMaintenanceBudget(project: string, result: Mainten
 /** 调用端应先取得用户明确同意，CLI 用 --yes 确认并绑定所查看的修订。 */
 export async function grantMaintenanceAuthorization(project: string, input: unknown) {
   if (!record(input) || !units(input.base_revision)
-    || Object.keys(input).some(key => !['base_revision', 'mode', 'scopes', 'models', 'actions', 'budget_limit'].includes(key))) {
+    || Object.keys(input).some(key => !['base_revision', 'mode', 'scopes', 'models', 'model_efforts', 'actions', 'budget_limit'].includes(key))) {
     throw new Error('请提供有效的授权基准修订和授权内容。');
   }
-  const { base_revision, mode, scopes, models, actions, budget_limit } = input;
-  const policy = { mode: mode === undefined ? 'closeout' : mode, scopes, models, actions, budget_limit };
+  const { base_revision, mode, scopes, models, model_efforts, actions, budget_limit } = input;
+  const policy = { mode: mode === undefined ? 'closeout' : mode, scopes, models, actions, budget_limit,
+    ...(model_efforts === undefined ? {} : { model_efforts }) };
   if (!validPolicy(policy)) throw new Error('请明确指定维护范围、可读材料、允许的模型、操作和预算上限。');
   const root = await canonicalPath(project);
   return withAuthorizationLock(root, async () => {

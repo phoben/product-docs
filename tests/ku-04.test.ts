@@ -21,7 +21,11 @@ function cli(root: string, ...args: string[]) {
   return JSON.parse(result.stdout);
 }
 
-function fixture(t: TestContext, scopes = ['收货']) {
+function fixture(t: TestContext, scopes = ['收货'], options: {
+  model?: string; approvedModel?: string; modelEfforts?: Record<string, string>; effort?: string;
+  expectedReason?: string; prepareCode?: string;
+} = {}) {
+  const selectedModel = options.model ?? model;
   const root = mkdtempSync(join(tmpdir(), '查证 验收-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const input = (name: string, body: unknown) =>
@@ -36,20 +40,33 @@ function fixture(t: TestContext, scopes = ['收货']) {
   git('add', '.');
   git('commit', '-m', '收货规则基线');
   input('maintenance-authorization', { base_revision: 0, scopes: scopes.map(scope_id => ({ scope_id, materials: [file] })),
-    models: [model], actions: ['read', 'dispatch', 'claim', 'submit'], budget_limit: 2 * scopes.length });
+    models: [options.approvedModel ?? selectedModel], model_efforts: options.modelEfforts,
+    actions: ['read', 'dispatch', 'claim', 'submit'], budget_limit: 2 * scopes.length });
   assert.equal(cli(root, 'maintenance', 'authorization', 'grant', '--yes').status, 'active');
   const run = cli(root, 'run', 'create');
   input('task-delivery', { mode: 'change', paths: [file] });
   assert.equal(cli(root, 'context', '主会话内容不应交接', '--task-id', 'delivery').checkpoint, 0);
-  input('maintenance-closeout', { project_id: 'fixture', run_id: run.run_id, model,
+  input('maintenance-closeout', { project_id: 'fixture', run_id: run.run_id, model: selectedModel, effort: options.effort,
     items: scopes.map(scope_id => ({ scope_id, paths: [file], units: 2 })) });
-  assert.equal(cli(root, 'maintenance', 'closeout', 'prepare', 'delivery').status, 'prepared');
+  const prepared = cli(root, 'maintenance', 'closeout', 'prepare', 'delivery');
+  if (options.prepareCode) {
+    assert.equal(prepared.code, options.prepareCode);
+    assert.equal(cli(root, 'maintenance', 'authorization', 'status').budget.reserved, 0);
+    return;
+  }
+  assert.equal(prepared.status, 'prepared');
   writeFileSync(join(root, file), after);
   input('task-delivery.finish', { checkpoint: 0, status: 'completed', summary: '主窗口交付内容不应交接',
     files: { [file]: createHash('sha256').update(after).digest('hex') },
     checks: [{ path: file, expected: '合成规则检查通过', actual: '合成规则检查通过' }] });
   assert.equal(cli(root, 'finish', 'delivery', '--attempt', 'finish').status, 'completed');
   const { batch } = cli(root, 'maintenance', 'closeout', 'finish', 'delivery');
+  if (options.expectedReason) {
+    assert.equal(batch.items[0].reason, options.expectedReason);
+    assert.equal(batch.items[0].request, undefined);
+    assert.equal(cli(root, 'maintenance', 'authorization', 'status').budget.reserved, 0);
+    return { root, batchId: batch.id };
+  }
   assert.equal(batch.items[0].status, 'processing');
   return { root, batchId: batch.id, requestId: batch.items[0].request.id, check: batch.items[0].test_evidence[0],
     requests: Object.fromEntries(batch.items.map(item => [item.scope_id, item.request.id])) };
@@ -156,8 +173,13 @@ test('独立上下文不可用保留额度，已提交证据与剩余额度随�
   assert.equal(cli(root, 'maintenance', 'authorization', 'status').budget.used, 2);
 });
 
-test('Codex 适配器启动独立线程，只响应范围内读原件并记录实际响应的模型和回执', async t => {
-  const { root, batchId, requestId, check } = fixture(t);
+async function assertCodexEffort(t: TestContext, configured?: string) {
+  const model = 'gpt-6.1-terra';
+  const expectedEffort = configured ?? 'low';
+  const { root, batchId, requestId, check } = fixture(t, ['收货'], {
+    model,
+    modelEfforts: configured ? { [model]: configured } : undefined,
+  });
   const script = join(root, 'codex-double.mjs');
   writeFileSync(script, `
     import assert from 'node:assert/strict';
@@ -168,6 +190,7 @@ test('Codex 适配器启动独立线程，只响应范围内读原件并记录�
     assert.deepEqual(readdirSync(process.cwd()), []);
     assert.notEqual(process.cwd(), ${JSON.stringify(root)});
     const emit = value => console.log(JSON.stringify(value));
+    const observed = process.argv[3];
     let steps = 0;
     for await (const line of createInterface({ input: process.stdin })) {
       const msg = JSON.parse(line);
@@ -176,6 +199,7 @@ test('Codex 适配器启动独立线程，只响应范围内读原件并记录�
         mcp_servers: {}, features: Object.fromEntries(argv.flatMap((arg, i) => arg === '--disable' ? [[argv[i + 1], false]] : [])) } } });
       if (msg.method === 'thread/start') {
         assert.equal(msg.params.model, ${JSON.stringify(model)});
+        assert.equal(msg.params.config.model_reasoning_effort, ${JSON.stringify(expectedEffort)});
         assert.equal(msg.params.allowProviderModelFallback, false);
         assert.equal(msg.params.cwd, process.cwd());
         assert.equal(msg.params.approvalPolicy, 'never');
@@ -183,13 +207,16 @@ test('Codex 适配器启动独立线程，只响应范围内读原件并记录�
         assert.equal(msg.params.ephemeral, true);
         assert.deepEqual(msg.params.environments, []);
         assert.deepEqual(msg.params.dynamicTools.map(x => x.name), ['read_verification_material']);
-        emit({ id: msg.id, result: { model: ${JSON.stringify(model)}, cwd: process.cwd(), approvalPolicy: 'never',
+        emit({ id: msg.id, result: { model: ${JSON.stringify(model)}, reasoningEffort: observed,
+          cwd: process.cwd(), approvalPolicy: 'never',
           sandbox: { type: 'readOnly', networkAccess: false }, instructionSources: [], thread: { id: 'isolated-thread',
             ephemeral: true, path: null, environments: [], parentThreadId: null, forkedFromId: null, cliVersion: '0.177.4' } } });
       }
       if (msg.method === 'mcpServerStatus/list') emit({ id: msg.id, result: { data: [], nextCursor: null } });
       if (msg.method === 'turn/start') {
+        assert.equal(observed, ${JSON.stringify(expectedEffort)});
         assert.deepEqual(msg.params.environments, []);
+        assert.equal(msg.params.effort, ${JSON.stringify(expectedEffort)});
         assert.doesNotMatch(msg.params.input[0].text, /主会话内容|主窗口交付|unrelated\\.txt|export const/);
         emit({ id: msg.id, result: { turn: { id: 'isolated-turn' } } });
         emit({ id: 'deny', method: 'item/tool/call', params: { threadId: 'isolated-thread', turnId: 'isolated-turn',
@@ -211,20 +238,31 @@ test('Codex 适配器启动独立线程，只响应范围内读原件并记录�
         steps++;
       }
     }
-    assert.equal(steps, 1);
+    assert.equal(steps, observed === ${JSON.stringify(expectedEffort)} ? 1 : 0);
   `);
   const { spawn } = await import('node:child_process');
   const { nativeVerificationHost } = await import(rootModule('adapters/hosts/verification').href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(rootModule('core/maintenance/verification').href);
-  const host = nativeVerificationHost('codex', (_host, args, options) => spawn(process.execPath, [script, JSON.stringify(args)], options));
-  const result = await runMaintenanceVerification(root, batchId, requestId, host);
+  const host = (observed: string) => nativeVerificationHost('codex', (_host, args, options) =>
+    spawn(process.execPath, [script, JSON.stringify(args), observed], options));
+  if (configured) {
+    const refused = await runMaintenanceVerification(root, batchId, requestId, host('low'));
+    assert.equal(refused.reason, 'effort_mismatch');
+    assert.equal(refused.remaining_units, 2);
+  }
+  const result = await runMaintenanceVerification(root, batchId, requestId, host(expectedEffort));
   assert.equal(result.status, 'submitted', JSON.stringify(result));
   const receipt = await readMaintenanceCandidate(root, result.receipt_id);
-  assert.deepEqual(receipt.candidate.call, { host: 'codex', model, session_id: 'isolated-thread', turn_id: 'isolated-turn', version: '0.177.4' });
-});
+  assert.deepEqual(receipt.candidate.call, { host: 'codex', model, effort: expectedEffort, session_id: 'isolated-thread',
+    turn_id: 'isolated-turn', version: '0.177.4' });
+}
+
+test('Codex 适配器启动独立线程并沿用历史 low，只响应范围内读原件', t => assertCodexEffort(t));
+test('Codex 适配器启动独立线程并沿用 medium，宿主返回不同强度时禁止启动回合', t => assertCodexEffort(t, 'medium'));
 
 test('Claude Code 只获得授权文件，回执核对实际模型和原件读取记录', async t => {
-  const { root, batchId, requestId, check } = fixture(t);
+  const model = 'deepseek-flash[1m]';
+  const { root, batchId, requestId, check } = fixture(t, ['收货'], { model });
   const script = join(root, 'claude-double.mjs');
   writeFileSync(script, `
     import assert from 'node:assert/strict';
@@ -263,13 +301,36 @@ test('Claude Code 只获得授权文件，回执核对实际模型和原件读�
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(rootModule('core/maintenance/verification').href);
   const host = (reported = '') => nativeVerificationHost('claude', (_host, args, options) =>
     spawn(process.execPath, [script, JSON.stringify(args), reported], options));
-  const refused = await runMaintenanceVerification(root, batchId, requestId, host('too-expensive'));
+  const refused = await runMaintenanceVerification(root, batchId, requestId, host('deepseek-flash'));
   assert.equal(refused.reason, 'model_mismatch');
   assert.equal(refused.remaining_units, 1);
   const result = await runMaintenanceVerification(root, batchId, requestId, host());
   assert.equal(result.status, 'submitted', JSON.stringify(result));
   const stored = await readMaintenanceCandidate(root, result.receipt_id);
-  assert.deepEqual(stored.candidate.call, { host: 'claude', model, session_id: 'claude-independent-session', version: '2.1.346' });
+  assert.deepEqual(stored.candidate.call, { host: 'claude', model, effort: 'low',
+    session_id: 'claude-independent-session', version: '2.1.346' });
+});
+
+test('已授权 medium 时要求 high 的查证不会登记派工或预留额度', t => {
+  fixture(t, ['收货'], { modelEfforts: { [model]: 'medium' }, effort: 'high', expectedReason: 'effort_not_allowed' });
+});
+
+test('未知推理强度和没有获准的 Claude 完整型号在派工前被拒绝', async t => {
+  fixture(t, ['收货'], { effort: 'automatic', prepareCode: 'CLOSEOUT_PLAN_INVALID' });
+  const { root } = fixture(t, ['收货'], { model: 'deepseek-flash[1m]', approvedModel: 'deepseek-flash',
+    expectedReason: 'model_not_allowed' });
+  const { grantMaintenanceAuthorization } = await import(rootModule('core/maintenance/authorization').href);
+  for (const model_efforts of [{ [model]: 'automatic' }, { 'not-approved': 'medium' }]) {
+    await assert.rejects(() => grantMaintenanceAuthorization(root, { base_revision: 1, models: [model], model_efforts,
+      scopes: [{ scope_id: '收货', materials: [file] }], actions: ['read', 'dispatch'], budget_limit: 2 }));
+  }
+  const { nativeVerificationHost } = await import(rootModule('adapters/hosts/verification').href);
+  const host = nativeVerificationHost('claude', () => assert.fail('坏参数不能启动宿主'));
+  for (const [handoff, reason] of [[{ model: 'deepseek-flash[1m] --help' }, 'model_mismatch'],
+    [{ model: 'deepseek-flash[1m]', effort: null }, 'effort_not_allowed']]) {
+    const result = await host(handoff, () => assert.fail('坏参数不能读取材料'), AbortSignal.timeout(1000));
+    assert.deepEqual(result, { status: 'paused', reason });
+  }
 });
 
 test('超时和额度不足保留断点并阻止超额调用，原预留只结算一次', async t => {

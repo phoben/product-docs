@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { object } from '../../schema/knowledge.ts';
+import { isVerificationEffort } from '../../core/maintenance/verification-contract.ts';
 import type { MaterialVersion, ReadVerificationMaterial, VerificationCall, VerificationHandoff,
-  VerificationHost, VerificationHostResult } from '../../core/maintenance/verification-contract.ts';
+  VerificationEffort, VerificationHost, VerificationHostResult } from '../../core/maintenance/verification-contract.ts';
 
 type Host = VerificationCall['host'];
 type Launch = (host: Host, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
@@ -113,7 +114,8 @@ function output(text: unknown, call: VerificationCall): VerificationHostResult {
 const quotaFailure = (value: unknown) => /rate.?limit|usage.?limit|quota|budget|too many requests|insufficient.?credits/iu
   .test(typeof value === 'string' ? value : JSON.stringify(value ?? ''));
 
-async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal) {
+async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal,
+  effort: VerificationEffort) {
   const rpc = protocol(launch('codex', codexArgs, { cwd, env: hostEnvironment('codex'), windowsHide: true }), signal);
   let id = 0;
   let started = false;
@@ -148,7 +150,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
     const setup = await request('thread/start', {
       model: handoff.model, modelProvider: 'openai', allowProviderModelFallback: false, cwd,
       approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, environments: [],
-      config: { ...config, web_search: 'disabled', mcp_servers: {}, project_doc_max_bytes: 0, model_reasoning_effort: 'low' },
+      config: { ...config, web_search: 'disabled', mcp_servers: {}, project_doc_max_bytes: 0, model_reasoning_effort: effort },
       baseInstructions: instructions, dynamicTools: [{ type: 'function', name: readTool, description: '按路径读取获准版本的原件',
         inputSchema: { type: 'object', properties: { path: { type: 'string' }, version: { enum: ['before', 'after'] } },
           required: ['path', 'version'], additionalProperties: false } }],
@@ -156,6 +158,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
     const thread = fields(setup.thread);
     const sandbox = fields(setup.sandbox);
     if (setup.model !== handoff.model) return paused('model_mismatch');
+    if (setup.reasoningEffort !== effort) return paused('effort_mismatch');
     if (typeof thread.id !== 'string' || thread.ephemeral !== true || thread.path !== null ||
         thread.forkedFromId !== null || thread.parentThreadId !== null ||
         setup.cwd !== cwd || setup.approvalPolicy !== 'never' || sandbox.type !== 'readOnly' || sandbox.networkAccess !== false ||
@@ -168,7 +171,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
     // 模型调用仅从这里开始。等待 turn/start 时保留先到的事件，供同一轮校验。
     const turnRequest = ++id;
     rpc.send({ id: turnRequest, method: 'turn/start', params: { threadId: thread.id, environments: [],
-      model: handoff.model, effort: 'low', input: [{ type: 'text', text: JSON.stringify(handoff), text_elements: [] }] } });
+      model: handoff.model, effort, input: [{ type: 'text', text: JSON.stringify(handoff), text_elements: [] }] } });
     let turnId: string | undefined;
     let final: unknown;
     let seenTurn: string | undefined;
@@ -209,14 +212,15 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
         const turn = fields(params.turn);
         if (typeof turn.id !== 'string' || turn.id !== (turnId ?? seenTurn)) return paused('host_failed');
         if (turn.status !== 'completed') return paused(quotaFailure(turn.error) ? 'host_quota' : 'host_failed');
-        return output(final, { host: 'codex', model: setup.model, session_id: thread.id, turn_id: turn.id,
+        return output(final, { host: 'codex', model: setup.model, effort, session_id: thread.id, turn_id: turn.id,
           ...(typeof thread.cliVersion === 'string' ? { version: thread.cliVersion } : {}) });
       }
     }
   } finally { await rpc.dispose(); }
 }
 
-async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal) {
+async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal,
+  effort: VerificationEffort) {
   const aliases = new Map<string, { path: string; version: MaterialVersion }>();
   const materialIndex = [];
   for (const path of handoff.materials) {
@@ -232,7 +236,7 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
   }
   const args = ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode', '--strict-mcp-config',
     '--permission-mode', 'dontAsk', '--tools', 'Read', '--allowedTools', 'Read', '--no-session-persistence',
-    '--effort', 'low', '--model', handoff.model, '--system-prompt', instructions];
+    '--effort', effort, '--model', handoff.model, '--system-prompt', instructions];
   const rpc = protocol(launch('claude', args, { cwd, env: hostEnvironment('claude'), windowsHide: true }), signal);
   let session: string | undefined;
   let cliVersion: string | undefined;
@@ -275,7 +279,7 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
       if (!session || session !== event.session_id) return paused('independent_context_unavailable', true);
       const billedModels = Object.keys(fields(event.modelUsage));
       if (billedModels.length !== 1 || billedModels[0] !== handoff.model) return paused('model_mismatch');
-      const response = output(event.result, { host: 'claude', model: billedModels[0], session_id: session,
+      const response = output(event.result, { host: 'claude', model: billedModels[0], effort, session_id: session,
         ...(cliVersion ? { version: cliVersion } : {}) });
       if (response.status === 'paused') return response;
       const citations = fields(response.output).citations;
@@ -291,14 +295,18 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
 
 export function nativeVerificationHost(host: Host, launch: Launch = launchNative): VerificationHost {
   return async (handoff, read, signal) => {
-    if (!/^[a-z0-9][a-z0-9.-]{0,99}$/u.test(handoff.model)) return paused('model_mismatch');
+    // Claude 的长上下文后缀是型号的一部分，完整值仍原样传入 argv 和核对回执。
+    const model = host === 'claude' && handoff.model.endsWith('[1m]') ? handoff.model.slice(0, -4) : handoff.model;
+    if (model.trim() !== model || !/^[a-z0-9][a-z0-9.-]{0,99}$/u.test(model)) return paused('model_mismatch');
+    const effort = handoff.effort === undefined ? 'low' : handoff.effort;
+    if (!isVerificationEffort(effort)) return paused('effort_not_allowed');
     const temporary = await realpath(tmpdir());
     const cwd = await realpath(await mkdtemp(join(temporary, 'ontowick-verification-')));
     if (dirname(cwd) !== temporary || !basename(cwd).startsWith('ontowick-verification-')) {
       return paused('independent_context_unavailable');
     }
     try {
-      return await (host === 'codex' ? codexRun : claudeRun)(launch, cwd, handoff, read, signal);
+      return await (host === 'codex' ? codexRun : claudeRun)(launch, cwd, handoff, read, signal, effort);
     } catch (error) {
       return object(error) && error.status === 'paused' ? error as Paused : paused(signal.aborted ? 'timeout' : 'host_failed');
     } finally {

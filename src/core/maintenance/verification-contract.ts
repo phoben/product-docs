@@ -7,9 +7,14 @@ export type VerificationEvidence = {
   summary: string; conditions: string[]; exceptions: string[];
   citations: Citation[]; tests: TestResult[]; pending: string[];
 };
-export type VerificationCall = { host: 'codex' | 'claude'; model: string; session_id: string; turn_id?: string; version?: string };
+const verificationEfforts = ['low', 'medium', 'high', 'xhigh'] as const;
+export type VerificationEffort = typeof verificationEfforts[number];
+export const isVerificationEffort = (value: unknown): value is VerificationEffort =>
+  verificationEfforts.some(effort => effort === value);
+export type VerificationCall = { host: 'codex' | 'claude'; model: string; effort?: VerificationEffort;
+  session_id: string; turn_id?: string; version?: string };
 export type VerificationHandoff = {
-  goal: string; scope_id: string; model: string; materials: string[];
+  goal: string; scope_id: string; model: string; effort?: VerificationEffort; materials: string[];
   baseline_versions: Record<string, string>;
   changes: { path: string; source_id: string; source_version: string; before: string | null; after: string | null }[];
   rules: string[]; evidence: string[];
@@ -19,7 +24,7 @@ export type ReadVerificationMaterial = (path: string, version: MaterialVersion) 
 export type VerificationHostResult =
   | { status: 'completed' | 'checkpoint'; call: VerificationCall; output: unknown }
   | { status: 'paused'; reason: 'host_unavailable' | 'independent_context_unavailable' | 'timeout' | 'host_quota' |
-      'host_failed' | 'model_mismatch'; charge?: boolean };
+      'host_failed' | 'model_mismatch' | 'effort_mismatch' | 'effort_not_allowed'; charge?: boolean };
 export type VerificationHost = (handoff: VerificationHandoff, read: ReadVerificationMaterial,
   signal: AbortSignal) => Promise<VerificationHostResult>;
 
@@ -30,11 +35,14 @@ const texts = (value: unknown): value is string[] =>
 const keys = (value: Record<string, unknown>, expected: string[]) =>
   Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 
-export function readCall(value: unknown, model: string): VerificationCall | undefined {
+export function readCall(value: unknown, model: string, effort?: VerificationEffort): VerificationCall | undefined {
   if (!object(value) || value.model !== model || (value.host !== 'codex' && value.host !== 'claude') ||
+      (effort !== undefined && value.effort !== effort) ||
+      (value.effort !== undefined && value.effort !== (effort ?? 'low')) ||
       !text(value.session_id, 160) || (value.turn_id !== undefined && !text(value.turn_id, 160)) ||
       (value.version !== undefined && !text(value.version, 100))) return;
   return { host: value.host, model, session_id: value.session_id,
+    ...(isVerificationEffort(value.effort) ? { effort: value.effort } : {}),
     ...(value.turn_id ? { turn_id: value.turn_id } : {}), ...(value.version ? { version: value.version } : {}) };
 }
 
