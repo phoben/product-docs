@@ -141,9 +141,19 @@ test('两会话各自固定输入，收尾核对显式结果，重跑原提交�
     checks: [{ path: 'session-a.md', expected: 'A 结果可读', actual: 'A 结果可读' }],
   };
   input(root, 'task-session-a.first', request);
-  const finish = async () => JSON.parse((await execute(process.execPath,
-    command(root, 'finish', 'session-a', '--attempt', 'first'), { cwd: root })).stdout);
-  const [result, duplicate] = await Promise.all([finish(), finish()]);
+  const finish = () => execute(process.execPath,
+    command(root, 'finish', 'session-a', '--attempt', 'first'), { cwd: root });
+  const [first, second] = await Promise.allSettled([finish(), finish()]);
+  if (first.status === 'rejected' || second.status === 'rejected') {
+    const diagnostics = [first, second].map(outcome => {
+      if (outcome.status === 'fulfilled') return { code: 0, ...outcome.value };
+      const { code, signal, message, stdout, stderr } = outcome.reason;
+      return { code, signal, message, stdout, stderr };
+    });
+    assert.fail(`并发收尾的两份子进程结果\n${JSON.stringify(diagnostics, null, 2)}`);
+  }
+  const result = JSON.parse(first.value.stdout);
+  const duplicate = JSON.parse(second.value.stdout);
   assert.equal(result.status, 'completed');
   assert.equal(result.checkpoint, 1);
   assert.deepEqual(result, duplicate);
@@ -151,7 +161,7 @@ test('两会话各自固定输入，收尾核对显式结果，重跑原提交�
   assert.ok(!JSON.stringify(result).includes('session-b'));
   assert.equal(cli(root, 'prepare', '--task-id', 'session-b').checkpoint, 0);
   rmSync(join(root, '.product-docs', 'inputs', 'task-session-a.first.json'));
-  assert.deepEqual(await finish(), result);
+  assert.deepEqual(JSON.parse((await finish()).stdout), result);
   assert.deepEqual(cli(root, 'context', '--task-id', 'session-a'), result);
   input(root, 'task-session-a.first', { ...request, summary: '不同的提交' });
   assert.equal(cli(root, 'finish', 'session-a', '--attempt', 'first').code, 'TASK_ATTEMPT_CONFLICT');
