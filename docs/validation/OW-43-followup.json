@@ -1,0 +1,220 @@
+{
+  "issue": 74,
+  "source_commit": "be2b9ec44e0d39417569282f3b949947ab6dba5e",
+  "agent": {
+    "host": "Codex",
+    "model": "gpt-6.2-sol",
+    "effort": "medium"
+  },
+  "archive_sha256": "722c7d0a139dbacb30abe645f3030bab7d6b63e0b4a004348bf83cc857ea6e9a",
+  "file_count": 500,
+  "package_file_list_sha256": "74c51a92a6bd267013a5737b16f030197be8d13d1bc90b0ac32e84297f795432",
+  "source_lock_sha256": "ba3c5a68beed8dffbbaa675a78ab49faf1d002c42cc46811c7d58f6680bc374e",
+  "installed_shrinkwrap_sha256": "ba3c5a68beed8dffbbaa675a78ab49faf1d002c42cc46811c7d58f6680bc374e",
+  "project_lock_sha256": "aba340309c7caa54bc2e1b02f95988416a01564b914fcb3a008dcbc77fe91c5d",
+  "runtime_dependencies": {
+    "node_modules/ajv": "8.17.1",
+    "node_modules/fast-deep-equal": "3.1.3",
+    "node_modules/fast-uri": "3.1.9",
+    "node_modules/json-schema-traverse": "1.0.0",
+    "node_modules/require-from-string": "2.0.2"
+  },
+  "maintenance_body_sha256": [
+    "af4c42e60f7de7833bb882065656009d5d05cedfa4339c2f9247285c827c00ff",
+    "1316360f10e87b5837879ad44cd5fd51f46b7d52b7e7a2f8e56a53bb0f913b1d"
+  ],
+  "platforms": {
+    "win32": {
+      "os": "Windows 11 Pro",
+      "kernel": "10.0.26300",
+      "architecture": "x64",
+      "node": "v24.19.0",
+      "npm": "11.17.0",
+      "installed_lock_sha256": "915420f3dc3b227ece2fcbbba70deee164f15402f0de33d5c134839b8f7c868b",
+      "historical_package": {
+        "source_commit": "64c494e30238b95a2bca0220a2f51464ac4c8279",
+        "archive_sha256": "c5ae0db56e9bcbaa3e0895330f2ccbc4738c68662d88cbf0f6ba73dc4b16a01b",
+        "installed_lock_sha256": "e2ffe3993a5f9ec48d9f48f2d00d64ee6b0a0f8cfad2979efd32471f8d0661b8"
+      },
+      "historical_knowledge_package": {
+        "source_commit": "aac847f8c7ca0c08597dec216cb32f78e9f47b84",
+        "archive_sha256": "ece8c94b0fdac755609f5d2f9e5a8f4f40237b1d6a8e5c4922aaeed37c3ce07e",
+        "installed_lock_sha256": "a68357a86506922c3c4e09bf93db97fd4c8a9e6e5e72edcc6fad4d0eb6d5cc09"
+      },
+      "cli_compatibility": {
+        "commands": [
+          "ontowick",
+          "pdocs"
+        ],
+        "repeated_init_preserved": true,
+        "clean_and_initialized_doctor": true,
+        "child_isolated": true
+      },
+      "task_checkpoints": {
+        "created_pending": true,
+        "submitted_removed": true
+      },
+      "migration": {
+        "input_sha256": "d27be42222bb758cae95f6107fe06c0fdc726b3bd9b2ee52a100f99f60756292",
+        "knowledge_sha256": "256a0fd3d2337111bd3fe0251bec8ef8c47cd8dedc763b6f65b3d702975fd664",
+        "legacy_valid_before_and_after": true,
+        "both_aliases_same_receipt": true,
+        "pending_legacy_runs": 1
+      },
+      "selective_uninstall": {
+        "remaining_platforms": [
+          "codex"
+        ],
+        "user_takeover_preserved": true,
+        "upgrade_rejected_user_edit": true,
+        "original_host_rules_and_project_lock_preserved": true
+      },
+      "cross_platform_handoff": {
+        "from": "linux",
+        "to": "win32",
+        "transfer_receipt_sha256": "e1b7a2b48a06995c8047827bc30fb01e4cd0bc1438daba6566ac390d363bc9bb",
+        "knowledge_sha256": "c132ba34cb6482b64c38fe637a21cdeb1bf405c6e756b6edef9a65e69b49e4f5",
+        "rebuilt_index": "ready",
+        "pending_ids_preserved": 1
+      },
+      "executable_suites": {
+        "suites": [
+          "ow-17",
+          "ow-19",
+          "ow-20",
+          "ow-22",
+          "ow-23",
+          "ow-24",
+          "ow-27",
+          "ow-28",
+          "ow-32"
+        ],
+        "tests": 57,
+        "failures": 0,
+        "skipped": 0,
+        "tap_sha256": "a326fc0e446c13f4b22fa2d2ac6afd4506f94f027c41b75341d86787b074c7f7"
+      },
+      "native_trust": {
+        "config_transaction_checked": true,
+        "user_config_preserved": true,
+        "callback_protocol_replayed": true,
+        "codex": "pending",
+        "claude": "pending"
+      },
+      "codex_native": {
+        "version": "0.177.4",
+        "model_turns": 0,
+        "hook_list": "not_listed",
+        "sandbox_validate": "completed",
+        "hook_list_sha256": "f6e3ea63d57b491a74a5a78ba0ff784f0700c594b913ae293630a445d1e5a511",
+        "sandbox_validate_sha256": "7ce05e0e65e0bc4cb7f653e6471145c86c23432ef433411624c63706c8fb6ede"
+      },
+      "claude_native_version": "2.1.347"
+    },
+    "linux": {
+      "os": "Ubuntu 24.04.1 LTS",
+      "kernel": "6.18.58.1-microsoft-standard-WSL2",
+      "architecture": "x64",
+      "node": "v24.18.0",
+      "npm": "11.16.0",
+      "installed_lock_sha256": "c73267dbcba52017f6a734400ec5698c7ad0b9a1b7f48c8b7de9cb5bba32653d",
+      "historical_package": {
+        "source_commit": "64c494e30238b95a2bca0220a2f51464ac4c8279",
+        "archive_sha256": "c5ae0db56e9bcbaa3e0895330f2ccbc4738c68662d88cbf0f6ba73dc4b16a01b",
+        "installed_lock_sha256": "c8fbc9c0509ba99c6230699eed8bf0d2b089153270f4664f0a9f0d578e6babcf"
+      },
+      "historical_knowledge_package": {
+        "source_commit": "aac847f8c7ca0c08597dec216cb32f78e9f47b84",
+        "archive_sha256": "ece8c94b0fdac755609f5d2f9e5a8f4f40237b1d6a8e5c4922aaeed37c3ce07e",
+        "installed_lock_sha256": "7d64c541a3df4038dc1582c5c1bfc7fb9ab3920d09f2295aac0a5b7e442b3bea"
+      },
+      "cli_compatibility": {
+        "commands": [
+          "ontowick",
+          "pdocs"
+        ],
+        "repeated_init_preserved": true,
+        "clean_and_initialized_doctor": true,
+        "child_isolated": true
+      },
+      "task_checkpoints": {
+        "created_pending": true,
+        "submitted_removed": true
+      },
+      "migration": {
+        "input_sha256": "f042f0c1f8c2b4f5679dfb3c9ba31f45bb7103a4600b60e740433a4034a69bfc",
+        "knowledge_sha256": "33c92195efd0fe4e07907adb2f335f759d45dd8374d7a05da84ac3668eba7122",
+        "legacy_valid_before_and_after": true,
+        "both_aliases_same_receipt": true,
+        "pending_legacy_runs": 1
+      },
+      "selective_uninstall": {
+        "remaining_platforms": [
+          "codex"
+        ],
+        "user_takeover_preserved": true,
+        "upgrade_rejected_user_edit": true,
+        "original_host_rules_and_project_lock_preserved": true
+      },
+      "cross_platform_handoff": {
+        "from": "win32",
+        "to": "linux",
+        "transfer_receipt_sha256": "d0791a24cef96f786602bfd953f8a137cb429387599c19d84b6f081a2dc10f2f",
+        "knowledge_sha256": "0cf3c8b10e39a960a4074d4e8750c4c7be7f7791dae23bd83946a3bba0f0ea9c",
+        "rebuilt_index": "ready",
+        "pending_ids_preserved": 1
+      },
+      "executable_suites": {
+        "suites": [
+          "ow-17",
+          "ow-19",
+          "ow-20",
+          "ow-22",
+          "ow-23",
+          "ow-24",
+          "ow-27",
+          "ow-28",
+          "ow-32"
+        ],
+        "tests": 57,
+        "failures": 0,
+        "skipped": 0,
+        "tap_sha256": "b24da58f4ca618f0ccad1c315899574341dd36b11b50353e6e13a9684ec5ee3b"
+      },
+      "native_trust": {
+        "config_transaction_checked": true,
+        "user_config_preserved": true,
+        "callback_protocol_replayed": true,
+        "codex": "pending",
+        "claude": "pending"
+      },
+      "codex_native": {
+        "version": "0.177.1",
+        "model_turns": 0,
+        "hook_list": "not_listed",
+        "sandbox_validate": "completed",
+        "hook_list_sha256": "43b289b5bdb2fbd2067908ae5d1d98ac083723f59787a54e62e54c8949f676cd",
+        "sandbox_validate_sha256": "be5f766ad25876636100073db3e8637cdcd396d3f5ba97c0b9af74797abadc5f"
+      },
+      "claude_native_version": "2.1.345"
+    }
+  },
+  "real_business": "pending",
+  "windows_sandbox": {
+    "archive_sha256": "722c7d0a139dbacb30abe645f3030bab7d6b63e0b4a004348bf83cc857ea6e9a",
+    "validate": "completed",
+    "media_commands_found": [],
+    "media_capabilities": [],
+    "node": "v24.19.0",
+    "os": "10.0.26100.0",
+    "registered_platforms": [
+      "codex",
+      "claude"
+    ],
+    "init": "completed",
+    "status": "passed",
+    "npm": "11.17.0",
+    "offline_install": true,
+    "raw_receipt_sha256": "08811e50d50575ae77fa8ca065d90eac330ce7ae2e76c98f565a346aba973489"
+  }
+}
