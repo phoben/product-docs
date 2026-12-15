@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -10,6 +10,20 @@ import { promisify } from 'node:util';
 
 const entry = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const rule = '采购单审核后才能提交入库申请。';
+
+test('两种宿主的项目规则都能从原工作树发现分域调查及预算', t => {
+  const root = mkdtempSync(join(tmpdir(), 'OW-12 双宿主 '));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.product-docs/inputs'), { recursive: true });
+  writeFileSync(join(root, '.product-docs/inputs/init.json'), '{"hosts":["codex","claude"]}');
+  const output = spawnSync(process.execPath, [entry, 'init', '--yes', '--json'], { cwd: root, encoding: 'utf8' });
+  assert.equal(output.status, 0, output.stderr || output.stdout);
+  for (const file of ['AGENTS.md', 'CLAUDE.md']) {
+    const instructions = readFileSync(join(root, file), 'utf8');
+    assert.ok(instructions.includes('knowledge investigation --json'), file + ' 缺少按工作树查回分域调查的入口');
+    assert.match(instructions, /knowledge investigation --json[^\n]*无需用户提供任务号[^\n]*本轮预算[^\n]*knowledge resume --json/);
+  }
+});
 
 function project(t: TestContext, leaseSeconds = 120, maxItems = 1) {
   const root = mkdtempSync(join(tmpdir(), 'OW-12 分域 '));
@@ -82,9 +96,9 @@ test('紧急采购可占用保留名额，同项共享；提交后全量分母�
   assert.equal(p.knowledge('claim', 'claude').scope.id, 'stock');
 });
 
-test('持有认领的宿主进程强退后，活跃租约保护同项，过期后可换宿主接续', async t => {
-  const p = project(t, 5, 2);
-  p.knowledge('create');
+test('进程强退后换宿主无需任务号，原清单、候选和预算在并发接续时保留', async t => {
+  const p = project(t, 5, 3);
+  const created = p.knowledge('create');
   const clock = join(p.root, '.product-docs', 'test-clock.mjs');
   writeFileSync(clock, 'Date.now = () => Number(process.env.OW12_TEST_CLOCK);\n');
   const clockURL = pathToFileURL(clock).href;
@@ -110,18 +124,61 @@ test('持有认领的宿主进程强退后，活跃租约保护同项，过期�
   ]);
   const original = JSON.parse(output.toString());
   assert.equal(original.scope.id, 'stock');
+  assert.deepEqual(original.budget, { spent: 1, max_items: 3, urgent_slots: 1 });
+  p.input('investigation', { id: 'purchase', title: '紧急采购' });
+  knowledgeAt(start + 20, 0, 'prioritize');
+  const urgent = knowledgeAt(start + 30, 0, 'claim', 'codex');
+  assert.equal(urgent.scope.id, 'purchase');
+  p.candidate(urgent, [{ kind: 'rule', title: '申请前先审核', state: 'supported', detail: rule, sources: [p.reference] }]);
+  const submitted = knowledgeAt(start + 40, 0, 'submit', 'purchase', urgent.token);
+  assert.deepEqual(submitted.full, { completed: 0, total: 2 });
+  assert.deepEqual(submitted.budget, original.budget);
   owner.kill();
-  await exited;
-  knowledgeAt(start + 100, 0, 'resume');
+  assert.deepEqual(await exited, [null, 'SIGTERM']);
+
+  const resumed = knowledgeAt(start + 100, 0, 'resume');
+  assert.equal(resumed.status, 'resumed');
+  assert.equal(resumed.plan_id, created.plan_id);
+  assert.equal(resumed.run_id, created.run_id);
+  assert.deepEqual(resumed.sources, created.sources);
+  assert.deepEqual(resumed.inventory, created.inventory);
+  assert.deepEqual(resumed.full, submitted.full);
+  assert.deepEqual(resumed.budget, original.budget);
+  assert.equal(knowledgeAt(start + 110, 0, 'investigation', 'purchase').candidate.digest, submitted.candidate_digest);
   const other = knowledgeAt(start + 200, 0, 'claim', 'claude');
   assert.equal(other.scope.id, 'sales');
   assert.match(knowledgeAt(start + 300, 1, 'renew', 'stock', other.token).message, /令牌/);
-  assert.match(knowledgeAt(start + 6000, 1, 'renew', 'stock', original.token).message, /令牌/);
-  knowledgeAt(start + 6100, 0, 'resume');
-  const recovered = knowledgeAt(start + 6200, 0, 'claim', 'claude');
+  knowledgeAt(start + 400, 0, 'renew', 'sales', other.token);
+  assert.match(knowledgeAt(start + 5050, 1, 'renew', 'stock', original.token).message, /令牌/);
+  const execute = promisify(execFile);
+  const concurrent = (time: number, ...args: string[]) =>
+    execute(process.execPath, ['--import', clockURL, entry, 'knowledge', ...args, '--json'],
+      { cwd: p.root, env: at(time) }).then(result => JSON.parse(result.stdout));
+  const [resumedAfterExpiry, ...claims] = await Promise.all([
+    concurrent(start + 5100, 'resume'), concurrent(start + 5100, 'claim', 'claude'), concurrent(start + 5100, 'claim', 'other'),
+  ]);
+  assert.equal(resumedAfterExpiry.plan_id, created.plan_id);
+  assert.deepEqual(resumedAfterExpiry.full, submitted.full);
+  assert.deepEqual(claims.map(claim => claim.status).sort(), ['budget_exhausted', 'claimed']);
+  const recovered = claims.find(claim => claim.status === 'claimed');
   assert.equal(recovered.scope.id, 'stock');
   assert.notEqual(recovered.token, original.token);
   assert.equal(recovered.scope.attempts, 2);
+  assert.deepEqual(recovered.budget, { spent: 3, max_items: 3, urgent_slots: 1 });
+  const sales = recovered.scopes.find((scope: { id: string }) => scope.id === 'sales');
+  assert.equal(sales.host, 'claude');
+  assert.equal(sales.attempts, 1);
+  assert.match(knowledgeAt(start + 5200, 1, 'submit', 'stock', original.token).message, /令牌/);
+  p.candidate(recovered, [{ kind: 'rule', title: '库存查询权限', state: 'unknown', detail: '固定材料未说明查询权限。', sources: [] }]);
+  const receipts = await Promise.all([
+    concurrent(start + 5230, 'submit', 'stock', recovered.token),
+    concurrent(start + 5230, 'submit', 'stock', recovered.token),
+  ]);
+  assert.equal(receipts[0].candidate_digest, receipts[1].candidate_digest);
+  assert.deepEqual(receipts.map(receipt => receipt.full), [{ completed: 1, total: 2 }, { completed: 1, total: 2 }]);
+  const final = knowledgeAt(start + 5250, 0, 'resume');
+  assert.deepEqual(final.budget, recovered.budget);
+  assert.equal(knowledgeAt(start + 5250, 0, 'investigation', 'purchase').candidate.digest, submitted.candidate_digest);
 });
 
 test('并发宿主各领独立范围，来源变化后原清单和收据保留、停止继续提交', async t => {
