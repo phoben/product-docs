@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -90,14 +90,29 @@ if (mode === 'prepare') {
     authorization: authorization.policy.actions, budget: authorization.budget,
     published_count: status.delivery.published_count, presentation: status.presentation }, null, 2));
 } else {
+  // 已准备的隔离目录可复用，已挂起的预算审计必须先完成。
+  const auditFile = join(root, 'budget-audit.json');
+  const audit = existsSync(auditFile) ? read(auditFile) : null;
+  if (audit) {
+    assert.equal(audit.archive_sha256, archiveSha, '预算审计与当前归档不符');
+    assert.ok(audit.can_start_new_trial === true
+      && Number.isSafeInteger(audit.verified_remaining) && audit.verified_remaining >= childReserve + mainReserve
+      && audit.verified_remaining <= cap - previous.total,
+    '历史用量仍待核实，试次保持关闭');
+  }
+  const priorMain = audit ? audit.occupied?.main_slots : seat.previous_main_slots;
+  const priorChild = audit ? audit.occupied?.child_slots : seat.previous_child_slots;
+  const available = audit ? audit.verified_remaining : cap - seat.previous_tokens;
+  assert.ok(Number.isSafeInteger(priorMain) && priorMain >= seat.previous_main_slots && priorMain + 1 <= 4
+    && Number.isSafeInteger(priorChild) && priorChild >= 0 && priorChild + 1 <= 2
+    && available >= childReserve + mainReserve, '已占名额和预算不足');
+  const budget = { previous_main_slots: priorMain, previous_child_slots: priorChild, verified_remaining_before_attempt: available };
   const claudeEnv = existingClaudeRoute();
   const pin = read(join(root, 'fixture.json'));
   assert.equal(pin.archiveSha, archiveSha);
   assert.equal(pin.cli_sha256, sha(cli));
   assert.equal(pin.current_sha256, sha(file));
   assert.equal(pin.before_sha256, hash(run('git', ['show', pin.before + ':' + source.path])));
-  assert.ok(seat.previous_main_slots + 1 <= 4 && seat.previous_child_slots + 1 <= 2
-    && seat.previous_tokens + childReserve + mainReserve <= cap, '已占名额和预算不足');
   const auth = invoke('maintenance', 'authorization', 'status');
   assert.deepEqual([...auth.policy.actions].sort(), [...actions].sort());
   const { nativeVerificationHost } = await import(pathToFileURL(join(dist, 'adapters/hosts/verification.js')).href);
@@ -105,7 +120,7 @@ if (mode === 'prepare') {
   let tracked;
   const childHost = nativeVerificationHost('claude', (_host, args, options) => {
     assert.ok(!tracked && args.includes(model) && args.includes('--restricted') && args.includes('--safe-mode'));
-    write('child-started.json', { model, ...seat, reserve: childReserve, cap });
+    write('child-started.json', { model, ...budget, reserve: childReserve, cap });
     tracked = capture('child', [...args, '--max-turns', '4'], options.cwd, claudeEnv);
     return tracked.child;
   });
@@ -115,7 +130,7 @@ if (mode === 'prepare') {
   await tracked.closed;
   const childUsage = usage(tracked);
   write('child-summary.json', childUsage);
-  if (verification.status !== 'submitted' || !childUsage.complete || seat.previous_tokens + childUsage.total + mainReserve > cap) {
+  if (verification.status !== 'submitted' || !childUsage.complete || childUsage.total + mainReserve > available) {
     console.log(JSON.stringify({ verification: verification.status, reason: verification.reason, child: childUsage }));
   } else {
     const { candidate } = await readMaintenanceCandidate(project, verification.receipt_id);
@@ -130,7 +145,7 @@ if (mode === 'prepare') {
       '根据独立查证候选给仓管员两行交付答复，包含关键条件、例外及新旧来源行号，说明候选已提交、独立审核和发布仍待处理。只用所给证据。',
       JSON.stringify({ receipt: verification.receipt_id, result: candidate.result }),
     ].join('\n');
-    write('main-started.json', { model, ...seat, child_tokens: childUsage.total, reserve: mainReserve, cap });
+    write('main-started.json', { model, ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap });
     const main = capture('main', ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode',
       '--strict-mcp-config', '--permission-mode', 'dontAsk', '--tools=', '--max-turns', '1', '--no-session-persistence', '--model', model],
     realpathSync(project), claudeEnv);

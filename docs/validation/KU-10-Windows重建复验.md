@@ -65,3 +65,5 @@ node scripts/validate-ku-10-claude-pair.mjs $sampleRoot $archive $sha $previousS
 冻结试跑仍限制子查证最多四轮和配置的输出上限。替身模拟轮次上限导致非成功最终回执时，保留观察到的用量并停止候选提交。真实子会话的记录只证明旧适配器在消息层提前停止，无法判断原限制下能否获得成功的最终回执。此次实际模型回合为 0。下一次真实试跑由协调者在核对上次用量上界后安排。
 
 源码相关回归 57 项、构建产物 KU-04 专项 27 项通过，均无失败或跳过。使用 `node --test --test-name-pattern 'Claude Code 暂收' tests/ku-04.test.ts` 复现流式场景。设置 `$env:KU04_ENTRY = 'dist/index.js'` 后运行 `node --test tests/ku-04.test.ts` 验证构建产物。类型检查、构建和差异检查均通过。
+
+集成提交重建后的安装回归、隔离准备与上次用量核对见 [Windows 最终回执与余额复核](KU-10-Windows最终回执与余额复核.md)。
