@@ -6,7 +6,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const launcher = fileURLToPath(import.meta.url);
-const candidateSha = '722c7d0a139dbacb30abe645f3030bab7d6b63e0b4a004348bf83cc857ea6e9a';
 const ProjectPackage = 'product-docs-workspace';
 const candidateFile = 'archives/candidate.tgz';
 const registryPackages = ['ajv', 'fast-deep-equal', 'fast-uri', 'json-schema-traverse', 'require-from-string'];
@@ -43,7 +42,8 @@ function privateMarkers(bytes) {
   return /[A-Z]:[/\\]+(?:Users|Develop|ow43-finish-temp)[/\\]|\/home\/[^\s/]+\/|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{25}/i.test(bytes.toString('utf8'));
 }
 
-async function build(candidate, dependencyDir, output) {
+async function build(candidate, candidateSha, dependencyDir, output) {
+  assert.match(candidateSha, /^[a-f0-9]{64}$/);
   const bytes = await readFile(candidate);
   assert.equal(sha(bytes), candidateSha);
   const shrinkwrap = JSON.parse(member(candidate, 'package/npm-shrinkwrap.json'));
@@ -111,10 +111,11 @@ async function build(candidate, dependencyDir, output) {
 async function receive(archive, expectedSha, candidate, npm, directory) {
   assert.match(expectedSha, /^[a-f0-9]{64}$/);
   assert.equal(sha(await readFile(archive)), expectedSha, '移交归档摘要不匹配');
-  assert.equal(sha(await readFile(candidate)), candidateSha, '候选归档摘要不匹配');
   const manifestBytes = member(archive, 'manifest.json');
   const manifest = JSON.parse(manifestBytes);
-  assert.equal(manifest.candidate_sha256, candidateSha);
+  const candidateSha = manifest.candidate_sha256;
+  assert.match(candidateSha, /^[a-f0-9]{64}$/);
+  assert.equal(sha(await readFile(candidate)), candidateSha, '候选归档摘要不匹配');
   assert.equal(manifest.candidate_included, false);
   const lockBytes = member(archive, 'package-lock.json');
   const lock = JSON.parse(lockBytes);
@@ -192,8 +193,11 @@ async function receive(archive, expectedSha, candidate, npm, directory) {
 }
 
 const [mode, ...args] = process.argv.slice(2);
-if (mode === 'build' && args.length === 3) await build(...args.map(value => resolve(value)));
+if (mode === 'build' && args.length === 4) {
+  const [candidate, candidateSha, dependencies, output] = args;
+  await build(resolve(candidate), candidateSha, resolve(dependencies), resolve(output));
+}
 else if (mode === 'receive' && args.length === 5) {
   const [archive, sha, candidate, npmCli, dir] = args;
   await receive(resolve(archive), sha, resolve(candidate), resolve(npmCli), resolve(dir));
-} else assert.fail('用法：build <候选包> <公开依赖包目录> <输出.tar> 或 receive <移交.tar> <移交 SHA-256> <候选包> <npm-cli.js> <新接收目录>');
+} else assert.fail('用法：build <候选包> <候选 SHA-256> <公开依赖包目录> <输出.tar> 或 receive <移交.tar> <移交 SHA-256> <候选包> <npm-cli.js> <新接收目录>');

@@ -9,6 +9,7 @@ import { arch, release, tmpdir, version } from 'node:os';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { validateCoreScenarios } from './lib/candidate-core.mjs';
+import { preparePublicCandidate, verifyPublicCandidate } from './lib/public-candidate.mjs';
 
 const execute = promisify(execFile);
 const repository = fileURLToPath(new URL('../', import.meta.url));
@@ -63,6 +64,7 @@ async function chooseLockedPacker() {
 await mkdir(stage, { recursive: true });
 await mkdir(consumer, { recursive: true });
 for (const file of ['package.json', ...metadata.files]) await cp(join(repository, file), join(stage, file), { recursive: true, errorOnExist: true, force: false });
+await preparePublicCandidate(stage);
 const traceability = join(stage, 'docs/需求与验收对照.md');
 let localEvidenceLinks = 0, immutableSourceLinks = 0;
 for (const match of (await readFile(traceability, 'utf8')).matchAll(/\]\(([^)]+)\)/g)) {
@@ -111,6 +113,7 @@ if (frozen) {
 assert.ok(packed.files.some(file => file.path === 'npm-shrinkwrap.json'));
 assert.ok(!packed.files.some(file => /(?:^|\/)(?:\.product-docs|node_modules|\.git|\.env)(?:\/|$)|^(?:src|build|tests|fixtures)\//.test(file.path)));
 const archive = join(output, packed.filename);
+const publicArchive = await verifyPublicCandidate(archive, join(output, 'public-check'));
 const installationArchive = join(installation, packed.filename);
 await cp(archive, installationArchive);
 await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'product-docs-candidate-consumer', private: true, type: 'module' }, null, 2));
@@ -297,7 +300,7 @@ const coreScenarios = await validateCoreScenarios({ repository, output, npm, cli
 const coreResult = { schema_version: '1.0', status: 'passed', source_commit: (await run('git', ['rev-parse', 'HEAD'], repository)).stdout.trim(),
   platform: process.platform, os: version(), kernel: release(), architecture: arch(), node: process.version, npm: npmVersion, packaging_attempts: attempts,
   package: metadata.name, package_version: metadata.version, archive_file: packed.filename, archive_sha256: hash(await readFile(archive)),
-  file_count: packed.files.length, package_file_list_sha256: hash(JSON.stringify(packed.files.map(file => file.path).sort())),
+  file_count: packed.files.length, public_archive: publicArchive, package_file_list_sha256: hash(JSON.stringify(packed.files.map(file => file.path).sort())),
   source_lock_sha256: hash(await readFile(join(repository, 'package-lock.json'))),
   installed_shrinkwrap_sha256: hash(await readFile(join(installed, 'npm-shrinkwrap.json'))),
   installed_lock_sha256: hash(consumerLock), project_lock_sha256: hash(sharedCoreLock), runtime_dependencies: actualRuntime,
