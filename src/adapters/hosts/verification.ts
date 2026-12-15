@@ -252,6 +252,7 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
   const rpc = protocol(launch('claude', args, { cwd, env: hostEnvironment('claude'), windowsHide: true }), signal);
   let session: string | undefined;
   let cliVersion: string | undefined;
+  let authenticationFailed = false;
   const requested = new Map<string, string>();
   const accessed = new Set<string>();
   const messages = new Map<string, VerificationTokenUsage>();
@@ -284,10 +285,16 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
             const observed = observedTokens(messages);
             if (observed) await observeUsage?.({ session_id: session, observed });
           }
+          // 宿主认证错误没有服务商模型。继续读取同次最终用量，但这个尝试始终不能提交候选。
+          if (message.model === '<synthetic>' && event.error === 'authentication_failed') {
+            authenticationFailed = true;
+            continue;
+          }
           // 该兼容只用于此已授权型号的消息层，启动与最终用量仍按完整型号核对。
           const knownAlias = handoff.model === 'deepseek-flash[1m]' && message.model === 'deepseek-flash';
           if (message.model !== handoff.model && !knownAlias) return paused('model_mismatch');
         }
+        if (authenticationFailed) continue;
         for (const item of Array.isArray(message.content) ? message.content : []) {
           if (!object(item)) continue;
           if (event.type === 'assistant' && item.type === 'tool_use') {
@@ -313,8 +320,9 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
       if (reported) {
         const observed = observedTokens(messages);
         await observeUsage?.({ session_id: session, ...(observed ? { observed } : {}),
-          final: { tokens: reported, confirmed: successful && approved && finalUsage !== undefined } });
+          final: { tokens: reported, confirmed: !authenticationFailed && successful && approved && finalUsage !== undefined } });
       }
+      if (authenticationFailed) return paused('authentication_failed');
       if (!successful) return paused(quotaFailure(event) ? 'host_quota' : 'host_failed');
       if (!approved) return paused('model_mismatch');
       if (!finalUsage) return paused('host_failed');
@@ -329,6 +337,11 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
       })) return paused('host_failed');
       return response;
     }
+  } catch (error) {
+    if (authenticationFailed && object(error) && error.status === 'paused' && error.reason === 'host_failed') {
+      return paused('authentication_failed');
+    }
+    throw error;
   } finally { await rpc.dispose(); }
 }
 

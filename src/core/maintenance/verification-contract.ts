@@ -46,7 +46,7 @@ export type ObserveVerificationUsage = (usage: VerificationUsage) => Promise<voi
 export type VerificationHostResult =
   | { status: 'completed' | 'checkpoint'; call: VerificationCall; output: unknown }
   | { status: 'paused'; reason: 'host_unavailable' | 'independent_context_unavailable' | 'timeout' | 'host_quota' |
-      'host_failed' | 'model_mismatch' | 'effort_mismatch' | 'effort_not_allowed'; charge?: boolean };
+      'host_failed' | 'authentication_failed' | 'model_mismatch' | 'effort_mismatch' | 'effort_not_allowed'; charge?: boolean };
 export type VerificationHost = (handoff: VerificationHandoff, read: ReadVerificationMaterial,
   signal: AbortSignal, observeUsage?: ObserveVerificationUsage) => Promise<VerificationHostResult>;
 

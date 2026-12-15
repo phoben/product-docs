@@ -265,6 +265,7 @@ test('Claude Code 暂收已证实的消息别名，最终回执才确认完整�
   const session = 'claude-independent-session';
   const observed = { input_tokens: 1625, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
   const finalUsage = { ...observed, output_tokens: 120 };
+  const zeroUsage = { ...observed, input_tokens: 0 };
   const { root, batchId, requestId, check } = fixture(t, ['收货'], { model });
   const script = join(root, 'claude-double.mjs');
   writeFileSync(script, `
@@ -294,16 +295,20 @@ test('Claude Code 暂收已证实的消息别名，最终回执才确认完整�
       session_id: session, tools: ['Read'], mcp_servers: [], claude_code_version: '2.1.346' });
     assert.equal(readFileSync(selected, 'utf8'), ${JSON.stringify(after)});
     const message = { id: 'synthetic-assistant-message', model: scenario.messageModel ?? 'deepseek-flash',
-      usage: ${JSON.stringify(observed)}, content: [{ type: 'tool_use', name: 'Read', id: 'r1', input: { file_path: selected } }] };
-    emit({ type: 'assistant', session_id: scenario.messageSession ?? session, message });
-    emit({ type: 'assistant', session_id: scenario.messageSession ?? session, message: { ...message, content: [] } });
-    emit({ type: 'user', session_id: scenario.noToolSession ? undefined : scenario.toolSession ?? session,
-      message: { content: [{ type: 'tool_result', tool_use_id: scenario.toolId ?? 'r1', is_error: false }] } });
+      usage: scenario.zeroUsage ? ${JSON.stringify(zeroUsage)} : ${JSON.stringify(observed)},
+      content: scenario.assistantError ? [] : [{ type: 'tool_use', name: 'Read', id: 'r1', input: { file_path: selected } }] };
+    emit({ type: 'assistant', session_id: scenario.messageSession ?? session, error: scenario.assistantError, message });
+    if (!scenario.assistantError) {
+      emit({ type: 'assistant', session_id: scenario.messageSession ?? session, message: { ...message, content: [] } });
+      emit({ type: 'user', session_id: scenario.noToolSession ? undefined : scenario.toolSession ?? session,
+        message: { content: [{ type: 'tool_result', tool_use_id: scenario.toolId ?? 'r1', is_error: false }] } });
+    }
     const result = { disposition: 'candidate', result: { summary: '新规则已查证', conditions: ['普通仓'], exceptions: [],
       citations: [{ path: ${JSON.stringify(file)}, version: 'after', line: 1 }],
       tests: [{ evidence_id: ${JSON.stringify(check)}, result: 'passed' }], pending: [] } };
     if (!scenario.noResult) emit({ type: 'result', subtype: scenario.resultType ?? 'success', is_error: !!scenario.resultType,
-      session_id: scenario.resultSession ?? session, usage: scenario.noUsage ? undefined : ${JSON.stringify(finalUsage)},
+      session_id: scenario.resultSession ?? session,
+      usage: scenario.noUsage ? undefined : scenario.zeroUsage ? ${JSON.stringify(zeroUsage)} : ${JSON.stringify(finalUsage)},
       modelUsage: Object.fromEntries((scenario.billedModels ?? [requestedModel]).map(model => [model, {}])),
       result: JSON.stringify(result) });
   `);
@@ -314,6 +319,33 @@ test('Claude Code 暂收已证实的消息别名，最终回执才确认完整�
     spawn(process.execPath, [script, JSON.stringify(args), JSON.stringify(scenario)], options));
   const handoff = { model, materials: [file], evidence: [check] };
   const read = async (_path: string, version: string) => version === 'before' ? before : after;
+  const authentication = { assistantError: 'authentication_failed', messageModel: '<synthetic>',
+    resultType: 'error_during_execution', billedModels: [], zeroUsage: true };
+  await t.test('同会话 synthetic 认证失败保留失败用量和断点，未提交候选', async t => {
+    const failed = fixture(t, ['收货'], { model });
+    const result = await runMaintenanceVerification(failed.root, failed.batchId, failed.requestId, host(authentication));
+    assert.equal(result.status, 'paused');
+    assert.equal(result.reason, 'authentication_failed');
+    assert.equal(result.receipt_id, undefined);
+    assert.equal(result.remaining_units, 1);
+    assert.deepEqual(result.usage, [{ attempt: 1, session_id: session, observed: zeroUsage,
+      final: { tokens: zeroUsage, confirmed: false } }]);
+    assert.deepEqual(cli(failed.root, 'maintenance', 'verification', 'status', failed.batchId, failed.requestId), result);
+  });
+  await t.test('认证错误只认已绑定会话的结构化 synthetic 事件', async () => {
+    for (const [scenario, reason] of [
+      [{ ...authentication, messageModel: 'another-model' }, 'model_mismatch'],
+      [{ ...authentication, assistantError: 'billing_error' }, 'model_mismatch'],
+      [{ ...authentication, messageSession: 'another-session' }, 'independent_context_unavailable'],
+      [{ ...authentication, resultSession: 'another-session' }, 'independent_context_unavailable'],
+      [{ ...authentication, noResult: true }, 'authentication_failed'],
+      [{ ...authentication, resultType: undefined, zeroUsage: false, billedModels: [model] }, 'authentication_failed'],
+    ] as const) {
+      const result = await host(scenario)(handoff, read, AbortSignal.timeout(10000));
+      assert.equal(result.status, 'paused');
+      assert.equal(result.reason, reason);
+    }
+  });
   await t.test('完整启动、基础消息、完整用量的脱敏顺序得到候选', async () => {
     const result = await host()(handoff, read, AbortSignal.timeout(10000));
     assert.equal(result.status, 'completed', JSON.stringify(result));

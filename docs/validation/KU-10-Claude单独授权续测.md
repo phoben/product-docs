@@ -40,3 +40,11 @@ git diff --check
 实际启动模式为 `run-once`。已用目录再次调用会在宿主启动前因名额已占用而停止，原 `run` 模式仍受历史余额审计约束。两条门禁均使用不存在的宿主路径做零回合复验并正确拦截。
 
 Claude 现有账户在原生隔离路径下的认证、真实主子对照、其他宿主、完整矩阵和 #120 仍待验。本次只取得一份失败回执和启动用量观察，成本对比无数据。
+
+## KU-04 认证错误回执修复
+
+以 `4035e2b0a5d76adec4df94ead29368874c0112ac` 为基线。脱敏替身复现完整获准型号启动、同会话 `<synthetic>` 的结构化 `authentication_failed` 消息及错误终态。旧适配器先比较消息型号，在最终用量到达前误报 `model_mismatch`。补丁把这条同会话诊断呈现为 `paused / authentication_failed`，保存已观察到的用量和未确认的最终计数。该尝试没有候选回执，试跑脚本的主会话条件仍要求子查证成功提交且最终用量完整。其他型号和跨会话事件仍按原门禁拒绝。[Claude Agent SDK 的错误事件](https://code.claude.com/docs/en/agent-sdk/typescript#sdkassistantmessage)
+
+试跑脚本的 `run-once` 会把现有进程环境传给受限子宿主，只另设输出上限。Claude 的 `--restricted` 仅加载受管设置和显式 `--settings`。若获准模型依赖自定义网关，后续授权须明确由宿主管理者事先提供获准的进程级网关端点和匹配的认证来源，例如 `ANTHROPIC_BASE_URL` 和网关需要的 `ANTHROPIC_AUTH_TOKEN`，或由组织采用受管网关登录。默认登录对本次完整模型和路由是否有效仍未验证，失败回执无法区分认证失效、路由缺失和策略拒绝。[试跑脚本](../../scripts/validate-ku-10-claude-pair.mjs) [Claude CLI 限制模式](https://code.claude.com/docs/en/cli-reference) [Claude 认证来源与网关](https://code.claude.com/docs/en/authentication#authentication-precedence)
+
+源码相关回归 38 项、构建产物流式回执专项 17 项通过，均无失败或跳过。使用 `node --test --test-name-pattern 'Claude Code 暂收' tests/ku-04.test.ts` 复跑脱敏场景，设置 `$env:KU04_ENTRY = 'dist/index.js'` 可用同一命令复验构建产物。试跑脚本语法、类型检查、构建及差异检查均通过。本次实际模型回合为 0。
