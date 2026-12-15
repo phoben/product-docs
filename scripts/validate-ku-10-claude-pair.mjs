@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 const [directory, archivePath, archiveSha, previousPath, binary, mode] = process.argv.slice(2);
@@ -114,6 +115,8 @@ if (mode === 'probe-gateway') {
   const auditFile = join(root, 'budget-audit.json');
   const audit = existsSync(auditFile) ? read(auditFile) : null;
   const separate = ['run-once', 'preflight-once'].includes(mode) ? oneTimeAuthorization(auditFile) : null;
+  const settingsRoute = separate?.gateway?.source === 'existing_settings'
+    ? existingClaudeRoute(separate.gateway.endpoint_sha256) : null;
   if (audit && !separate) {
     assert.equal(audit.archive_sha256, archiveSha, '预算审计与当前归档不符');
     assert.ok(audit.can_start_new_trial === true
@@ -150,17 +153,21 @@ if (mode === 'probe-gateway') {
     process.exit(0);
   }
   const claudeEnv = separate ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2048' } : existingClaudeRoute();
-  if (separate?.gateway) {
+  if (settingsRoute) {
+    Object.assign(claudeEnv, settingsRoute);
+  } else if (separate?.gateway) {
     // 仅为宿主进程传递获准变量，本地 CLI 只收到剥离认证的环境。
     for (const key of injected) claudeEnv[key] = process.env[key];
   }
   const { nativeVerificationHost } = await import(pathToFileURL(join(dist, 'adapters/hosts/verification.js')).href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(pathToFileURL(join(dist, 'core/maintenance/verification.js')).href);
   let tracked;
+  const redactions = settingsRoute ? Object.values(settingsRoute) : [];
   const childHost = nativeVerificationHost('claude', (_host, args, options) => {
-    assert.ok(!tracked && args.includes(model) && args.includes('--restricted') && args.includes('--safe-mode'));
+    assert.ok(!tracked && args.includes(model) && args.includes('--restricted') && args.includes('--safe-mode')
+      && args.includes('--strict-mcp-config') && args[args.indexOf('--tools') + 1] === 'Read' && !args.includes('--settings'));
     write('child-started.json', { model, ...budget, reserve: childReserve, cap: currentCap });
-    tracked = capture('child', [...args, '--max-turns', '4'], options.cwd, claudeEnv);
+    tracked = capture('child', [...args, '--max-turns', '4'], options.cwd, claudeEnv, redactions);
     return tracked.child;
   });
   const verification = await runMaintenanceVerification(project, pin.batch, pin.request, childHost);
@@ -196,7 +203,7 @@ if (mode === 'probe-gateway') {
     write('main-started.json', { model, ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap: currentCap });
     const main = capture('main', ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode',
       '--strict-mcp-config', '--permission-mode', 'dontAsk', '--tools=', '--max-turns', '1', '--no-session-persistence', '--model', model],
-    realpathSync(project), claudeEnv);
+    realpathSync(project), claudeEnv, redactions);
     main.child.stdin.end(prompt, 'utf8');
     const timer = setTimeout(() => main.child.kill(), 90_000);
     try { await main.closed; } finally { clearTimeout(timer); }
@@ -238,7 +245,13 @@ function oneTimeAuthorization(auditFile) {
   } else {
     assert.equal(approval.account, 'process_gateway', '单次授权的认证方式无效');
     assert.equal(approval.settings === undefined, true, '进程网关不能同时使用原生设置授权');
-    checkProcessGateway(approval.gateway, injected.map(key => key.toUpperCase()));
+    if (approval.gateway?.source === 'existing_settings') {
+      assert.ok(Object.keys(approval.gateway).length === 3 && approval.gateway.authentication === 'bearer'
+        && /^[a-f0-9]{64}$/u.test(approval.gateway.endpoint_sha256) && injected.length === 0,
+      '现有设置网关须绑定 Bearer 和获准摘要，且本进程没有路由覆盖');
+    } else {
+      checkProcessGateway(approval.gateway, injected.map(key => key.toUpperCase()));
+    }
   }
   return approval;
 }
@@ -287,16 +300,37 @@ function checkProcessGateway(gateway, injected) {
   if (mode === 'run-once') assert.ok(/\S/u.test(process.env[credential] ?? ''), '获准认证变量为空，停止启动宿主');
 }
 
-function gatewayEndpointSha() {
-  const endpoint = process.env.ANTHROPIC_BASE_URL;
+function gatewayEndpointSha(endpoint = process.env.ANTHROPIC_BASE_URL, httpsOnly = false) {
   const url = URL.parse(endpoint);
-  assert.ok(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+  assert.ok(url && (url.protocol === 'https:' || (!httpsOnly && url.protocol === 'http:')) && !url.username && !url.password
     && !/[\s?#]/u.test(endpoint), '网关端点须为不含账号、查询或片段的 HTTP(S) URL');
   return hash(endpoint);
 }
 
-function existingClaudeRoute() {
-  const config = read(join(env.USERPROFILE, '.claude/settings.json'));
+function existingClaudeRoute(approvedEndpointSha) {
+  let config;
+  try { config = read(join(env.USERPROFILE, '.claude/settings.json')); }
+  catch { throw new Error('现有 Claude 路由配置不可读。'); }
+  if (approvedEndpointSha) {
+    // 只取本次获准的网关变量，设置里的 Hook、工具和身份配置不交给宿主。
+    const configured = config.env ?? {};
+    assert.ok(config.model === model && configured.ANTHROPIC_MODEL === model
+      && (configured.CLAUDE_CODE_SUBAGENT_MODEL === undefined || configured.CLAUDE_CODE_SUBAGENT_MODEL === model),
+    '现有 Claude 模型配置与获准完整型号不符');
+    assert.ok(!config.apiKeyHelper && !config.customHeadersHelper && !config.forceLoginMethod
+      && !config.forceLoginGatewayUrl && !config.forceLoginOrgUUID
+      && !Object.keys(config.mcpServers ?? {}).length && !config.additionalDirectories?.length
+      && !config.permissions?.additionalDirectories?.length,
+    '现有 Claude 设置含未获准的认证、MCP 或额外目录配置');
+    const configuredRouteKeys = Object.keys(configured).filter(key => transportKeys.has(key.toUpperCase()));
+    assert.ok(configuredRouteKeys.length === 2 && configuredRouteKeys.includes('ANTHROPIC_BASE_URL')
+      && configuredRouteKeys.includes('ANTHROPIC_AUTH_TOKEN'), '现有设置须只有单一获准 Bearer 网关');
+    assert.ok(typeof configured.ANTHROPIC_BASE_URL === 'string' && typeof configured.ANTHROPIC_AUTH_TOKEN === 'string'
+      && /^\S+$/u.test(configured.ANTHROPIC_AUTH_TOKEN), '现有设置缺少可用于进程的网关或 Bearer 认证');
+    assert.ok(gatewayEndpointSha(configured.ANTHROPIC_BASE_URL, true) === approvedEndpointSha,
+      '现有 Claude 网关与获准摘要不符');
+    return { ANTHROPIC_BASE_URL: configured.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: configured.ANTHROPIC_AUTH_TOKEN };
+  }
   assert.equal(config.model, model);
   assert.equal(config.env?.ANTHROPIC_MODEL, model);
   assert.equal(config.env?.CLAUDE_CODE_SUBAGENT_MODEL, model);
@@ -308,10 +342,24 @@ function existingClaudeRoute() {
     ANTHROPIC_MODEL: model, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2048' };
 }
 
-function capture(role, args, cwd, claudeEnv) {
+function redactedStream(stream, values) {
+  const projected = new PassThrough();
+  const scrubbers = [...new Set(values.flatMap(value => [value, JSON.stringify(value).slice(1, -1)]))]
+    .sort((left, right) => right.length - left.length);
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  lines.on('line', line => projected.write(scrubbers.reduce((text, value) => text.replaceAll(value, '[REDACTED]'), line) + '\n'));
+  lines.on('close', () => projected.end());
+  return projected;
+}
+
+function capture(role, args, cwd, claudeEnv, redactions = []) {
   const began = performance.now();
   const raw = join(root, role + '.ndjson');
   const child = spawn(resolve(binary), args, { cwd, windowsHide: true, env: claudeEnv });
+  if (redactions.length) {
+    child.stdout = redactedStream(child.stdout, redactions);
+    child.stderr = redactedStream(child.stderr, redactions);
+  }
   const events = [];
   const closed = once(child, 'close');
   child.stdin.on('error', () => {});

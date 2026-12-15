@@ -48,7 +48,7 @@ function setup(t: TestContext) {
   const fixtureSha = write('fixture.json', { archiveSha, cli_sha256: hash(cli), before: git('rev-parse', 'HEAD').trim(),
     before_sha256: hash(content), current_sha256: hash(content), batch: 'batch', request: 'request' });
   const auditSha = write('budget-audit.json', { archive_sha256: archiveSha, verified_remaining: null, can_start_new_trial: false });
-  const approve = (account: string, gateway?: { endpoint_sha256: string; authentication: string }) => write('one-time-authorization.json', {
+  const approve = (account: string, gateway?: { endpoint_sha256: string; authentication: string; source?: string }) => write('one-time-authorization.json', {
     authorization_id: 'ctx_0123', host: 'claude', model: 'deepseek-flash[1m]', token_cap: 180_000, main_slots: 1, child_slots: 1,
     archive_sha256: archiveSha, fixture_sha256: fixtureSha, historical_audit_sha256: auditSha, account, ...(gateway ? { gateway } : {}),
   });
@@ -146,6 +146,36 @@ test('原生设置绑定正规文件，零模型预检不能把登录状态当�
   const drift = pilot.preflight(local);
   assert.notEqual(drift.status, 0);
   assert.match(drift.stderr, /路径或文件与批准摘要不符/);
+});
+
+test('已批准的既有设置只投影 Bearer 网关，混用、模型不符及覆盖均在宿主启动前拒绝', { skip: process.platform !== 'win32' }, t => {
+  const pilot = setup(t);
+  const model = 'deepseek-flash[1m]';
+  mkdirSync(join(pilot.root, '.claude'));
+  const settings = join(pilot.root, '.claude', 'settings.json');
+  const existing = { model, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'fake-hook-never-runs' }] }] },
+    env: { ANTHROPIC_MODEL: model, ANTHROPIC_BASE_URL: endpoint, ANTHROPIC_AUTH_TOKEN: fakeCredential } };
+  pilot.approve('process_gateway', { endpoint_sha256: hash(endpoint), authentication: 'bearer', source: 'existing_settings' });
+  writeFileSync(settings, JSON.stringify(existing));
+  const local = { USERPROFILE: pilot.root };
+  const ready = pilot.preflight(local);
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.ok(!ready.stdout.includes(endpoint));
+  assert.equal(JSON.parse(ready.stdout).gateway.source, 'existing_settings');
+  const override = pilot.preflight({ ...local, ANTHROPIC_BASE_URL: endpoint });
+  assert.notEqual(override.status, 0);
+  assert.match(override.stderr, /没有路由覆盖/);
+  for (const [edited, reason] of [
+    [{ ...existing, env: { ...existing.env, ANTHROPIC_API_KEY: fakeCredential } }, /唯一|单一/],
+    [{ ...existing, env: { ...existing.env, ANTHROPIC_BASE_URL: endpoint + '/' } }, /获准摘要不符/],
+    [{ ...existing, model: 'another-model' }, /获准完整型号不符/],
+    [{ ...existing, apiKeyHelper: 'fake-helper-never-runs' }, /未获准的认证/],
+  ] as const) {
+    writeFileSync(settings, JSON.stringify(edited));
+    const refusal = pilot.preflight(local);
+    assert.notEqual(refusal.status, 0);
+    assert.match(refusal.stderr, reason);
+  }
 });
 
 test('改成新授权文件或变更认证路径时仍不能重放已开始的试次', { skip: process.platform !== 'win32' }, t => {
