@@ -257,7 +257,8 @@ async function assertCodexEffort(t: TestContext, configured?: string) {
   const { nativeVerificationHost } = await import(rootModule('adapters/hosts/verification').href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(rootModule('core/maintenance/verification').href);
   const host = (observed: string) => nativeVerificationHost('codex', (_host, args, options) =>
-    spawn(process.execPath, [script, JSON.stringify(args), observed], options));
+    args[0] === 'mcp' ? spawn(process.execPath, ['-e', 'console.log("[]")'], options)
+      : spawn(process.execPath, [script, JSON.stringify(args), observed], options));
   if (configured) {
     const refused = await runMaintenanceVerification(root, batchId, requestId, host('low'));
     assert.equal(refused.reason, 'effort_mismatch');
@@ -272,6 +273,56 @@ async function assertCodexEffort(t: TestContext, configured?: string) {
 
 test('Codex 适配器启动独立线程并沿用历史 low，只响应范围内读原件', t => assertCodexEffort(t));
 test('Codex 适配器启动独立线程并沿用 medium，宿主返回不同强度时禁止启动回合', t => assertCodexEffort(t, 'medium'));
+
+test('Codex 只允许已登记且显式禁用的 MCP，线程不得暴露能力', async () => {
+  const { nativeVerificationHost } = await import(rootModule('adapters/hosts/verification').href);
+  const model = 'gpt-6.1-terra';
+  const double = String.raw`
+    import { createInterface } from 'node:readline';
+    const [scenario,args] = process.argv.slice(1).map(JSON.parse);
+    if (args[0] === 'mcp') {
+      console.log(JSON.stringify([{name:scenario==='unsafe'?'service;unknown':'safe-service'}]));
+      process.exit(0);
+    }
+    const emit=(value)=>console.log(JSON.stringify(value));
+    const config={web_search:'disabled',features:Object.fromEntries(args.flatMap((arg,i) =>
+      arg==='--disable'?[[args[i+1],false]]:[])),mcp_servers:{'safe-service':{enabled:false}}};
+    if(scenario==='unknown')config.mcp_servers.extra={enabled:false};
+    if(scenario==='enabled')config.mcp_servers['safe-service'].enabled=true;
+    if(scenario==='ambiguous')delete config.mcp_servers['safe-service'].enabled;
+    for await(const line of createInterface({input:process.stdin})){
+      const m=JSON.parse(line);
+      if(m.method==='initialize')emit({id:m.id,result:{}});
+      if(m.method==='config/read')emit({id:m.id,result:{config}});
+      if(m.method==='thread/start')emit({id:m.id,result:{model:'gpt-6.1-terra',reasoningEffort:'medium',cwd:process.cwd(),
+        approvalPolicy:'never',sandbox:{type:'readOnly',networkAccess:false},instructionSources:[],
+        thread:{id:'test',ephemeral:true,path:null,parentThreadId:null,forkedFromId:null,environments:[]}}});
+      if(m.method==='mcpServerStatus/list') {
+        const row={name:'safe-service',tools:{},resources:[],resourceTemplates:[]};
+        if(scenario==='tools')row.tools={fetch:{}};
+        if(scenario==='resources')row.resources=[{}];
+        if(scenario==='templates')row.resourceTemplates=[{}];
+        if(scenario==='incomplete')delete row.resources;
+        if(scenario==='unknown_status')row.name='extra';
+        emit({id:m.id,result:{data:[row],nextCursor:null}});
+      }
+      if(m.method==='turn/start'){
+        if(!args.includes('mcp_servers.safe-service.enabled=false'))process.exit(2);
+        emit({id:m.id,result:{turn:{id:'t1'}}});
+        emit({method:'item/completed',params:{threadId:'test',turnId:'t1',item:{type:'agentMessage',
+          phase:'final_answer',text:JSON.stringify({disposition:'candidate',result:{}})}}});
+        emit({method:'turn/completed',params:{threadId:'test',turn:{id:'t1',status:'completed'}}});
+      }
+    }
+  `;
+  const run = (scenario: string) => nativeVerificationHost('codex', (_host, args, options) =>
+    spawn(process.execPath, ['--input-type=module', '-e', double, JSON.stringify(scenario), JSON.stringify(args)], options))(
+    { model, effort: 'medium', materials: [] }, async () => undefined, AbortSignal.timeout(10_000));
+  assert.equal((await run('disabled')).status, 'completed');
+  for (const scenario of ['unsafe', 'unknown', 'enabled', 'ambiguous', 'tools', 'resources', 'templates', 'unknown_status', 'incomplete']) {
+    assert.deepEqual(await run(scenario), { status: 'paused', reason: 'independent_context_unavailable', charge: false }, scenario);
+  }
+});
 
 test('Claude Code 暂收已证实的消息别名，最终回执才确认完整型号和用量', async t => {
   const model = 'deepseek-flash[1m]';
