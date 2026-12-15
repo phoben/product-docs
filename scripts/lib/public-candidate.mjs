@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -36,16 +37,18 @@ export async function verifyPublicCandidate(archive, npm, expectedFiles) {
   const seen = new Set();
   const files = [];
   const findings = [];
-  await list({ file: archive, strict: true, onReadEntry(entry) {
+  const archiveBytes = await readFile(archive);
+  const parser = list({ strict: true, onReadEntry(entry) {
     const directory = entry.type === 'Directory';
-    const file = directory ? entry.path.replace(/\/$/, '') : entry.path;
+    const originalPath = entry.extended?.path ?? entry.header.path;
+    const file = directory ? originalPath.replace(/\/$/, '') : originalPath;
     const parts = file.split('/');
     if (parts[0] !== 'package' || (!directory && parts.length < 2) ||
       /[\x00-\x1f\\:]/.test(file) || parts.some(part => !part || part === '.' || part === '..')) {
       findings.push('候选包含非随包路径');
       return;
     }
-    if (!directory && entry.type !== 'File' && entry.type !== 'OldFile' || entry.linkpath) {
+    if ((!directory && entry.type !== 'File' && entry.type !== 'OldFile') || entry.linkpath) {
       findings.push('候选含有链接或特殊文件');
       return;
     }
@@ -75,6 +78,10 @@ export async function verifyPublicCandidate(archive, npm, expectedFiles) {
       if (credential.test(text)) findings.push(`${file}（凭据标记）`);
     });
   } });
+  parser.on('ignoredEntry', () => findings.push('候选含有无法检查的成员'));
+  const completed = once(parser, 'end');
+  parser.end(archiveBytes);
+  await completed;
   assert.ok(!findings.length, '公开候选包含本机专用信息\n' + findings.join('\n'));
   files.sort();
   assert.deepEqual(files, expectedFiles.toSorted(), '候选实际文件与 npm 清单不一致');
