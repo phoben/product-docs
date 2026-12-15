@@ -11,7 +11,7 @@ bench_root="$rootfs/home/frappe/frappe-bench"
 site=ow46-http.test
 run="$root/ow46-run"
 scenario=${OW46_HTTP_CASE:-cancel}
-case "$scenario" in cancel|mixed) ;; *) exit 2 ;; esac
+case "$scenario" in cancel|mixed|exceptions) ;; *) exit 2 ;; esac
 [[ "$root" == "$HOME"/.local/share/ow46-http.* && "$packages" != "$root" && -x "$rootfs/usr/local/bin/python3" ]]
 test ! -e "$run" && test ! -e "$bench_root/sites/$site"
 
@@ -93,8 +93,11 @@ cat >common_site_config.json <<'JSON'
 JSON
 printf 'frappe\nerpnext\n' >apps.txt
 cp -- "$here/erpnext-http-case.py" "$fixture"
-if [[ "$scenario" == mixed ]]; then
+if [[ "$scenario" != cancel ]]; then
   cp -- "$here/erpnext-http-mixed.py" "$bench_root/sites/ow46_http_mixed.py"
+fi
+if [[ "$scenario" == exceptions ]]; then
+  cp -- "$here/erpnext-http-exceptions.py" "$bench_root/sites/ow46_http_exceptions.py"
 fi
 "${in_image[@]}" -c 'import frappe, erpnext; print(frappe.__version__, erpnext.__version__); assert (frappe.__version__, erpnext.__version__) == ("15.130.1", "15.129.0")'
 
@@ -104,8 +107,8 @@ password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   --db-root-username root --db-root-password "$password" --admin-password "$password" \
   --mariadb-user-host-login-scope 127.0.0.1 --install-app erpnext >"$run/site.log" 2>&1
 unset password
-if [[ "$scenario" == mixed ]]; then
-  "${in_image[@]}" ow46_http.py seed mixed
+if [[ "$scenario" != cancel ]]; then
+  "${in_image[@]}" ow46_http.py seed "$scenario"
 else
   "${in_image[@]}" ow46_http.py seed
 fi
@@ -121,8 +124,8 @@ for pair in "13361:$db_pid" "16381:$redis_pid" "18046:$http_pid"; do
   grep -E "127\.0\.0\.1:${pair%%:*}[[:space:]].*pid=${pair##*:}," <<< "$listeners"
 done
 test "$(wc -l <<< "$listeners")" -eq 3
-if [[ "$scenario" == mixed ]]; then
-  "${in_image[@]}" ow46_http_mixed.py verify
-else
-  "${in_image[@]}" ow46_http.py verify
-fi
+case "$scenario" in
+  mixed) "${in_image[@]}" ow46_http_mixed.py verify ;;
+  exceptions) "${in_image[@]}" ow46_http_exceptions.py verify ;;
+  cancel) "${in_image[@]}" ow46_http.py verify ;;
+esac
