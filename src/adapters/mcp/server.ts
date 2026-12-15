@@ -3,9 +3,12 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { packageVersion } from '../hosts/discovery.ts';
-import { contextTool, contextToolResult, queryTool, queryToolResult } from './query.ts';
+import { contextTool, contextToolResult, deliveryToolResult, detailsTool, queryTool, queryToolResult, summaryTool } from './query.ts';
 import { fileQueryPolicy, startupPolicy } from '../../core/query/policy.ts';
 import { digest } from '../../schema/knowledge.ts';
+import { createDeliverySession } from '../../core/orchestration/task-delivery.ts';
+import type { ContributionQueryReceipt } from '../../core/orchestration/task-contribution.ts';
+import type { TaskContextRequest } from '../../core/orchestration/task-context.ts';
 
 const versions = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -36,6 +39,8 @@ export async function serveMcp(args: string[]) {
     const current = await lstat(root, { bigint: true });
     return current.isDirectory() && current.dev === directory.dev && current.ino === directory.ino;
   };
+  const delivery = owner ? undefined : createDeliverySession(root);
+  const tools = [queryTool, contextTool, ...(delivery ? [summaryTool, detailsTool] : [])];
 
   let phase: 'initial' | 'awaiting' | 'ready' = 'initial';
   const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -68,19 +73,27 @@ export async function serveMcp(args: string[]) {
       respond({ protocolVersion: versions.has(params.protocolVersion) ? params.protocolVersion : '2025-11-25',
         capabilities: { tools: {} }, serverInfo: { name: 'ontowick', version } });
     } else if (phase !== 'ready') fail(-32002, 'MCP 连接尚未完成初始化');
-    else if (method === 'tools/list') respond({ tools: [queryTool, contextTool] });
+    else if (method === 'tools/list') respond({ tools });
     else if (method === 'tools/call') {
-      const tool = object(params) && (params.name === queryTool.name ? queryToolResult
-        : params.name === contextTool.name ? contextToolResult : undefined);
-      if (!tool || !object(params)) { fail(-32602, '未知的 MCP 工具'); continue; }
+      if (!object(params) || !tools.some(tool => tool.name === params.name)) { fail(-32602, '未知的 MCP 工具'); continue; }
+      const { name } = params;
       const requestArgs = params.arguments ?? {};
       const operation = (async () => {
         if (!await sameDirectory()) throw new Error();
         const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
         if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
-        const result = await tool(root, requestArgs, authorization);
+        let captured: { task: TaskContextRequest; receipt: ContributionQueryReceipt } | undefined;
+        const result = name === queryTool.name ? await queryToolResult(root, requestArgs, authorization)
+          : name === contextTool.name ? await contextToolResult(root, requestArgs, authorization, delivery && authorization ? async task => {
+            const { result, receipt } = await delivery.context(task, authorization);
+            if (receipt) captured = { task, receipt };
+            return result;
+          } : undefined)
+          : await deliveryToolResult(requestArgs, task => name === summaryTool.name
+            ? delivery!.prepare(task, authorization!) : delivery!.details(task, authorization!));
         if (!await sameDirectory() || policyFile !== undefined &&
             digest(authorization) !== digest(await fileQueryPolicy(root, policyFile, connectionKey))) throw new Error();
+        if (captured) delivery?.record(captured.task, captured.receipt);
         return result;
       })()
         .then(result => { respond(result); }, () => { fail(-32603, '无法执行本机查询'); });

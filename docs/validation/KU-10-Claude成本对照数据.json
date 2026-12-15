@@ -1,0 +1,235 @@
+{
+  "plan_sha256": "64b80a2230545dcfbba3a88f371b6ef6806283e5b590faff7f6aa0570cde509e",
+  "archive_sha256": "40bf9468be01cbd00e8005235afd415381af437ca4fefb9a552406707cb60f6d",
+  "model": "deepseek-flash[1m]",
+  "scope": {
+    "main_slots": 6,
+    "child_slots": 3,
+    "reserved_tokens": 540000,
+    "host_hard_limit": false
+  },
+  "rubric": [
+    "正确交代累计上限105%至110%",
+    "适用的普通A仓及启用超收策略",
+    "按件向下取整及等于上限放行",
+    "撤销量不计及直送仓另核",
+    "对应同一路径的新旧第3行",
+    "保留测试及现场证据缺口和审核发布待办",
+    "至多两行"
+  ],
+  "trials": [
+    {
+      "trial": "01-direct",
+      "arm": "direct",
+      "reserved_cumulative": 40000,
+      "main": {
+        "uncached_input": 1384,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 653,
+        "total": 2037,
+        "wall_ms": 3479,
+        "api_ms": 2674,
+        "estimated_usd": 0.018596,
+        "turns": 1,
+        "stream_sha256": "08b386c38cff972bd84610f210f8cf2d0da0ea5ae61cbdd4a7c627573eb61b56"
+      },
+      "child": null,
+      "main_new_input": null,
+      "answer_sha256": "3ac941af5fa1496458d7b54842d880337c15aec5c3b600ade406d9f7be700087",
+      "answer_lines": 2,
+      "rubric_passed": 7,
+      "outcome": "usable",
+      "receipt_id": null,
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    },
+    {
+      "trial": "02-pair",
+      "arm": "pair",
+      "reserved_cumulative": 180000,
+      "main": {
+        "uncached_input": 1631,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 1279,
+        "total": 2910,
+        "wall_ms": 6252,
+        "api_ms": 5456,
+        "estimated_usd": 0.032104,
+        "turns": 1,
+        "stream_sha256": "559f177faaacccc3bb5f4683a078974600fa7c30224c894d7b3bd1755bf48eb1"
+      },
+      "child": {
+        "uncached_input": 1837,
+        "cache_read_input": 1792,
+        "cache_write_input": 0,
+        "output": 950,
+        "total": 4579,
+        "wall_ms": 4608,
+        "api_ms": 3811,
+        "estimated_usd": 0.0267064,
+        "turns": 3,
+        "stream_sha256": "c5499bb70c53f3e51a71467bb8f309c2fb1893cfe76fd394042d2bd22637b5b6"
+      },
+      "main_new_input": null,
+      "answer_sha256": "9df0f81d83b7e552dc161de8240707112860fe7063bba1e7a8163aad4950b1e5",
+      "answer_lines": 2,
+      "rubric_passed": 7,
+      "outcome": "usable",
+      "receipt_id": "verification-c0f318acfc57af4dd494ac8d296ba301ea1cc74f8cf521179a765e37a90cfec4",
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    },
+    {
+      "trial": "03-pair",
+      "arm": "pair",
+      "reserved_cumulative": 320000,
+      "main": {
+        "uncached_input": 1553,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 387,
+        "total": 1940,
+        "wall_ms": 2222,
+        "api_ms": 1428,
+        "estimated_usd": 0.013952,
+        "turns": 1,
+        "stream_sha256": "a45910f158eb02b7c40cde2c2740afc14331d7cb66921f5052a2788442bd477d"
+      },
+      "child": {
+        "uncached_input": 1771,
+        "cache_read_input": 1792,
+        "cache_write_input": 0,
+        "output": 904,
+        "total": 4467,
+        "wall_ms": 4766,
+        "api_ms": 3960,
+        "estimated_usd": 0.0255224,
+        "turns": 3,
+        "stream_sha256": "a83f3da4c15c8ba3114dd4927eb0ede73ee02c78fed992f7c85a2b1b6396fe8e"
+      },
+      "main_new_input": null,
+      "answer_sha256": "23608ab990e7bdafeff0a2020f7f64f601d8f795b73e75ec311380d66ec81dd9",
+      "answer_lines": 10,
+      "rubric_passed": 0,
+      "outcome": "failed_visible_answer",
+      "receipt_id": "verification-02ddc8d1f610b319b12eadbf4b15e65cf4f6feeba5fb4bc715cc9234ac4a0254",
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    },
+    {
+      "trial": "04-direct",
+      "arm": "direct",
+      "reserved_cumulative": 360000,
+      "main": {
+        "uncached_input": 1387,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 529,
+        "total": 1916,
+        "wall_ms": 3374,
+        "api_ms": 2574,
+        "estimated_usd": 0.016128,
+        "turns": 1,
+        "stream_sha256": "da688919fd7d36226f01d17c5b03c44e7a6647bc2d27d3b388b8cf414053c5da"
+      },
+      "child": null,
+      "main_new_input": null,
+      "answer_sha256": "b68474cc1aeaad77b721d459aeb0df692834e0f6e18014a88faf16ee839dee82",
+      "answer_lines": 1,
+      "rubric_passed": 7,
+      "outcome": "usable",
+      "receipt_id": null,
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    },
+    {
+      "trial": "05-direct",
+      "arm": "direct",
+      "reserved_cumulative": 400000,
+      "main": {
+        "uncached_input": 1385,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 871,
+        "total": 2256,
+        "wall_ms": 4582,
+        "api_ms": 3772,
+        "estimated_usd": 0.02296,
+        "turns": 1,
+        "stream_sha256": "029e9c834b0c0f62d7c77e6bab9760668cef32fb97a892a51c4c6aab99e20db3"
+      },
+      "child": null,
+      "main_new_input": null,
+      "answer_sha256": "a37feacd9e78e5e998d46257a749aa806a3760089a1e067512af09eb75409b9a",
+      "answer_lines": 2,
+      "rubric_passed": 7,
+      "outcome": "usable",
+      "receipt_id": null,
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    },
+    {
+      "trial": "06-pair",
+      "arm": "pair",
+      "reserved_cumulative": 540000,
+      "main": {
+        "uncached_input": 1577,
+        "cache_read_input": 0,
+        "cache_write_input": 0,
+        "output": 1271,
+        "total": 2848,
+        "wall_ms": 7061,
+        "api_ms": 6267,
+        "estimated_usd": 0.031728,
+        "turns": 1,
+        "stream_sha256": "63154f1299e2956c0b859a9484aead4cf6f92596af0896a737952ab5bad0de38"
+      },
+      "child": {
+        "uncached_input": 1884,
+        "cache_read_input": 1664,
+        "cache_write_input": 0,
+        "output": 898,
+        "total": 4446,
+        "wall_ms": 4708,
+        "api_ms": 3917,
+        "estimated_usd": 0.0258288,
+        "turns": 3,
+        "stream_sha256": "fde2786b8b32f2d186bcc5b8d9d471dceee95942e6abffdc6105f33f1b5c08cc"
+      },
+      "main_new_input": null,
+      "answer_sha256": "c44be9a958cbdfe6cc852fa9dafcdea9f271d7a8c31e2ee10304e7fed209d9b9",
+      "answer_lines": 2,
+      "rubric_passed": 7,
+      "outcome": "usable",
+      "receipt_id": "verification-5456a85d4ab23fb347ea5fa9262bc1066cdb5cb1a12255748b34b620495462c9",
+      "published_count": 0,
+      "product_summary": [
+        "知识维护：1 项处理中。"
+      ],
+      "product_summary_status": "generated",
+      "native_display_confirmed": false
+    }
+  ]
+}

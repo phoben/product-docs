@@ -18,6 +18,7 @@ import { readOptional, worktreePin, writeJsonOnce } from './transaction.ts';
 import type { ReviewedRecord } from './investigation-review.ts';
 import type { RelationGraph } from '../../schema/reliability.ts';
 import type { PublishedRevision } from './store.ts';
+import type { MaintenancePublication } from '../maintenance/publication.ts';
 
 type Pin = { revision: number; digest: string };
 export type CoverageReview = {
@@ -33,6 +34,7 @@ export type CoverageReview = {
     modeled: { passed: number; total: number }; verified: { passed: number; total: number } };
   reviewed_at: string;
   source_checkpoint?: { generation: string; sequence: number };
+  maintenance?: MaintenancePublication;
 };
 type ModelPin = { namespace: string; version: string; digest: string };
 export type CoverageReport = CoverageReview & { models: { core: ModelPin; domains: ModelPin[]; workflow?: ModelPin } };
@@ -100,10 +102,10 @@ export async function currentCoverage(root: string, revision: { raw: Record<stri
   return data;
 }
 
-export async function reviewWatch(root: string, since: number, refresh: boolean) {
-  const read = () => readSourceWatch(root, new Set(), undefined, since);
+export async function reviewWatch(root: string, since: number, refresh: boolean, strictReadOnly = false) {
+  const read = () => readSourceWatch(root, new Set(), undefined, since, strictReadOnly);
   const state = await read();
-  if (!refresh || state.writer_active) return state;
+  if (!refresh || strictReadOnly || state.writer_active) return state;
   const deadline = AbortSignal.timeout(5500);
   // 两个离线查询或发布共用同一把对账锁。等在先的扫描释放锁，再取得可靠检查点。
   do {
@@ -121,7 +123,7 @@ export function sourceCheckpoint(state: Awaited<ReturnType<typeof reviewWatch>>)
   }
 }
 
-export async function assessCoverage(root: string, revision: PublishedRevision, at: number) {
+export async function assessCoverage(root: string, revision: PublishedRevision, at: number, strictReadOnly = false) {
   root = await canonicalPath(root);
   const coverage = await readCoverage(root, revision);
   if (!coverage?.reports.length) return;
@@ -131,11 +133,11 @@ export async function assessCoverage(root: string, revision: PublishedRevision, 
   const sameWorktree = coverage.worktree === await worktreePin(root);
   if (!sameWorktree || coverage.checkout !== await coverageCheckout(root)) {
     invalidate('COVERAGE_WORKTREE_CHANGED');
-    if (sameWorktree) await reviewWatch(root, Number.MAX_SAFE_INTEGER, true);
+    if (sameWorktree && !strictReadOnly) await reviewWatch(root, Number.MAX_SAFE_INTEGER, true);
     return { reports, stale };
   }
   const since = Math.min(...reports.map(report => report.source_checkpoint?.sequence ?? 0));
-  const watch = await reviewWatch(root, since, true);
+  const watch = await reviewWatch(root, since, true, strictReadOnly);
   const checkpoint = sourceCheckpoint(watch);
   const checkSet = await qualityCheckPin(root, 'delivery').catch(() => undefined);
   const graph = traceProjection(projectKnowledge(revision, []));
@@ -223,10 +225,10 @@ export async function assessCoverage(root: string, revision: PublishedRevision, 
     if (changed || drifted) {
       stale.set(report.scope, 'COVERAGE_SOURCE_CHANGED');
       // 固定输入核对也可能早于监听合并发现漂移，保留这次发现供重启后的查询复查。
-      if (!changed) await writeJsonOnce(root, driftMarker, { code: 'COVERAGE_SOURCE_CHANGED' }).catch(() => undefined);
+      if (!changed && !strictReadOnly) await writeJsonOnce(root, driftMarker, { code: 'COVERAGE_SOURCE_CHANGED' }).catch(() => undefined);
     } else if (report.quality.check_set.digest !== checkSet?.digest) stale.set(report.scope, 'COVERAGE_QUALITY_CHANGED');
   }));
-  const finalWatch = sourceCheckpoint(await reviewWatch(root, since, false));
+  const finalWatch = sourceCheckpoint(await reviewWatch(root, since, false, strictReadOnly));
   if (digest(finalWatch ?? null) !== digest(checkpoint ?? null)) invalidate('COVERAGE_CHECKPOINT_UNAVAILABLE');
   if (coverage.checkout !== await coverageCheckout(root)) invalidate('COVERAGE_WORKTREE_CHANGED');
   const byScope = new Map(reports.map(report => [report.scope, report]));
@@ -242,7 +244,7 @@ export async function assessCoverage(root: string, revision: PublishedRevision, 
 }
 
 export function coverageStatus(revision: PublishedRevision, result: Awaited<ReturnType<typeof assessCoverage>>) {
-  const coverage_reports = result?.reports.filter(report => !result.stale.has(report.scope)).map(report => ({
+  const coverage_reports = result?.reports.filter(report => !result.stale.has(report.scope)).map(({ maintenance: _binding, ...report }) => ({
     ...report, knowledge_digest: revision.digest, knowledge_revision: revision.raw.revision,
   })) ?? [];
   const coverage_pending = result?.reports.flatMap(report => {

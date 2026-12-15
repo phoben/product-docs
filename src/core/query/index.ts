@@ -150,7 +150,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const budgeted = request.maxTokens !== undefined || request.cursor !== undefined;
   const selectedRecords = projections.get(selected.digest)!.records;
   const live = !request.time && !request.revision;
-  const coverage = live && selected.raw.coverage_digest ? await assessCoverage(root, selected, now) : undefined;
+  const strictReadOnly = task?.strictReadOnly === true;
+  const coverage = live && selected.raw.coverage_digest ? await assessCoverage(root, selected, now, strictReadOnly) : undefined;
   function coveredRecords(value: typeof coverage) {
     const records = new Map<string, boolean>();
     if (value) for (const report of value.reports) {
@@ -162,9 +163,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const visibleReview = (records: ReadonlyMap<string, boolean>) => selectedRecords.filter(record => records.get(record.id)).map(record => record.id);
   const paths = new Set(selectedRecords.filter(record => record.kind === 'evidence')
     .map(record => (record as Evidence).path));
-  const readWatch = () => readSourceWatch(root, paths);
-  let watched = live && (!view || coverage) ? await readWatch() : undefined;
-  const refresh = !coverage && watched && !watched.writer_active && await reconcileStoppedWatch(root);
+  const readWatch = () => readSourceWatch(root, paths, undefined, undefined, strictReadOnly);
+  let watched = strictReadOnly || live && (!view || coverage) ? await readWatch() : undefined;
+  const refresh = !strictReadOnly && !coverage && watched && !watched.writer_active && await reconcileStoppedWatch(root);
   const compensationStatus = async () => {
     const value = await readWatch();
     if (refresh && (value.status === 'not_started' || refresh === 'busy' && !value.writer_active)) return { ...value, status: 'stopped' as const,
@@ -174,7 +175,9 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   if (refresh) watched = await compensationStatus();
   const current = request.time || request.revision ? undefined : await reconcileSources(root, selectedRecords, host?.sourceVersions);
   const reviewChanges = view ? current?.changes.map(({ current_sha256: _current, ...item }) => item) : current?.changes;
-  const scopeReview = !coverage && Boolean(watched?.uncovered || watched?.status === 'degraded' || watched?.compensation === 'pending');
+  const scopeReview = Boolean(!coverage && watched?.uncovered ||
+    (!coverage || strictReadOnly) && (watched?.status === 'degraded' || watched?.compensation === 'pending') ||
+    strictReadOnly && watched && watched.sequence !== watched.merged_sequence);
   const watchKey = (value: Awaited<ReturnType<typeof readWatch>>) =>
     [value.sequence, value.merged_sequence, value.status, value.compensation, value.code, value.uncovered].join(':');
   const sourceCheck = (value: Awaited<ReturnType<typeof readWatch>>, raced = false) => ({
@@ -194,7 +197,7 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     if (!watched) return answer;
     const currentWatch = await compensationStatus();
     if (watchKey(watched) === watchKey(currentWatch)) return answer;
-    if (view && coverage) {
+    if (view && coverage && !strictReadOnly) {
       const after = coveredRecords(await assessCoverage(root, selected, now));
       if (JSON.stringify(visibleReview(covered)) === JSON.stringify(visibleReview(after))) return answer;
     }
@@ -434,7 +437,7 @@ export function queryLocalKnowledge(root: string, request: QueryRequest) {
 }
 
 type TaskEvidencePin = { at: number; digest: string; rules?: ReadonlySet<string>; facts?: Record<string, unknown>;
-  excludedRules?: ReadonlySet<string>; exclusionSources?: string[] };
+  excludedRules?: ReadonlySet<string>; exclusionSources?: string[]; strictReadOnly?: boolean };
 
 export function queryTaskEvidence(root: string, request: QueryRequest, pin: TaskEvidencePin, host?: QueryHost) {
   return executeQuery(root, request, host, pin).catch(unavailable);
@@ -488,14 +491,14 @@ async function executeQuery(root: string, request: QueryRequest, host?: QueryHos
     catch (error) { if (!(error instanceof QueryIndexReadError)) throw error; }
     finally { index.close(); }
   };
-  const index = await openQueryIndex(root, snapshots);
+  const index = task?.strictReadOnly ? { reason: 'unavailable' } as const : await openQueryIndex(root, snapshots);
   if (!('reason' in index)) {
     const answer = await runIndexed(index);
     if (answer) return answer;
   }
   const reason = index.reason ?? 'unavailable';
   // 受限调用入口维持只读，不以共享索引恢复扩张其访问范围。
-  if (host) return searchSnapshots(root, request, snapshots, selected, access, undefined, reason, undefined, task);
+  if (host || task?.strictReadOnly) return searchSnapshots(root, request, snapshots, selected, access, undefined, reason, undefined, task);
   const deadline = performance.now() + 2_000;
   const checkBudget = () => {
     if (performance.now() >= deadline) throw new Error('查询索引恢复预算已耗尽');

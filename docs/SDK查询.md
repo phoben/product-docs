@@ -78,3 +78,18 @@ node (Join-Path $consumer 'consume.mjs') $project
 预期 CLI 和 SDK 均从修订 1 读到普通 A 仓累计超收上限 5%。订单 100 件、已收 0 件且拟收 106 件时，两边都返回 `decision.status: rejected` 和 `limit: 105`，引用 `agreement.md` 中的「普通 A 仓收货约定」，来源版本为 2。业务有效时点为 2026 年 12 月 10 日 00:00 UTC，系统记录时点为 12 月 6 日 00:00 UTC。样例调用方授权来自脚本内固定的三个对象修订。
 
 SDK 使用 ESM，支持的 Node.js 版本范围与候选包一致，为 `>=24 <25`。TypeScript 项目可将模块解析设为 `NodeNext`，从同一个子入口导入 `OpenQueryOptions`、`QueryClient`、`QueryAuthorization`、`SdkQueryRequest` 和 `SdkQueryResult`。当前包名为 `product-docs-workspace`，候选版本为 `0.0.0`，实际使用时以交付记录中的提交和包摘要锁定版本。
+
+## 在正常交付时生成摘要
+
+每轮会话新开一个客户端，由受信宿主提供与当前主体、工作树和任务对应的授权。用同一个客户端执行 `context({ taskId, goal, maxTokens, cursor })` 并按需续查。客户端只保留实际返回的授权分题回执。正式交付前调用 `prepareDelivery({ taskId, goal })`。可选的第二个参数由受信宿主直接提供，取值为 `{ kind: 'answer', answerEvidence }`，其中 `answerEvidence` 来自本次终稿实际引用的题号、规则及原件。
+
+如果项目已登记开发任务，受信宿主可以在打开客户端时设置 `includeDevelopmentTasks: true`，对已授权的变更任务执行只读 `context`。正式收尾仍由原来的 `ontowick finish <任务编号> --attempt <提交编号> --json` 完成。捕获实际命令结果后，向同一客户端传入 `{ kind: 'development', result }`。把客户端接到模型或外部应用时，只把任务编号和目标作为可调用参数。授权清单、终稿引用和开发收据均由宿主控制。
+
+主答复展示 `summary` 的非空行。`required_gap` 有内容时，把对应缺口交代在正文里。用户追查数字时，再在同一客户端调用 `deliveryDetails`，提供原任务和同一份交付回执。回执查询按当前授权和来源重验。空结果无需提示。`usage` 独立记录本地模板消耗的输入字节和实际供答复使用的输出字节，摘要生成的模型调用数和输入、输出 token 均为零。宿主将短文本加入现有答复轮产生的实际计费输入以宿主用量为准。
+
+运行上面干净项目的步骤后，可复制并运行样例。它先登记脱敏任务输入，再执行同一客户端的只读查询和正常交付。设置 `--details` 可查授权详情。
+
+```powershell
+Copy-Item examples/sdk/delivery.mjs $consumer
+node (Join-Path $consumer 'delivery.mjs') $project
+```

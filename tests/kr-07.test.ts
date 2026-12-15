@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { queryKnowledge, queryTaskEvidence } from '../src/core/query/index.ts';
+import { worktreePin } from '../src/core/knowledge/transaction.ts';
+import { readTaskContext } from '../src/core/orchestration/task-context.ts';
+import { summarizeTaskContribution } from '../src/core/orchestration/task-contribution.ts';
 import exampleKnowledge from '../examples/knowledge-reliability/knowledge.json' with { type: 'json' };
 import exampleReliability from '../examples/knowledge-reliability/reliability.json' with { type: 'json' };
 
@@ -288,13 +292,42 @@ test('KR-12 离线删除后恢复原件仍待复核，重新盘点和发布后�
   assert.equal(current().source_check.status, 'checked');
 });
 
-test('KR-12 时间跨过有效期即待复核，历史查询仍按指定时点回放', t => {
+test('KR-12 已发布覆盖的只读贡献汇总不对账落盘，时间跨过有效期后旧依据待复核', async t => {
   const p = project(t, { relation: true, clock: true });
   p.submit();
   p.knowledge(['publish-scope', 'stock']);
   const rule = exampleKnowledge.records.find(record => record.kind === 'claim')!.id;
   const baseline = p.cli(['locate', rule]);
   assert.equal(baseline.source_check.status, 'checked');
+  const taskId = 'covered-read';
+  const taskPath = '.product-docs/inputs/task-' + taskId + '.json';
+  const goal = '核对已发布的仓储源码依据';
+  p.input(taskPath, { questions: [{ id: 'confirm', text: goal, lookup: rule, purpose: 'development' }] });
+  const taskInputSha256 = createHash('sha256').update(readFileSync(join(p.root, taskPath))).digest('hex');
+  const scope = { projectId, worktreeId: await worktreePin(p.root), subject: 'fixture-reviewer',
+    sessionId: 'covered-session', taskId, taskInputSha256 };
+  const version = p.knowledge(['read']);
+  assert.equal(version.coverage_reports.length, 1);
+  const authorization = { subject: scope.subject, permissionVersion: '1', cursorKey: Buffer.alloc(32, 1),
+    records: version.records.map(({ id, revision }: { id: string; revision: number }) => ({ id, revision })),
+    taskContexts: [{ id: taskId, sha256: taskInputSha256 }], now: () => new Date('2026-12-13T12:00:00Z') };
+  const response = await readTaskContext(p.root, { taskId, goal }, authorization);
+  assert.ok('results' in response && Array.isArray(response.results) && response.results.length > 0);
+  const journal = join(p.root, '.product-docs/source-watch/events.sqlite');
+  const database = new DatabaseSync(journal);
+  database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  database.close();
+  assert.equal(existsSync(journal + '-shm'), false);
+  assert.equal(existsSync(journal + '-wal'), false);
+  const files = () => new Map(readdirSync(p.root, { recursive: true, withFileTypes: true }).map(entry => {
+    const path = join(entry.parentPath, entry.name);
+    return [path, entry.isFile() ? createHash('sha256').update(readFileSync(path)).digest('hex') : null];
+  }));
+  const before = files();
+  const contribution = await summarizeTaskContribution(p.root, { scope, goal, authorization,
+    queries: [{ id: 'published-context', scope, result: response }] });
+  assert.deepEqual(contribution.counts, { available: 1, pending: 0 });
+  assert.deepEqual(files(), before);
   p.setTime('2026-12-31T16:00:00Z');
   const expired = p.cli(['locate', rule]);
   assert.equal(expired.source_check.sequence, baseline.source_check.sequence);
