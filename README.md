@@ -86,7 +86,7 @@ ontowick doctor --json
 
 ### 从选集制作一页作品
 
-在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。样例、输入约定和登记步骤见 [OW-34 验收](docs/validation/OW-34.md)。
+在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览。带图或复用课件设计的批次需记录当前受众下的图片复核结论，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。见[制作与复核流程](skills/ontowick-produce/SKILL.md)和 [OW-34 验收](docs/validation/OW-34.md)。
 
 宿主可加载 [制作技能](skills/ontowick-produce/SKILL.md) 按岗位取用授权选集。也可以通过 `select export` 把普通材料交给自选技能。用 `produce uninstall` 停用连接层后，仍可使用知识查询、选集和通用作品登记，已经交付的文件可以继续打开。
 
