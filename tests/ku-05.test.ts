@@ -209,6 +209,7 @@ test('只读查询查证和发布状态无需取得授权写锁', async t => {
     p.knowledge('maintenance-status', p.submitted.receipt_id),
   ];
   assert.deepEqual(results.map(result => result.status), ['submitted', 'submitted', 'submitted']);
+  assert.equal(p.cli('maintenance', 'verification', 'handoff', p.submitted.receipt_id).status, 'submitted');
   assert.deepEqual(readdirSync(maintenance, { recursive: true }).sort(), before);
   assert.deepEqual(readdirSync(lock), [owner]);
 });
@@ -216,6 +217,8 @@ test('只读查询查证和发布状态无需取得授权写锁', async t => {
 test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期历史', async t => {
   const p = await setup(t);
   const delivery = () => p.cli('maintenance', 'closeout', 'status', p.batch.id).delivery;
+  const handoff = () => p.cli('maintenance', 'verification', 'handoff', p.submitted.receipt_id).evidence;
+  assert.deepEqual(handoff().publication, { status: 'unpublished', review: 'pending' });
   assert.deepEqual(delivery().submitted, [p.item.id]);
   assert.deepEqual(delivery().awaiting_review, []);
   assert.deepEqual(delivery().published, []);
@@ -223,6 +226,7 @@ test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期�
   assert.equal(p.review().status, 'candidate_submitted');
   assert.deepEqual(delivery().submitted, []);
   assert.deepEqual(delivery().awaiting_review, [p.item.id]);
+  assert.deepEqual(handoff().publication, { status: 'unpublished', review: 'awaiting_review' });
   assert.deepEqual(delivery().published, []);
   const release = p.knowledge('publish-scope', 'stock');
   assert.equal(release.status, 'published', JSON.stringify(release));
@@ -234,6 +238,7 @@ test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期�
   assert.equal(published.published[0].knowledge_revision, 2);
   assert.equal(published.published[0].publication_receipt, release.publication_receipt);
   assert.deepEqual(published.current, [release.knowledge_digest]);
+  assert.deepEqual(handoff().publication, { status: 'published', current: true, revision: 2 });
   const restart = spawnSync(process.execPath, [entry, 'hook', '--owner', 'product-docs'], { cwd: p.root, encoding: 'utf8',
     input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'after-publication', cwd: p.root }) });
   assert.equal(restart.status, 0, restart.stderr);
@@ -245,6 +250,8 @@ test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期�
   assert.deepEqual(history.current, []);
   assert.equal(history.published[0].knowledge_digest, release.knowledge_digest);
   assert.equal(history.published[0].current, false);
+  assert.equal(handoff().applicability, 'needs_recheck');
+  assert.deepEqual(handoff().publication, { status: 'published', current: false, revision: 2 });
 });
 
 test('KU-05 普通仓已提交候选仍需独立审核才能发布', async t => {
@@ -332,6 +339,9 @@ test('KU-05 关键测试缺失时提出对应待办，直接发布也被拦截',
   const blocked = p.review();
   assert.equal(blocked.code, 'MAINTENANCE_TEST_EVIDENCE_REQUIRED');
   assert.deepEqual(blocked.missing_tests, p.item.test_evidence);
+  assert.deepEqual(p.cli('maintenance', 'verification', 'handoff', p.submitted.receipt_id).evidence.publication, {
+    status: 'unpublished', review: 'blocked', code: 'MAINTENANCE_TEST_EVIDENCE_REQUIRED',
+  });
   assert.equal(p.knowledge('publish-scope', 'stock').status, 'blocked');
   assert.equal((await query(p.root)).digest, p.old.digest);
 });

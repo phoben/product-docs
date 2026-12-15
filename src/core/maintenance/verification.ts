@@ -140,6 +140,34 @@ export async function readMaintenanceCandidate(project: string, receipt: string)
   return withMaintenanceCandidate(project, receipt, 'read', ({ candidate }) => ({ status: 'submitted' as const, candidate }), true);
 }
 
+async function readMaintenanceHandoff(project: string, receipt: string) {
+  return withMaintenanceCandidate(project, receipt, 'read', async ({ candidate, sourceCurrent }) => {
+    const { readMaintenancePublicationStatus } = await import('../knowledge/investigation.ts');
+    const release = await readMaintenancePublicationStatus(project, receipt);
+    const knownUnpublished = 'receipt_id' in release && 'code' in release
+      && ['MAINTENANCE_TEST_EVIDENCE_REQUIRED', 'MAINTENANCE_SOURCE_CHANGED',
+        'MAINTENANCE_REVIEW_BLOCKED', 'action_not_allowed'].includes(release.code);
+    const publication = release.status === 'published' && 'knowledge_revision' in release
+      ? { status: 'published', current: release.current, revision: release.knowledge_revision }
+      : release.status === 'submitted' || release.status === 'awaiting_review'
+        ? { status: 'unpublished', review: release.status === 'awaiting_review' ? 'awaiting_review' : 'pending' }
+        : knownUnpublished
+          ? { status: 'unpublished', review: 'blocked', code: release.code }
+          : { status: 'unknown', ...('code' in release ? { code: release.code } : {}) };
+    const { summary, conditions, exceptions, citations, tests, pending } = candidate.result;
+    const sources = new Map<string, { path: string; before: number[]; after: number[] }>();
+    for (const citation of citations) {
+      const source = sources.get(citation.path) ?? { path: citation.path, before: [], after: [] };
+      source[citation.version].push(citation.line);
+      sources.set(citation.path, source);
+    }
+    return { status: 'submitted' as const, receipt_id: receipt, evidence: {
+      summary, conditions, exceptions, sources: [...sources.values()], test_states: tests.map(test => test.result), pending,
+      applicability: await sourceCurrent() ? 'current' : 'needs_recheck', publication,
+    } };
+  }, true);
+}
+
 type CandidateAccess = {
   candidate: MaintenanceCandidate;
   required_tests: string[];
@@ -419,6 +447,7 @@ export async function maintenanceVerificationCommand(root: string, args: string[
   if (confirmed && args[0] === 'settle' && args.length === 3) return settleRetiredVerification(root, args[1], args[2]);
   if (!confirmed && args[0] === 'status' && args.length === 3) return readMaintenanceVerification(root, args[1], args[2]);
   if (!confirmed && args[0] === 'candidate' && args.length === 2) return readMaintenanceCandidate(root, args[1]);
+  if (!confirmed && args[0] === 'handoff' && args.length === 2) return readMaintenanceHandoff(root, args[1]);
   if (!confirmed && args[0] === 'run' && args.length === 4 && (args[3] === 'codex' || args[3] === 'claude')) {
     const { nativeVerificationHost } = await import('../../adapters/hosts/verification.ts');
     return runMaintenanceVerification(root, args[1], args[2], nativeVerificationHost(args[3]));

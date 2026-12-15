@@ -107,9 +107,21 @@ test('查证只交接本范围索引，按需读取固定原件，主窗口只�
   assert.equal(stored.candidate.call.model, model);
   assert.deepEqual(stored.candidate.result.conditions, ['普通仓收货']);
   assert.deepEqual(stored.candidate.result.pending, ['未核对现场角色']);
+  const handoff = cli(root, 'maintenance', 'verification', 'handoff', outcome.receipt_id);
+  assert.equal(handoff.status, 'submitted');
+  assert.equal(handoff.evidence.summary, stored.candidate.result.summary);
+  assert.deepEqual(handoff.evidence.sources, [{ path: file, before: [1], after: [1] }]);
+  assert.equal(handoff.evidence.applicability, 'current');
+  assert.deepEqual(handoff.evidence.pending, ['未核对现场角色']);
+  assert.equal(handoff.evidence.publication.status, 'unpublished');
+  assert.doesNotMatch(JSON.stringify(handoff.evidence), /sample-thread|authorization|git_head/);
+  writeFileSync(join(root, file), 'export const limit = 12;\n');
+  assert.equal(cli(root, 'maintenance', 'verification', 'handoff', outcome.receipt_id).evidence.applicability, 'needs_recheck');
   assert.equal(cli(root, 'maintenance', 'authorization', 'status').budget.used, 1);
   assert.equal(cli(root, 'maintenance', 'authorization', 'revoke', '1', '--yes').status, 'revoked');
   assert.equal((await readMaintenanceCandidate(root, outcome.receipt_id)).code, 'authorization_revoked');
+  assert.deepEqual(cli(root, 'maintenance', 'verification', 'handoff', outcome.receipt_id),
+    { status: 'blocked', code: 'authorization_revoked' });
 });
 
 test('同一请求争用期间只有一个查证，过期接续拒绝旧持有者，重放读回同一回执', async t => {

@@ -246,12 +246,15 @@
 ontowick maintenance verification run <批次编号> <请求编号> <codex|claude> --json
 ontowick maintenance verification status <批次编号> <请求编号> --json
 ontowick maintenance verification candidate <回执编号> --json
+ontowick maintenance verification handoff <回执编号> --json
 ontowick maintenance verification settle <批次编号> <请求编号> --yes --json
 ```
 
 `run` 在同批只有一个有效租约，取得租约后使用隔离会话。交接含短任务、获准材料的项目相对路径、版本、差异、规则和测试索引。查证人读取固定原件，返回条件、例外、逐行引用、测试结果和待查项。`submitted` 向主窗口返回摘要与回执编号。同一请求重放读回原回执。`candidate` 供具备当前读取授权的审核方查阅版本 1 候选，并核对项目、工作树、批次、授权修订、固定来源及宿主调用记录。
 
 `paused` 保留原因、先前证据和剩余维护额度。接续时运行原 `run` 命令。租约过期可以接续，旧持有者的提交会被拒绝。启动一次查证占用一个本地维护单位，完成后按累计使用量结算。本地维护单位不代表服务商计费金额。请求用完预留额度时保留断点，宿主不自动替换模型。
+
+主窗口交付时用 `handoff` 读取紧凑证据。它保留按来源分组的新旧行号、条件、例外、测试状态和待查项。`applicability` 标记当前适用或需复查，`publication` 区分待审核、受阻、已发布及状态无法确认。完整测试标识可从对应 `candidate` 回查。每次读取校验当前授权，无需启动模型。
 
 撤权或授权修订变化后，用 `settle` 核对该请求的原预留。已确认结账会返回 `settled` 或 `released`，并附原预留编号和本地已用单位。正在执行或执行情况未核实会返回 `pending_review`，保留原预留。该入口只处理账本，查证和发布继续校验当前授权。见[撤权后的查证结账](知识维护授权.md#撤权后的查证结账)。
 
