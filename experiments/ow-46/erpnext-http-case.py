@@ -15,6 +15,8 @@ import frappe
 SITE = "ow46-http.test"
 AUTH = Path("ow46-http-auth.json")
 ROLES = {"采购": "Purchase User", "库存": "Stock User", "财务": "Accounts User"}
+STOCK_EXCEPTION = "OW46 Quantity Exception"
+BILLING_EXCEPTION = "OW46 Amount Exception"
 TABLES = ("Purchase Order", "Purchase Receipt", "Purchase Invoice", "Stock Ledger Entry", "GL Entry")
 NO_PROXY = build_opener(ProxyHandler({}))
 
@@ -60,21 +62,36 @@ def seed(mixed=""):
         settings = frappe.get_single("Stock Settings")
         settings.over_delivery_receipt_allowance = 10
         settings.role_allowed_to_over_deliver_receive = "Stock Manager"
+        if mixed == "exceptions":
+            for role in (STOCK_EXCEPTION, BILLING_EXCEPTION):
+                insert("Role", role_name=role, desk_access=1)
+            settings.role_allowed_to_over_deliver_receive = STOCK_EXCEPTION
+            accounts = frappe.get_single("Accounts Settings")
+            accounts.update({"over_billing_allowance": 10, "role_allowed_to_over_bill": BILLING_EXCEPTION})
+            accounts.save()
+            buying = frappe.get_single("Buying Settings")
+            buying.maintain_same_rate = 0
+            buying.save()
         settings.save()
     order = insert("Purchase Order", supplier=supplier.name, company=company.name, schedule_date=add_days(nowdate(), 1),
                    currency="USD", conversion_rate=1, items=[{"item_code": item.name, "qty": 100 if mixed else 10, "rate": 50,
                                                                "warehouse": warehouse}]).submit()
     receipt = make_purchase_receipt(order.name)
-    receipt.items[0].update({"qty": 4, "received_qty": 4})
+    quantity = 111 if mixed == "exceptions" else 4
+    receipt.items[0].update({"qty": quantity, "received_qty": quantity})
     receipt.insert()
 
     identities = {}
-    for index, (label, role) in enumerate(ROLES.items(), start=1):
+    role_sets = {label: [role] for label, role in ROLES.items()}
+    if mixed == "exceptions":
+        role_sets.update({"仅数量例外": [ROLES["库存"], ROLES["财务"], STOCK_EXCEPTION],
+                          "仅金额例外": [ROLES["库存"], ROLES["财务"], BILLING_EXCEPTION]})
+    for index, (label, assigned) in enumerate(role_sets.items(), start=1):
         user = insert("User", email=f"ow46-role-{index}@example.invalid", first_name=f"OW46 role {index}",
-                      user_type="System User", send_welcome_email=0, roles=[{"role": role}],
+                      user_type="System User", send_welcome_email=0, roles=[{"role": role} for role in assigned],
                       api_key=secrets.token_hex(16), api_secret=secrets.token_hex(24))
         roles = set(frappe.get_roles(user.name))
-        assert role in roles and roles <= {role, "All", "Desk User", "Guest"}, roles
+        assert roles - {"All", "Desk User", "Guest"} == set(assigned), roles
         identities[label] = {"user": user.name, "roles": sorted(roles),
                              "token": user.api_key + ":" + user.get_password("api_secret")}
     os.umask(0o077)
@@ -196,7 +213,7 @@ def retire():
     for identity in identities.values():
         user = frappe.get_doc("User", identity["user"])
         assert not user.enabled and not user.api_key
-    print("三个合成身份已禁用，API Key 已移除")
+    print(f"{len(identities)} 个合成身份已禁用，API Key 已移除")
     frappe.destroy()
 
 
