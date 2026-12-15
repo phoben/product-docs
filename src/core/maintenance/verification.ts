@@ -125,11 +125,10 @@ async function permits(job: Job, action: 'claim' | 'read' | 'submit') {
   return withMaintenanceAuthorization(job.root, { ...job.access, action }, () => true);
 }
 
-export async function readMaintenanceVerification(project: string, batchId: string, requestId: string, readOnly = false) {
+export async function readMaintenanceVerification(project: string, batchId: string, requestId: string) {
   const job = await lookup(project, batchId, requestId);
   if (!job) return blocked('VERIFICATION_REQUEST_NOT_FOUND');
-  const authorize = readOnly ? withReadOnlyMaintenanceAuthorization : withMaintenanceAuthorization;
-  const access = await authorize(job.root, { ...job.access, action: 'read' }, async () => {
+  const access = await withReadOnlyMaintenanceAuthorization(job.root, { ...job.access, action: 'read' }, async () => {
     const now = Date.now();
     return view(job, await readState(job), now, await hasPeerLease(job, now));
   });
@@ -137,7 +136,7 @@ export async function readMaintenanceVerification(project: string, batchId: stri
 }
 
 export async function readMaintenanceCandidate(project: string, receipt: string) {
-  return withMaintenanceCandidate(project, receipt, 'read', ({ candidate }) => ({ status: 'submitted' as const, candidate }));
+  return withMaintenanceCandidate(project, receipt, 'read', ({ candidate }) => ({ status: 'submitted' as const, candidate }), true);
 }
 
 type CandidateAccess = {

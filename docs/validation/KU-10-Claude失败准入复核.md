@@ -42,8 +42,9 @@
 对照数据 SHA-256 仍为 `b43480586bebec0d289e8826007a23d73c9a4b2b95923f1ab054f0ca2bf26231`。03 的原始事件摘要为 `a45910f158eb02b7c40cde2c2740afc14331d7cb66921f5052a2788442bd477d`，重建 stdin 的 SHA-256 为 `8c5b9d353fcdcfe73d6b638e4b20bd166602684c7f60b7af1e2138170bc46a13`。本轮脱敏离线证据保存在 `build/ku10-claude-failure-audit.json`，SHA-256 为 `0bc370e68395ee0d7e0ac4e2a8bbbfff9e9a531598135e5a8f616fef378b9a90`。
 
 ```powershell
-node scripts/inspect-ku-10-claude-cost.mjs E:/ku10-claude-cost-1cee
-$env:KU05_ENTRY = $env:KU06_ENTRY = 'E:/ku10-claude-cost-1cee/03-pair/node_modules/product-docs-workspace/dist/index.js'
+$trial = '<经授权的本机对照目录>'
+node scripts/inspect-ku-10-claude-cost.mjs $trial
+$env:KU05_ENTRY = $env:KU06_ENTRY = (Join-Path $trial '03-pair/node_modules/product-docs-workspace/dist/index.js')
 node --test --test-concurrency=3 --test-name-pattern='KU-09|审核通过后仍须有当前发布授权|收尾提示跳过' tests/ku-05.test.ts tests/ku-06.test.ts
 git diff --check
 ```

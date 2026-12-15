@@ -22,13 +22,13 @@ export async function maintenanceDelivery(root: string, batch: MaintenanceCloseo
       if (item.status === 'blocked') blocked.push(item.id);
       continue;
     }
-    const verification = await readMaintenanceVerification(root, batch.id, item.request.id, true);
+    const verification = await readMaintenanceVerification(root, batch.id, item.request.id);
     if (verification.status === 'blocked') continue;
     if (verification.status !== 'submitted') {
       processing.push(item.id);
       continue;
     }
-    const release = await readMaintenancePublicationStatus(root, verification.receipt_id, true);
+    const release = await readMaintenancePublicationStatus(root, verification.receipt_id);
     if (release.status === 'published' && 'knowledge_digest' in release) published.push(release);
     else if (release.status === 'submitted') submitted.push(item.id);
     else if (release.status === 'awaiting_review') awaiting_review.push(item.id);
@@ -59,7 +59,7 @@ export async function maintenancePresentationDisplayed(root: string, batch: Pick
 /** 启动只核对请求和正式发布记录，当前有效性由显式交付状态查询检查。 */
 export async function maintenanceRecoveryPending(root: string, batch: MaintenanceCloseoutBatch, item: MaintenanceCloseoutBatch['items'][number]) {
   if (!item.request) return true;
-  const verification = await readMaintenanceVerification(root, batch.id, item.request.id, true);
+  const verification = await readMaintenanceVerification(root, batch.id, item.request.id);
   if (verification.status === 'blocked') return false;
   if (verification.status !== 'submitted') return true;
   const release = await findMaintenanceRelease(root, { project_id: batch.project_id, worktree_id: batch.worktree_id,

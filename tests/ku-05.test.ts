@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -193,6 +193,25 @@ async function setup(t: TestContext, { missingTest = false, publish = true, disp
   };
   return { root, manual, input, cli, git, knowledge, submitted, old, payload, review, batch, item, submitDispute };
 }
+
+test('只读查询查证和发布状态无需取得授权写锁', async t => {
+  const p = await setup(t);
+  const maintenance = join(p.root, '.product-docs', 'maintenance');
+  const lock = join(maintenance, 'authorization.json.write-lock');
+  mkdirSync(lock);
+  const owner = 'owner-' + process.pid + '-00000000-0000-4000-8000-000000000000';
+  writeFileSync(join(lock, owner), '');
+  const before = readdirSync(maintenance, { recursive: true }).sort();
+
+  const results = [
+    p.cli('maintenance', 'verification', 'status', p.batch.id, p.item.request.id),
+    p.cli('maintenance', 'verification', 'candidate', p.submitted.receipt_id),
+    p.knowledge('maintenance-status', p.submitted.receipt_id),
+  ];
+  assert.deepEqual(results.map(result => result.status), ['submitted', 'submitted', 'submitted']);
+  assert.deepEqual(readdirSync(maintenance, { recursive: true }).sort(), before);
+  assert.deepEqual(readdirSync(lock), [owner]);
+});
 
 test('KU-09 收尾区分查证提交、待独立审核、正式发布及过期历史', async t => {
   const p = await setup(t);

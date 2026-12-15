@@ -43,7 +43,7 @@
 
 ## 复现与脱敏证据
 
-[逐试次脱敏数据](KU-10-Claude成本对照数据.json) 保留每个实际会话计量、判分、摘要状态、候选编号和证据摘要，SHA-256 为 `b43480586bebec0d289e8826007a23d73c9a4b2b95923f1ab054f0ca2bf26231`。原始宿主事件、固定计划和占用记录在授权本机 `E:/ku10-claude-cost-1cee`。现场 Hook 与真实仓储均待验。
+[逐试次脱敏数据](KU-10-Claude成本对照数据.json) 保留每个实际会话计量、判分、摘要状态、候选编号和证据摘要，SHA-256 为 `b43480586bebec0d289e8826007a23d73c9a4b2b95923f1ab054f0ca2bf26231`。原始宿主事件、固定计划和占用记录保存在授权本机的隔离目录。现场 Hook 与真实仓储均待验。
 
 ```powershell
 node scripts/run-ku-10-claude-cost.mjs prepare $comparisonRoot $archive $previousMainSummary $claudeExe

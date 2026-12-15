@@ -40,7 +40,7 @@ Claude Code 版本为 `2.1.346`。两边均在同一会话的成功最终回执�
 原始宿主事件经试跑入口脱敏保留在本机隔离目录。子事件 SHA-256 为 `a98793536845b87cbda68b4ab5a7dcc7e0a6ac9413785cf6139fe0270d0ac7c8`，主事件为 `27eee6909be92bc1810389b0065d05034bb046e6727fe9d5525098ff72563a3a`，正式查证回执为 `3d711466765539471ac2a1391becbd0fe065cd3aeca59913369f05dfae7ad74a`。可用只读 `inspect` 读取已完成的子回执，用本地 `main-summary.json` 读回主答复和计量。
 
 ```powershell
-$trial = 'E:/ku10-pair-1e294d8-ready'
+$trial = '<经授权的本机隔离目录>'
 $sha = '40bf9468be01cbd00e8005235afd415381af437ca4fefb9a552406707cb60f6d'
 node scripts/validate-ku-10-claude-pair.mjs $trial "$trial/product-docs-workspace-0.0.0.tgz" $sha "$trial/previous-main-summary.json" "$trial/offline-no-claude.exe" inspect
 node --test tests/ku-10-gateway.test.ts tests/ku-10.test.ts

@@ -6,15 +6,15 @@
 
 从认证诊断修复提交 `1e294d8af7629d748ba33b377268146e237aed4c` 的独立检出构建，归档 SHA-256 为 `40bf9468be01cbd00e8005235afd415381af437ca4fefb9a552406707cb60f6d`。Windows 核心门禁 57 项、已安装 KU-04 回归 29 项和离线试跑相关测试 8 项均通过。类型检查、构建和差异检查通过。
 
-归档、已安装程序和新隔离项目位于 `E:/ku10-pair-1e294d8-ready`。用相同的脱敏仓储材料和显式收尾，查证状态读回 `ready`。目录含单次授权模板，范围固定为同一完整型号 `deepseek-flash[1m]`、一个子会话、一个主会话及 180,000 tokens。正式授权文件尚未落地，没有主子会话启动标记。新预算记录引用旧审计和已消费的单次授权摘要。旧目录的预算记录、授权文件和暂停回执保留。
+归档、已安装程序和新隔离项目保存在经授权的本机隔离目录。用相同的脱敏仓储材料和显式收尾，查证状态读回 `ready`。目录含单次授权模板，范围固定为同一完整型号 `deepseek-flash[1m]`、一个子会话、一个主会话及 180,000 tokens。正式授权文件尚未落地，没有主子会话启动标记。新预算记录引用旧审计和已消费的单次授权摘要。旧目录的预算记录、授权文件和暂停回执保留。
 
 ## 新 PowerShell 里的零模型命令
 
 在选定终端执行。入口仅返回脱敏结果。
 
 ```powershell
-$entry = 'E:/Develop/orca/workspaces/wiki-docs/ontowick-ku-10/scripts/start-ku-10-claude-once.ps1'
-$trial = 'E:/ku10-pair-1e294d8-ready'
+$entry = (Resolve-Path './scripts/start-ku-10-claude-once.ps1').Path
+$trial = '<经授权的本机隔离目录>'
 & $entry -TrialDirectory $trial -Mode NativeProbe
 & $entry -TrialDirectory $trial -Mode Probe
 ```

@@ -292,13 +292,13 @@ async function create(root: string, raw: unknown, previous?: Plan) {
   return { plan, reply: { status: 'created', ...report(plan, Date.now()) } };
 }
 
-export function readMaintenancePublicationStatus(root: string, receipt: string, readOnly = false) {
+export function readMaintenancePublicationStatus(root: string, receipt: string) {
   return maintenancePublicationStatus(root, receipt, async candidate => {
     const plan = await load(root);
     const scope = plan?.scopes.find(scope => (scope.maintenance_scope ?? scope.id) === candidate.scope_id &&
       scope.result?.candidate.maintenance?.receipt_id === candidate.receipt_id);
     return !scope ? 'submitted' : plan?.paused || scope.maintenance_blocked ? 'blocked' : 'awaiting_review';
-  }, readOnly);
+  });
 }
 
 export async function investigate(root: string, args: string[], input: Input) {

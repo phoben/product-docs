@@ -80,7 +80,7 @@ export async function findMaintenanceRelease(root: string, binding: MaintenanceP
 }
 
 export async function maintenancePublicationStatus(root: string, receipt: string,
-  reviewState: (candidate: MaintenanceCandidate) => Promise<'submitted' | 'awaiting_review' | 'blocked'>, readOnly = false) {
+  reviewState: (candidate: MaintenanceCandidate) => Promise<'submitted' | 'awaiting_review' | 'blocked'>) {
   return withMaintenanceCandidate(root, receipt, 'read', async ({ candidate, required_tests, sourceCurrent }) => {
     const binding = maintenancePublication(candidate);
     const { failure, revision, report, latest } = await findMaintenanceRelease(root, binding);
@@ -107,7 +107,7 @@ export async function maintenancePublicationStatus(root: string, receipt: string
       };
     }
     return { status, ...binding, pending_checks };
-  }, readOnly);
+  }, true);
 }
 
 export function sourceChanged() {
