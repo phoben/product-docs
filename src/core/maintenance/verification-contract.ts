@@ -11,8 +11,29 @@ const verificationEfforts = ['low', 'medium', 'high', 'xhigh'] as const;
 export type VerificationEffort = typeof verificationEfforts[number];
 export const isVerificationEffort = (value: unknown): value is VerificationEffort =>
   verificationEfforts.some(effort => effort === value);
+export const verificationTokenFields = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'] as const;
+export type VerificationTokenUsage = Partial<Record<typeof verificationTokenFields[number], number>>;
+export type VerificationUsage = {
+  session_id: string;
+  observed?: VerificationTokenUsage;
+  final?: { tokens: VerificationTokenUsage; confirmed: boolean };
+};
+export function readVerificationTokens(value: unknown, complete = false): VerificationTokenUsage | undefined {
+  if (!object(value)) return;
+  const usage: VerificationTokenUsage = {};
+  const values: number[] = [];
+  for (const field of verificationTokenFields) {
+    const count = value[field];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      usage[field] = count;
+      values.push(count);
+    } else if (complete) return;
+  }
+  const total = values.reduce((sum, count) => sum + count, 0);
+  if (values.length && Number.isSafeInteger(total) && (!complete || total > 0)) return usage;
+}
 export type VerificationCall = { host: 'codex' | 'claude'; model: string; effort?: VerificationEffort;
-  session_id: string; turn_id?: string; version?: string };
+  session_id: string; turn_id?: string; version?: string; usage?: VerificationTokenUsage };
 export type VerificationHandoff = {
   goal: string; scope_id: string; model: string; effort?: VerificationEffort; materials: string[];
   baseline_versions: Record<string, string>;
@@ -21,12 +42,13 @@ export type VerificationHandoff = {
   prior_evidence?: VerificationEvidence;
 };
 export type ReadVerificationMaterial = (path: string, version: MaterialVersion) => Promise<string | undefined>;
+export type ObserveVerificationUsage = (usage: VerificationUsage) => Promise<void>;
 export type VerificationHostResult =
   | { status: 'completed' | 'checkpoint'; call: VerificationCall; output: unknown }
   | { status: 'paused'; reason: 'host_unavailable' | 'independent_context_unavailable' | 'timeout' | 'host_quota' |
       'host_failed' | 'model_mismatch' | 'effort_mismatch' | 'effort_not_allowed'; charge?: boolean };
 export type VerificationHost = (handoff: VerificationHandoff, read: ReadVerificationMaterial,
-  signal: AbortSignal) => Promise<VerificationHostResult>;
+  signal: AbortSignal, observeUsage?: ObserveVerificationUsage) => Promise<VerificationHostResult>;
 
 const text = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/u.test(value);
@@ -41,7 +63,10 @@ export function readCall(value: unknown, model: string, effort?: VerificationEff
       (value.effort !== undefined && value.effort !== (effort ?? 'low')) ||
       !text(value.session_id, 160) || (value.turn_id !== undefined && !text(value.turn_id, 160)) ||
       (value.version !== undefined && !text(value.version, 100))) return;
+  const usage = readVerificationTokens(value.usage, true);
+  if (value.usage !== undefined && !usage) return;
   return { host: value.host, model, session_id: value.session_id,
+    ...(usage ? { usage } : {}),
     ...(isVerificationEffort(value.effort) ? { effort: value.effort } : {}),
     ...(value.turn_id ? { turn_id: value.turn_id } : {}), ...(value.version ? { version: value.version } : {}) };
 }

@@ -55,3 +55,13 @@ node scripts/validate-ku-10-claude-pair.mjs $sampleRoot $archive $sha $previousS
 ```
 
 `$previousSummary` 指向上轮主查的脱敏用量收据，`inspect` 使用已经执行过试跑的目录。完整 288 试次、实际仓储及 #120 仍待集中模式验收。
+
+## KU-04 流式回执兼容补丁
+
+以 `b3f912f59e303e8ef5ca5c80db541038b7c194ed` 为基线。脱敏替身按已完成主查的顺序发出完整型号启动、基础型号消息、同一会话最终完整型号和用量。旧候选在消息处返回 `model_mismatch`，补丁接受该顺序。只有获准型号为 `deepseek-flash[1m]` 且启动回执完全一致时，才暂收消息层的 `deepseek-flash`。消息及最终回执必须匹配启动时的会话。读工具回执若省略会话字段，仍须关联本进程该会话发起的读取。提交前仍需要成功的最终回执、唯一完整获准型号和完整的 token 计数。
+
+缺最终回执时保留暂停断点。消息用量按消息编号去重并写入断点，项目仍有授权时可从 `maintenance verification status` 读回。若同次最终回执的型号或状态无法确认，保留其可读用量并标为未确认。消息用量与最终用量属于同一次尝试的两个阶段，不能相加或作为服务商计费上界。替身已覆盖基础启动型号、其他消息型号、跨会话、最终型号缺失证据或不符、混合型号和用量缺失。[Claude Agent SDK 流式事件契约](https://code.claude.com/docs/en/agent-sdk/typescript#sdkassistantmessage)
+
+冻结试跑仍限制子查证最多四轮和配置的输出上限。替身模拟轮次上限导致非成功最终回执时，保留观察到的用量并停止候选提交。真实子会话的记录只证明旧适配器在消息层提前停止，无法判断原限制下能否获得成功的最终回执。此次实际模型回合为 0。下一次真实试跑由协调者在核对上次用量上界后安排。
+
+源码相关回归 57 项、构建产物 KU-04 专项 27 项通过，均无失败或跳过。使用 `node --test --test-name-pattern 'Claude Code 暂收' tests/ku-04.test.ts` 复现流式场景。设置 `$env:KU04_ENTRY = 'dist/index.js'` 后运行 `node --test tests/ku-04.test.ts` 验证构建产物。类型检查、构建和差异检查均通过。

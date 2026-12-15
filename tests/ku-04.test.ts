@@ -260,8 +260,11 @@ async function assertCodexEffort(t: TestContext, configured?: string) {
 test('Codex 适配器启动独立线程并沿用历史 low，只响应范围内读原件', t => assertCodexEffort(t));
 test('Codex 适配器启动独立线程并沿用 medium，宿主返回不同强度时禁止启动回合', t => assertCodexEffort(t, 'medium'));
 
-test('Claude Code 只获得授权文件，回执核对实际模型和原件读取记录', async t => {
+test('Claude Code 暂收已证实的消息别名，最终回执才确认完整型号和用量', async t => {
   const model = 'deepseek-flash[1m]';
+  const session = 'claude-independent-session';
+  const observed = { input_tokens: 1625, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
+  const finalUsage = { ...observed, output_tokens: 120 };
   const { root, batchId, requestId, check } = fixture(t, ['收货'], { model });
   const script = join(root, 'claude-double.mjs');
   writeFileSync(script, `
@@ -269,10 +272,11 @@ test('Claude Code 只获得授权文件，回执核对实际模型和原件读�
     import { readFileSync, readdirSync } from 'node:fs';
     import { join } from 'node:path';
     const argv = JSON.parse(process.argv[2]);
+    const scenario = JSON.parse(process.argv[3]);
     for (const flag of ['--restricted','--safe-mode','--strict-mcp-config','--no-session-persistence']) assert.ok(argv.includes(flag));
     assert.equal(argv[argv.indexOf('--tools') + 1], 'Read');
     assert.equal(argv[argv.indexOf('--permission-mode') + 1], 'dontAsk');
-    assert.equal(argv[argv.indexOf('--model') + 1], ${JSON.stringify(model)});
+    assert.equal(argv[argv.indexOf('--model') + 1], scenario.expectedModel ?? ${JSON.stringify(model)});
     assert.ok(!argv.includes('--resume') && !argv.includes('--fallback-model'));
     assert.notEqual(process.cwd(), ${JSON.stringify(root)});
     const raw = readFileSync(0, 'utf8');
@@ -283,32 +287,85 @@ test('Claude Code 只获得授权文件，回执核对实际模型和原件读�
     const material = payload.readable_files.find(entry => entry.version === 'after');
     const selected = join(process.cwd(), material.file);
     const emit = value => console.log(JSON.stringify(value));
-    const hostModel = process.argv[3] || ${JSON.stringify(model)};
+    const requestedModel = payload.model;
+    const hostModel = scenario.initModel ?? requestedModel;
+    const session = ${JSON.stringify(session)};
     emit({ type: 'system', subtype: 'init', model: hostModel, permissionMode: 'dontAsk', cwd: process.cwd(),
-      session_id: 'claude-independent-session', tools: ['Read'], mcp_servers: [], claude_code_version: '2.1.346' });
+      session_id: session, tools: ['Read'], mcp_servers: [], claude_code_version: '2.1.346' });
     assert.equal(readFileSync(selected, 'utf8'), ${JSON.stringify(after)});
-    emit({ type: 'assistant', message: { model: hostModel, content: [{ type: 'tool_use', name: 'Read',
-      id: 'r1', input: { file_path: selected } }] } });
-    emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1', is_error: false }] } });
+    const message = { id: 'synthetic-assistant-message', model: scenario.messageModel ?? 'deepseek-flash',
+      usage: ${JSON.stringify(observed)}, content: [{ type: 'tool_use', name: 'Read', id: 'r1', input: { file_path: selected } }] };
+    emit({ type: 'assistant', session_id: scenario.messageSession ?? session, message });
+    emit({ type: 'assistant', session_id: scenario.messageSession ?? session, message: { ...message, content: [] } });
+    emit({ type: 'user', session_id: scenario.noToolSession ? undefined : scenario.toolSession ?? session,
+      message: { content: [{ type: 'tool_result', tool_use_id: scenario.toolId ?? 'r1', is_error: false }] } });
     const result = { disposition: 'candidate', result: { summary: '新规则已查证', conditions: ['普通仓'], exceptions: [],
       citations: [{ path: ${JSON.stringify(file)}, version: 'after', line: 1 }],
       tests: [{ evidence_id: ${JSON.stringify(check)}, result: 'passed' }], pending: [] } };
-    emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'claude-independent-session',
-      modelUsage: { [hostModel]: {} }, result: JSON.stringify(result) });
+    if (!scenario.noResult) emit({ type: 'result', subtype: scenario.resultType ?? 'success', is_error: !!scenario.resultType,
+      session_id: scenario.resultSession ?? session, usage: scenario.noUsage ? undefined : ${JSON.stringify(finalUsage)},
+      modelUsage: Object.fromEntries((scenario.billedModels ?? [requestedModel]).map(model => [model, {}])),
+      result: JSON.stringify(result) });
   `);
   const { spawn } = await import('node:child_process');
   const { nativeVerificationHost } = await import(rootModule('adapters/hosts/verification').href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(rootModule('core/maintenance/verification').href);
-  const host = (reported = '') => nativeVerificationHost('claude', (_host, args, options) =>
-    spawn(process.execPath, [script, JSON.stringify(args), reported], options));
-  const refused = await runMaintenanceVerification(root, batchId, requestId, host('deepseek-flash'));
-  assert.equal(refused.reason, 'model_mismatch');
+  const host = (scenario = {}) => nativeVerificationHost('claude', (_host, args, options) =>
+    spawn(process.execPath, [script, JSON.stringify(args), JSON.stringify(scenario)], options));
+  const handoff = { model, materials: [file], evidence: [check] };
+  const read = async (_path: string, version: string) => version === 'before' ? before : after;
+  await t.test('完整启动、基础消息、完整用量的脱敏顺序得到候选', async () => {
+    const result = await host()(handoff, read, AbortSignal.timeout(10000));
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    assert.equal(result.call.model, model);
+    assert.deepEqual(result.call.usage, finalUsage);
+  });
+  await t.test('工具回执省略会话字段时仍须关联同一会话已知的读取调用', async () => {
+    const confirmed = await host({ noToolSession: true })(handoff, read, AbortSignal.timeout(10000));
+    assert.equal(confirmed.status, 'completed', JSON.stringify(confirmed));
+    const unlinked = await host({ noToolSession: true, toolId: 'unlinked-read' })(handoff, read, AbortSignal.timeout(10000));
+    assert.deepEqual(unlinked, { status: 'paused', reason: 'host_failed' });
+  });
+  for (const [label, scenario, reason] of [
+    ['基础启动型号', { initModel: 'deepseek-flash' }, 'model_mismatch'],
+    ['其他消息型号', { messageModel: 'another-model' }, 'model_mismatch'],
+    ['不同完整消息型号', { messageModel: 'another-model[1m]' }, 'model_mismatch'],
+    ['跨会话消息', { messageSession: 'another-session' }, 'independent_context_unavailable'],
+    ['跨会话工具回执', { toolSession: 'another-session' }, 'independent_context_unavailable'],
+    ['跨会话最终回执', { resultSession: 'another-session' }, 'independent_context_unavailable'],
+    ['缺最终回执', { noResult: true }, 'host_failed'],
+    ['最终只报基础型号', { billedModels: ['deepseek-flash'] }, 'model_mismatch'],
+    ['最终型号不符', { billedModels: ['another-model[1m]'] }, 'model_mismatch'],
+    ['最终型号混合', { billedModels: [model, 'deepseek-flash'] }, 'model_mismatch'],
+    ['最终用量缺失', { noUsage: true }, 'host_failed'],
+    ['触及宿主轮次限制', { resultType: 'error_max_turns' }, 'host_failed'],
+  ] as const) {
+    await t.test(label, async () => {
+      const reports = [];
+      const result = await host(scenario)(handoff, read, AbortSignal.timeout(10000), async usage => { reports.push(usage); });
+      assert.equal(result.status, 'paused', JSON.stringify(result));
+      assert.equal(result.reason, reason);
+      if ('billedModels' in scenario || 'resultType' in scenario) {
+        assert.deepEqual(reports.at(-1), { session_id: session, observed, final: { tokens: finalUsage, confirmed: false } });
+      } else {
+        assert.ok(reports.every(usage => usage.final === undefined));
+      }
+    });
+  }
+  const otherModel = 'another-model[1m]';
+  const unrelated = await host({ expectedModel: otherModel, messageModel: 'another-model' })(
+    { ...handoff, model: otherModel }, read, AbortSignal.timeout(10000));
+  assert.equal(unrelated.reason, 'model_mismatch');
+  const refused = await runMaintenanceVerification(root, batchId, requestId, host({ noResult: true }));
+  assert.equal(refused.reason, 'host_failed');
   assert.equal(refused.remaining_units, 1);
+  assert.deepEqual(refused.usage, [{ attempt: 1, session_id: session, observed }]);
+  assert.deepEqual(cli(root, 'maintenance', 'verification', 'status', batchId, requestId), refused);
   const result = await runMaintenanceVerification(root, batchId, requestId, host());
   assert.equal(result.status, 'submitted', JSON.stringify(result));
   const stored = await readMaintenanceCandidate(root, result.receipt_id);
   assert.deepEqual(stored.candidate.call, { host: 'claude', model, effort: 'low',
-    session_id: 'claude-independent-session', version: '2.1.346' });
+    session_id: session, version: '2.1.346', usage: finalUsage });
 });
 
 test('已授权 medium 时要求 high 的查证不会登记派工或预留额度', t => {

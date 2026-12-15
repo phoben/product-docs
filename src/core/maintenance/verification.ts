@@ -11,8 +11,9 @@ import { canonicalProjectPath } from '../paths.ts';
 import { readRun } from '../runs.ts';
 import { finalizeMaintenanceBudget, withMaintenanceAuthorization, withReadOnlyMaintenanceAuthorization } from './authorization.ts';
 import { matchingPins, readMaintenanceCloseoutBatch } from './closeout.ts';
-import { mergeEvidence, readCall, readEvidence, type MaterialVersion, type VerificationCall, type VerificationEvidence,
-  type VerificationHandoff, type VerificationHost, type VerificationHostResult } from './verification-contract.ts';
+import { mergeEvidence, readCall, readEvidence, type MaterialVersion, type ObserveVerificationUsage, type VerificationCall,
+  type VerificationEvidence, type VerificationHandoff, type VerificationHost, type VerificationHostResult,
+  type VerificationUsage } from './verification-contract.ts';
 
 const directory = '.product-docs/maintenance/verification';
 const blocked = (code: string) => ({ status: 'blocked' as const, code });
@@ -47,6 +48,7 @@ type State = {
   version: 1; receipt_id: string; batch_id: string; request_id: string; fingerprint: string;
   worktree_id: string; used_units: number; reason?: string;
   lease?: { token: string; expires_at: number };
+  usage?: (VerificationUsage & { attempt: number })[];
   progress?: { evidence: VerificationEvidence; calls: VerificationCall[] };
   candidate?: MaintenanceCandidate; settled?: true;
 };
@@ -106,7 +108,8 @@ function view(job: Job, state?: State, now = Date.now(), batchLeased = false) {
   const remaining_units = job.reservation.units - state.used_units;
   if (state.candidate) return { status: 'paused' as const, ...ids, reason: 'settlement_pending', remaining_units };
   if (state.lease && state.lease.expires_at > now) return { status: 'in_progress' as const, ...ids, remaining_units };
-  return { status: 'paused' as const, ...ids, reason: state.lease ? 'lease_expired' : state.reason, remaining_units };
+  return { status: 'paused' as const, ...ids, reason: state.lease ? 'lease_expired' : state.reason, remaining_units,
+    ...(state.usage?.length ? { usage: state.usage } : {}) };
 }
 
 async function hasPeerLease(job: Job, now: number) {
@@ -261,7 +264,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
       state.lease = { token, expires_at: now() + (timing.leaseMs ?? timeoutMs + 30_000) };
       state.used_units++;
       await saveState(job.root, state);
-      return { token, prior: state.progress };
+      return { token, attempt: state.used_units, prior: state.progress };
     });
     return leased.status === 'allowed' ? leased.value : blocked(leased.reason);
   });
@@ -281,6 +284,15 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     opened.set(key, Math.max(opened.get(key) ?? 0, citation.line));
   }
   const signal = AbortSignal.timeout(timeoutMs);
+  const observeUsage: ObserveVerificationUsage = usage => serialize(job, async () => {
+    const state = await readState(job);
+    if (!state?.lease || state.lease.token !== claim.token || state.lease.expires_at <= now()) return;
+    const entry = { ...usage, attempt: claim.attempt };
+    const previous = state.usage?.at(-1);
+    if (previous?.attempt === claim.attempt && digest(previous) === digest(entry)) return;
+    state.usage = [...(state.usage ?? []).filter(record => record.attempt !== claim.attempt), entry];
+    await saveState(job.root, state);
+  });
   const read = async (path: string, version: MaterialVersion) => {
     if (signal.aborted || !job.access.materials.includes(path) || (version !== 'before' && version !== 'after')) return;
     return serialize(job, async () => {
@@ -298,7 +310,7 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     onTimeout = () => done({ status: 'paused', reason: 'timeout' });
     signal.addEventListener('abort', onTimeout, { once: true });
   });
-  const result = await Promise.race([Promise.resolve().then(() => host(handoff, read, signal))
+  const result = await Promise.race([Promise.resolve().then(() => host(handoff, read, signal, observeUsage))
     .catch((): VerificationHostResult => ({ status: 'paused', reason: 'host_failed' })), timeout]);
   signal.removeEventListener('abort', onTimeout);
   return serialize(job, async () => {
@@ -309,7 +321,8 @@ export async function runMaintenanceVerification(project: string, batchId: strin
     const evidence = result.status !== 'paused' && call ? readEvidence(result.output, opened, handoff.evidence) : undefined;
     if (!call || !evidence) {
       state.reason = result.status === 'paused' ? result.reason : call ? 'invalid_candidate' : 'model_mismatch';
-      if (result.status === 'paused' && !result.charge && noCharge.has(state.reason)) state.used_units--;
+      if (result.status === 'paused' && !result.charge && noCharge.has(state.reason) &&
+          !state.usage?.some(entry => entry.attempt === claim.attempt)) state.used_units--;
       await saveState(job.root, state);
       if (state.used_units >= job.reservation.units) return recoverSettlement(job, state);
       return view(job, state, now());

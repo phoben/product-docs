@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { object } from '../../schema/knowledge.ts';
-import { isVerificationEffort } from '../../core/maintenance/verification-contract.ts';
+import { isVerificationEffort, readVerificationTokens, verificationTokenFields } from '../../core/maintenance/verification-contract.ts';
 import type { MaterialVersion, ReadVerificationMaterial, VerificationCall, VerificationHandoff,
-  VerificationEffort, VerificationHost, VerificationHostResult } from '../../core/maintenance/verification-contract.ts';
+  ObserveVerificationUsage, VerificationEffort, VerificationHost, VerificationHostResult,
+  VerificationTokenUsage } from '../../core/maintenance/verification-contract.ts';
 
 type Host = VerificationCall['host'];
 type Launch = (host: Host, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
@@ -219,8 +220,19 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
   } finally { await rpc.dispose(); }
 }
 
+function observedTokens(messages: Map<string, VerificationTokenUsage>) {
+  const usage: VerificationTokenUsage = {};
+  for (const message of messages.values()) {
+    for (const field of verificationTokenFields) {
+      const count = message[field];
+      if (count !== undefined) usage[field] = (usage[field] ?? 0) + count;
+    }
+  }
+  return readVerificationTokens(usage);
+}
+
 async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal,
-  effort: VerificationEffort) {
+  effort: VerificationEffort, observeUsage?: ObserveVerificationUsage) {
   const aliases = new Map<string, { path: string; version: MaterialVersion }>();
   const materialIndex = [];
   for (const path of handoff.materials) {
@@ -242,44 +254,71 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
   let cliVersion: string | undefined;
   const requested = new Map<string, string>();
   const accessed = new Set<string>();
+  const messages = new Map<string, VerificationTokenUsage>();
   try {
     rpc.sendPrompt(JSON.stringify({ ...handoff, readable_files: materialIndex }));
     for (;;) {
       const event = await rpc.next();
       if (event.type === 'system' && event.subtype === 'init') {
         if (event.model !== handoff.model) return paused('model_mismatch');
-        if (typeof event.session_id !== 'string' || event.permissionMode !== 'dontAsk' ||
+        if (session !== undefined || typeof event.session_id !== 'string' || !event.session_id ||
+            event.session_id.length > 160 || /[\x00-\x1f\x7f]/u.test(event.session_id) || event.permissionMode !== 'dontAsk' ||
             !Array.isArray(event.tools) || !event.tools.includes('Read') || event.tools.some(tool => tool !== 'Read') ||
             !Array.isArray(event.mcp_servers) || event.mcp_servers.length || event.cwd !== cwd) {
           return paused('independent_context_unavailable', true);
         }
         session = event.session_id;
         if (typeof event.claude_code_version === 'string') cliVersion = event.claude_code_version;
+        continue;
       }
+      if (event.type !== 'assistant' && event.type !== 'user' && event.type !== 'result') continue;
+      // 用户工具回执可省略会话字段，这时只能通过本进程已绑定的工具调用编号读取结果。
+      const implicitToolSession = event.type === 'user' && event.session_id === undefined;
+      if (!session || !implicitToolSession && event.session_id !== session) return paused('independent_context_unavailable', true);
       if (event.type === 'assistant' || event.type === 'user') {
         const message = fields(event.message);
-        if (event.type === 'assistant' && message.model !== undefined && message.model !== handoff.model) return paused('model_mismatch');
+        if (event.type === 'assistant') {
+          const tokens = readVerificationTokens(message.usage);
+          if (typeof message.id === 'string' && message.id && tokens) {
+            messages.set(message.id, { ...messages.get(message.id), ...tokens });
+            const observed = observedTokens(messages);
+            if (observed) await observeUsage?.({ session_id: session, observed });
+          }
+          // 该兼容只用于此已授权型号的消息层，启动与最终用量仍按完整型号核对。
+          const knownAlias = handoff.model === 'deepseek-flash[1m]' && message.model === 'deepseek-flash';
+          if (message.model !== handoff.model && !knownAlias) return paused('model_mismatch');
+        }
         for (const item of Array.isArray(message.content) ? message.content : []) {
           if (!object(item)) continue;
-          if (item.type === 'tool_use') {
+          if (event.type === 'assistant' && item.type === 'tool_use') {
             const path = fields(item.input).file_path;
             if (item.name !== 'Read' || typeof item.id !== 'string' || typeof path !== 'string') return paused('independent_context_unavailable', true);
             const alias = [...aliases.keys()].find(file => (isAbsolute(path) ? resolve(path) : resolve(cwd, path)) === join(cwd, file));
             if (!alias) return paused('independent_context_unavailable', true);
             requested.set(item.id, alias);
           }
-          if (item.type === 'tool_result' && typeof item.tool_use_id === 'string' && !item.is_error) {
+          if (event.type === 'user' && item.type === 'tool_result' && typeof item.tool_use_id === 'string' && !item.is_error) {
             const alias = requested.get(item.tool_use_id);
             if (alias) accessed.add(alias);
           }
         }
+        continue;
       }
-      if (event.type !== 'result') continue;
-      if (event.subtype !== 'success' || event.is_error) return paused(quotaFailure(event) ? 'host_quota' : 'host_failed');
-      if (!session || session !== event.session_id) return paused('independent_context_unavailable', true);
-      const billedModels = Object.keys(fields(event.modelUsage));
-      if (billedModels.length !== 1 || billedModels[0] !== handoff.model) return paused('model_mismatch');
-      const response = output(event.result, { host: 'claude', model: billedModels[0], effort, session_id: session,
+      const successful = event.subtype === 'success' && event.is_error === false;
+      const usageByModel = fields(event.modelUsage);
+      const billedModels = Object.keys(usageByModel);
+      const approved = billedModels.length === 1 && billedModels[0] === handoff.model && object(usageByModel[handoff.model]);
+      const finalUsage = readVerificationTokens(event.usage, true);
+      const reported = finalUsage ?? readVerificationTokens(event.usage);
+      if (reported) {
+        const observed = observedTokens(messages);
+        await observeUsage?.({ session_id: session, ...(observed ? { observed } : {}),
+          final: { tokens: reported, confirmed: successful && approved && finalUsage !== undefined } });
+      }
+      if (!successful) return paused(quotaFailure(event) ? 'host_quota' : 'host_failed');
+      if (!approved) return paused('model_mismatch');
+      if (!finalUsage) return paused('host_failed');
+      const response = output(event.result, { host: 'claude', model: handoff.model, effort, session_id: session, usage: finalUsage,
         ...(cliVersion ? { version: cliVersion } : {}) });
       if (response.status === 'paused') return response;
       const citations = fields(response.output).citations;
@@ -294,7 +333,7 @@ async function claudeRun(launch: Launch, cwd: string, handoff: VerificationHando
 }
 
 export function nativeVerificationHost(host: Host, launch: Launch = launchNative): VerificationHost {
-  return async (handoff, read, signal) => {
+  return async (handoff, read, signal, observeUsage) => {
     // Claude 的长上下文后缀是型号的一部分，完整值仍原样传入 argv 和核对回执。
     const model = host === 'claude' && handoff.model.endsWith('[1m]') ? handoff.model.slice(0, -4) : handoff.model;
     if (model.trim() !== model || !/^[a-z0-9][a-z0-9.-]{0,99}$/u.test(model)) return paused('model_mismatch');
@@ -306,7 +345,7 @@ export function nativeVerificationHost(host: Host, launch: Launch = launchNative
       return paused('independent_context_unavailable');
     }
     try {
-      return await (host === 'codex' ? codexRun : claudeRun)(launch, cwd, handoff, read, signal, effort);
+      return await (host === 'codex' ? codexRun : claudeRun)(launch, cwd, handoff, read, signal, effort, observeUsage);
     } catch (error) {
       return object(error) && error.status === 'paused' ? error as Paused : paused(signal.aborted ? 'timeout' : 'host_failed');
     } finally {
