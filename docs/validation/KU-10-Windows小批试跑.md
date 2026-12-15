@@ -44,3 +44,5 @@ Claude 原生事件文件 SHA-256 为 `7959a5bbb98425fa005c51282424d30c5db620bf8
 - 协调者集成补丁后，在固定提交上执行 `npm run check`、`npm run build` 和 `npm pack`，冻结新归档及 SHA-256。Windows 与 Ubuntu 以新归档用 `node scripts/validate-candidate.mjs --archive <归档> --sha256 <新摘要>` 复验。隔离试跑使用新授权和新的查证批次。已登记的旧请求继续绑定原授权修订及原配置。
 
 本补丁验证使用合成材料和受控替身，实际模型回合为 0。源码相关回归 45 项通过。设置 `$env:KU04_ENTRY = 'dist/index.js'` 后运行 `node --test tests/ku-04.test.ts`，构建产物专项 13 项通过。类型检查、构建和差异检查通过。上文原生试跑和用量记录仍对应原归档。Codex 主会话隔离、真实双宿主子查证及计费继续待验。
+
+固定集成提交上的 [Windows 重建复验](KU-10-Windows重建复验.md) 记录了补丁进入候选后的实际子查证和中断用量。
