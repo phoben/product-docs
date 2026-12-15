@@ -158,7 +158,8 @@ async function verifyPurpose(root: string, question: Question, pin: KnowledgePin
   return results.includes('failed') ? 'failed' : results.every(item => item === 'met') ? 'met' : 'unknown';
 }
 
-export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost, declaredHost?: string) {
+export async function queryQuestions(root: string, input: Question[], pin: KnowledgePin, host?: QueryHost, declaredHost?: string,
+  strictReadOnly = false) {
   const mode = evidenceMode();
   const at = (host?.now?.() ?? new Date()).getTime();
   const needsChecks = mode && mode !== 'rollback' &&
@@ -181,7 +182,7 @@ export async function queryQuestions(root: string, input: Question[], pin: Knowl
     const allowed = host || purpose !== 'delivery';
     const result = pin && allowed
       ? await queryTaskEvidence(root, { text: lookup ?? text, purpose: accessPurpose(purpose), domain, time, locate: true },
-        { at, digest: pin.digest, rules: new Set(plan?.byRule.keys()),
+        { at, digest: pin.digest, rules: new Set(plan?.byRule.keys()), strictReadOnly,
           excludedRules: plan?.excludedRules, exclusionSources: plan?.exclusions.flatMap(item => item.evidence.map(source => source.id)),
           facts: question.checks?.conditions ?? (object(time?.conditions) ? time.conditions : undefined) }, host)
       : undefined;

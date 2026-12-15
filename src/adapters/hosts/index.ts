@@ -59,14 +59,17 @@ export function completionRules(host: HostName) {
 export function knowledgeRules(host: HostName) {
   return { path: definition(host).rules, content: [
     '## 项目任务第一步：查询已有知识',
-    '收到新目标，在会话中保留原话，为每个独立问题编号，并从各题取一个短而连续的业务词。第一项工具调用在项目根目录先试本地 `node ./node_modules/product-docs-workspace/dist/index.js context "业务词" --read-only --json`，仅在不存在时用 `ontowick context "业务词" --read-only --json`。有多题时，首条命令把全部短词一次交给本地入口，改用 `context "原始目标" "第一题短词" "第二题短词" --read-only --json`，按原问题顺序传入。先读查询结果，再列目录、打开源码或拟定方案。后续沿用此入口。无需用户说出工具名，也无需 Hook 或 MCP。',
+    '收到新目标，在会话中保留原话，为每个独立问题编号，并从各题取一个短而连续的业务词。当前任务已登记且宿主已配置授权 MCP 时，先用 `ontowick_context` 按原目标和任务编号查询，续页沿用同一连接。其他情况，第一项工具调用在项目根目录先试本地 `node ./node_modules/product-docs-workspace/dist/index.js context "业务词" --read-only --json`，仅在不存在时用 `ontowick context "业务词" --read-only --json`。有多题时，首条命令把全部短词一次交给本地入口，改用 `context "原始目标" "第一题短词" "第二题短词" --read-only --json`，按原问题顺序传入。先读查询结果，再列目录、打开源码或拟定方案。后续沿用此入口。无需用户说出工具名，也无需 Hook。',
     '先查完所有题，再按题关联回执和引用。空库也保留每题缺口。自动补查先续页和核对已确认别名，再按未决项核对入口、写入点、拒绝分支和测试。整项任务默认最多两轮：第一轮处理所有题的游标和已确认别名，结束后才打开原件；第二轮仅查有关原件。按固定版本和缺口去重，一题命中后继续其他题。游标条件变化就重新对账。到两轮、权限或预算上限，或用户叫停时，立即停在断点，保留题号、版本、仍缺依据及下一游标或原件位置。相同版本、范围和缺口接续时复用回执及剩余预算。',
     '不能写任务文件时逐题使用 `context "业务词" --read-only --json` 并在会话按题号合并。看到 more_required 时用同一词传回 `--cursor`，预算不足时保留 next_cursor 或 minimum_tokens。只有明确获准写任务时才按固定输入格式保存原目标和 questions。只读回执、缺固定版本或结构化证据时禁止签发已核验收尾。读不到原件或只能验证源码时，逐题写明限制与仍待核实的运行情况。',
     '只需在原交接中提醒已登记作品且已获本地提醒授权时，首查后的下一步是 `ontowick flow status --json`，读回原清单编号后直接运行 `ontowick flow close <编号> --artifacts --json`。收尾会检查作品影响并生成提醒，不写提醒草稿。即使首查显示待复核，也只保留源码复核待办，不认领或提交它。只展示返回的 notifications，空数组静默。只读调查使用 `ontowick impact --artifacts --json`。',
     '产品资料由 Product Docs 管理。沿引用核对适用范围、时效和冲突，同一目标复用结果。修改前按 `.product-docs/inputs/README.md` 固定写任务范围，修改后用 `ontowick finish <任务编号> --attempt <提交编号> --json` 收尾。Git 版本无法固定时，保留写任务和收尾待办。',
+    '项目已授权在收尾时维护知识时，开发前按 `.product-docs/inputs/README.md` 的「知识维护正式收尾」绑定本轮任务和固定来源。开发收尾取得 completed 后，在交付答复前用 `ontowick maintenance closeout finish <任务编号> --json` 登记派工。只集中展示本次返回的 questions，收到明确答复后登记逐项决定。附加摘要采用本次非空的 presentation.summary。宿主取得实际展示回执后，才用 `ontowick maintenance closeout acknowledge <批次编号> <展示编号> --yes` 确认。普通回复和保存无需触发。',
+    '接续上轮维护时，先完成当前任务首查，再运行 `ontowick maintenance closeout status --json`。即使 Hook 未启用，也可从 recovery_pending 找回已正式收尾但尚未登记的原任务。获准继续的会话沿用 task_id 执行原收尾命令，按当前授权和剩余额度处理。',
     '查询和构建会自动尝试安全恢复。恢复受阻时沿用已返回的依据和有效成品，继续不受影响的工作；需要用户核实接入冲突、补充权限或批准新增环境时，只说明受影响的操作及所需决定。',
     '开发任务首查和改动后都查复核状态。首查出现 RECONCILE_REQUIRED 时用已找到的入口执行 `ontowick review status --json`，不重复执行同一查询。只读会话保留复核待办，其余题照常核对。状态为 pending 且有授权时，Codex 用 `ontowick review claim codex --json`，Claude Code 用 `ontowick review claim claude --json`。只在返回本次认领的 token 时提交。核对新旧原件后，在回执指定的 input 写入 JSON（源码结论用 disposition、reason 和 runtime: null），运行 `ontowick review submit <复核编号> <令牌> --json`，复查状态一次。运行核验按 `.product-docs/inputs/README.md` 提交实际观察；环境或版本不可用时保留待办。复核收据不等同于正式采纳新知识；没有令牌、来源无法固定或恢复受阻时，继续能独立完成的工作，并保留待办。',
     '经许可登记过分题任务时，新会话沿用原编号，用本地入口执行 `review status --task-id <任务编号> --json`，只认领未查项，沿用剩余预算和已有依据。按输入指南保存断点。只有业务争议、额外权限、费用或无法恢复的外部依赖需要用户决定，等待期间继续独立项。知识候选沿用原授权，交独立审核后按正式流程采纳。',
+    '正常交付答复前，若本轮从授权 MCP 查询过已登记分题，用同一连接和原任务编号、目标调用 `ontowick_delivery_summary`。仅展示非空的 `summary`，将 `required_gap` 涉及的证据缺口写进主答复。用户要追查回执时再调用 `ontowick_delivery_details`。其他查询路径照常在主答复里交代影响判断的缺口。不要补造回执、采用数或节省估算。这个步骤不依赖 Hook。',
     '交付正式作品或受托维护已有作品时，按 `.product-docs/inputs/README.md` 的「通用制品登记」准备同批请求，先用 `ontowick artifact plan <批次> --json` 查重。仅在返回 question 时一次询问，说明会保存什么、规则变化时能提醒复核到哪里，并允许部分同意。用户决定后用 `ontowick artifact decide` 记录。交付无需等待答复，沉默不登记，临时预览跳过，提示和收据留在会话里。查看哪些作品需复核用 `ontowick impact --artifacts --json`。',
     '只有用户明确要求登记或补登某件作品，才能在计划里填 register: true。用户只说「接手维护」「正式交付」「直接处理交接」或确认业务关联时，先省略 register，让项目偏好决定。返回 manual 时继续交付，本轮不登记也不询问。',
     '## 用自然语言分流任务',

@@ -1,5 +1,6 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { digest } from '../../adapters/sources/selection.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -203,7 +204,19 @@ function alive(pid: number) {
 export const describeWatchManifests = (manifests: WatchManifest[]) => manifests.map(({ files, ...source }) => ({ ...source,
   files: files.length, manifest_sha256: digest(JSON.stringify(files.map(({ path, hash }) => ({ path, hash })))) }));
 
-export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>, changesAfter?: number, reviewSince?: number) {
+async function stableJournalStamp(path: string) {
+  const [main, wal] = await Promise.all([
+    stat(path, { bigint: true }),
+    stat(path + '-wal', { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    }),
+  ]);
+  if (wal && wal.size > 0n) throw new Error('变化日志还有未固定的 WAL 内容');
+  return [main.dev, main.ino, main.size, main.ctimeNs, main.mtimeNs].join(':');
+}
+
+export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<string>, changesAfter?: number, reviewSince?: number,
+  strictReadOnly = false) {
   let window = empty;
   let status: 'not_started' | 'listening' | 'stopped' | 'degraded' = 'not_started';
   let code: string | undefined;
@@ -225,7 +238,10 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
       if (error.code !== 'ENOENT') throw error;
     })) {
       const { DatabaseSync } = await import('node:sqlite');
-      const db = new DatabaseSync(path, { readOnly: true, timeout: 200 });
+      // SQLite 的普通只读连接也可能创建 WAL 附属文件。只读汇总只读取已写回主文件且读取期间稳定的日志。
+      const stamp = strictReadOnly ? await stableJournalStamp(path) : undefined;
+      const database = strictReadOnly ? pathToFileURL(path).href + '?immutable=1' : path;
+      const db = new DatabaseSync(database, { readOnly: true, timeout: 200 });
       try {
         db.exec('BEGIN');
         const current = readWindow(db);
@@ -257,6 +273,7 @@ export async function readSourceWatch(root: string, evidencePaths?: ReadonlySet<
               .all(reviewSince) as ReviewChange[] };
         }
       } finally { db.close(); }
+      if (stamp !== undefined && stamp !== await stableJournalStamp(path)) throw new Error('读取期间变化日志已更新');
     }
   } catch {
     status = 'degraded';

@@ -1,6 +1,7 @@
 import { Ajv } from 'ajv';
 import { queryKnowledge, queryLocalKnowledge, type QueryHost, type QueryRequest } from '../../core/query/index.ts';
 import { readTaskContext, type TaskContextRequest } from '../../core/orchestration/task-context.ts';
+import type { DeliveryTask } from '../../core/orchestration/task-delivery.ts';
 
 const string = { type: 'string', minLength: 1 };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
@@ -37,6 +38,12 @@ export const contextTool = {
   inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string, requireEvidenceMode: { const: 'strict' } }, ['taskId', 'goal']),
 };
 const validContext = ajv.compile<TaskContextRequest>(contextTool.inputSchema);
+const deliveryInput = fields({ taskId: string, goal: string }, ['taskId', 'goal']);
+const validDelivery = ajv.compile<DeliveryTask>(deliveryInput);
+const deliveryTool = (name: string, description: string) => ({ name, description,
+  annotations: { readOnlyHint: true, openWorldHint: false }, inputSchema: deliveryInput });
+export const summaryTool = deliveryTool('ontowick_delivery_summary', '正式答复前获取本连接已授权分题的一至两行贡献摘要和需交代的证据缺口。');
+export const detailsTool = deliveryTool('ontowick_delivery_details', '按需追查本连接仍获授权的贡献题目、回执编号和引用。');
 export async function queryToolResult(root: string, args: unknown, host?: QueryHost) {
   const result = !validQuery(args) ? { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供查询参数' }
     : args.role !== undefined && (!host?.roles || !Object.hasOwn(host.roles, args.role))
@@ -45,9 +52,14 @@ export async function queryToolResult(root: string, args: unknown, host?: QueryH
   return toolResult(result);
 }
 
-export async function contextToolResult(root: string, args: unknown, host?: QueryHost) {
-  return toolResult(validContext(args) ? await readTaskContext(root, args, host)
-    : { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供分题查询参数' });
+const invalidContext = { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供任务编号和目标' };
+export async function contextToolResult(root: string, args: unknown, host?: QueryHost,
+  context = (request: TaskContextRequest) => readTaskContext(root, request, host)) {
+  return toolResult(validContext(args) ? await context(args) : invalidContext);
+}
+
+export async function deliveryToolResult(args: unknown, read: (task: DeliveryTask) => Promise<object>) {
+  return toolResult(validDelivery(args) ? await read(args) : invalidContext);
 }
 
 function toolResult(result: object) {
