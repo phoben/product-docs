@@ -9,8 +9,8 @@ import { pathToFileURL } from 'node:url';
 
 const [directory, archivePath, archiveSha, previousPath, binary, mode] = process.argv.slice(2);
 assert.ok(directory && archivePath && /^[a-f0-9]{64}$/.test(archiveSha ?? '') && previousPath && binary
-  && ['prepare', 'run', 'inspect'].includes(mode) && process.platform === 'win32',
-  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|inspect');
+  && ['prepare', 'run', 'run-once', 'inspect'].includes(mode) && process.platform === 'win32',
+  '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|inspect');
 const root = resolve(directory);
 const archive = resolve(archivePath);
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -93,34 +93,37 @@ if (mode === 'prepare') {
   // 已准备的隔离目录可复用，已挂起的预算审计必须先完成。
   const auditFile = join(root, 'budget-audit.json');
   const audit = existsSync(auditFile) ? read(auditFile) : null;
-  if (audit) {
+  const separate = mode === 'run-once' ? oneTimeAuthorization(auditFile) : null;
+  if (audit && !separate) {
     assert.equal(audit.archive_sha256, archiveSha, '预算审计与当前归档不符');
     assert.ok(audit.can_start_new_trial === true
       && Number.isSafeInteger(audit.verified_remaining) && audit.verified_remaining >= childReserve + mainReserve
       && audit.verified_remaining <= cap - previous.total,
     '历史用量仍待核实，试次保持关闭');
   }
-  const priorMain = audit ? audit.occupied?.main_slots : seat.previous_main_slots;
-  const priorChild = audit ? audit.occupied?.child_slots : seat.previous_child_slots;
-  const available = audit ? audit.verified_remaining : cap - seat.previous_tokens;
-  assert.ok(Number.isSafeInteger(priorMain) && priorMain >= seat.previous_main_slots && priorMain + 1 <= 4
-    && Number.isSafeInteger(priorChild) && priorChild >= 0 && priorChild + 1 <= 2
-    && available >= childReserve + mainReserve, '已占名额和预算不足');
-  const budget = { previous_main_slots: priorMain, previous_child_slots: priorChild, verified_remaining_before_attempt: available };
-  const claudeEnv = existingClaudeRoute();
+  const available = separate ? separate.token_cap : audit ? audit.verified_remaining : cap - seat.previous_tokens;
+  const currentCap = separate ? separate.token_cap : cap;
+  const budget = separate ? { authorization_id: separate.authorization_id, independent_token_cap: available } : legacyBudget(audit, available);
+  const claudeEnv = separate ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2048' } : existingClaudeRoute();
   const pin = read(join(root, 'fixture.json'));
   assert.equal(pin.archiveSha, archiveSha);
   assert.equal(pin.cli_sha256, sha(cli));
   assert.equal(pin.current_sha256, sha(file));
   assert.equal(pin.before_sha256, hash(run('git', ['show', pin.before + ':' + source.path])));
   const auth = invoke('maintenance', 'authorization', 'status');
+  assert.equal(auth.status, 'active');
   assert.deepEqual([...auth.policy.actions].sort(), [...actions].sort());
+  assert.deepEqual(auth.policy.models, [model]);
+  assert.deepEqual(auth.policy.scopes, [{ scope_id: 'receiving', materials: [source.path] }]);
+  assert.equal(auth.budget.used, 0);
+  assert.equal(auth.budget.reserved, 1);
+  assert.equal(invoke('maintenance', 'verification', 'status', pin.batch, pin.request).status, 'ready');
   const { nativeVerificationHost } = await import(pathToFileURL(join(dist, 'adapters/hosts/verification.js')).href);
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(pathToFileURL(join(dist, 'core/maintenance/verification.js')).href);
   let tracked;
   const childHost = nativeVerificationHost('claude', (_host, args, options) => {
     assert.ok(!tracked && args.includes(model) && args.includes('--restricted') && args.includes('--safe-mode'));
-    write('child-started.json', { model, ...budget, reserve: childReserve, cap });
+    write('child-started.json', { model, ...budget, reserve: childReserve, cap: currentCap });
     tracked = capture('child', [...args, '--max-turns', '4'], options.cwd, claudeEnv);
     return tracked.child;
   });
@@ -135,6 +138,15 @@ if (mode === 'prepare') {
   } else {
     const { candidate } = await readMaintenanceCandidate(project, verification.receipt_id);
     assert.ok(candidate && candidate.call.model === model);
+    if (separate) {
+      const setup = tracked.events.find(event => event.type === 'system' && event.subtype === 'init');
+      assert.equal(candidate.call.session_id, setup.session_id);
+      for (const [key, value] of Object.entries({ input_tokens: childUsage.input, cache_read_input_tokens: childUsage.cached,
+        cache_creation_input_tokens: childUsage.cache_write, output_tokens: childUsage.output })) {
+        assert.equal(candidate.call.usage?.[key], value);
+      }
+      assert.deepEqual([...new Set(candidate.result.citations.map(citation => citation.version))].sort(), ['after', 'before']);
+    }
     const status = invoke('maintenance', 'closeout', 'status', pin.batch);
     const publication = invoke('knowledge', 'publish-scope', 'receiving');
     assert.equal(publication.status, 'blocked');
@@ -145,7 +157,7 @@ if (mode === 'prepare') {
       '根据独立查证候选给仓管员两行交付答复，包含关键条件、例外及新旧来源行号，说明候选已提交、独立审核和发布仍待处理。只用所给证据。',
       JSON.stringify({ receipt: verification.receipt_id, result: candidate.result }),
     ].join('\n');
-    write('main-started.json', { model, ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap });
+    write('main-started.json', { model, ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap: currentCap });
     const main = capture('main', ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode',
       '--strict-mcp-config', '--permission-mode', 'dontAsk', '--tools=', '--max-turns', '1', '--no-session-persistence', '--model', model],
     realpathSync(project), claudeEnv);
@@ -154,8 +166,38 @@ if (mode === 'prepare') {
     try { await main.closed; } finally { clearTimeout(timer); }
     const mainUsage = usage(main);
     write('main-summary.json', { ...mainUsage, answer: main.events.find(event => event.type === 'result')?.result });
+    if (mainUsage.complete && childUsage.total + mainUsage.total > available) process.exitCode = 1;
     console.log(JSON.stringify({ verification: verification.status, receipt: verification.receipt_id, child: childUsage, main: mainUsage }));
   }
+}
+
+function legacyBudget(audit, available) {
+  const priorMain = audit ? audit.occupied?.main_slots : seat.previous_main_slots;
+  const priorChild = audit ? audit.occupied?.child_slots : seat.previous_child_slots;
+  assert.ok(Number.isSafeInteger(priorMain) && priorMain >= seat.previous_main_slots && priorMain + 1 <= 4
+    && Number.isSafeInteger(priorChild) && priorChild >= 0 && priorChild + 1 <= 2
+    && available >= childReserve + mainReserve, '已占名额和预算不足');
+  return { previous_main_slots: priorMain, previous_child_slots: priorChild, verified_remaining_before_attempt: available };
+}
+
+function oneTimeAuthorization(auditFile) {
+  const approval = read(join(root, 'one-time-authorization.json'));
+  assert.match(approval.authorization_id, /^ctx_[a-f0-9]+$/u);
+  assert.equal(approval.archive_sha256, archiveSha);
+  assert.equal(approval.fixture_sha256, sha(join(root, 'fixture.json')));
+  assert.equal(approval.historical_audit_sha256, sha(auditFile));
+  assert.equal(approval.host, 'claude');
+  assert.equal(approval.model, model);
+  assert.equal(approval.token_cap, childReserve + mainReserve);
+  assert.equal(approval.main_slots, 1);
+  assert.equal(approval.child_slots, 1);
+  assert.equal(approval.account, 'existing_cli');
+  assert.ok(!['child-started.json', 'main-started.json', 'verification.json'].some(file => existsSync(join(root, file))),
+    '单次试跑已占用名额，停止');
+  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']) {
+    assert.ok(!Object.hasOwn(env, key), '检测到独立于现有 CLI 配置的环境覆盖');
+  }
+  return approval;
 }
 
 function existingClaudeRoute() {
@@ -190,6 +232,9 @@ function usage(tracked) {
   const setup = tracked.events.find(event => event.type === 'system' && event.subtype === 'init');
   const result = tracked.events.find(event => event.type === 'result');
   const observed = result?.usage;
+  const hostErrors = [...new Set(tracked.events
+    .filter(event => event.type === 'assistant' && event.session_id === setup?.session_id)
+    .map(event => event.error).filter(error => typeof error === 'string' && /^[a-z_]{1,64}$/u.test(error)))];
   const values = [observed?.input_tokens, observed?.cache_read_input_tokens, observed?.cache_creation_input_tokens, observed?.output_tokens];
   const billed = Object.keys(result?.modelUsage ?? {});
   // 同一模型消息可随思考和工具片段重复上报，按消息编号只保留最新可见用量。
@@ -201,12 +246,14 @@ function usage(tracked) {
       if (Number.isSafeInteger(message.usage[key])) partialValues[key] += message.usage[key];
     }
   }
-  const total = values.every(Number.isSafeInteger) ? values.reduce((a, b) => a + b, 0) : null;
+  const total = values.every(value => Number.isSafeInteger(value) && value >= 0) ? values.reduce((a, b) => a + b, 0) : null;
   const expectedTools = tracked.role === 'child' ? ['Read'] : [];
   const complete = result?.subtype === 'success' && result.is_error === false && total > 0 && billed.length === 1 && billed[0] === model
     && setup?.model === model && setup.permissionMode === 'dontAsk' && Array.isArray(setup.mcp_servers) && setup.mcp_servers.length === 0
+    && typeof setup.session_id === 'string' && result.session_id === setup.session_id
+    && Number.isSafeInteger(result.num_turns) && result.num_turns > 0 && result.num_turns <= (tracked.role === 'child' ? 4 : 1)
     && JSON.stringify(setup.tools) === JSON.stringify(expectedTools);
-  return { complete, requested_model: setup?.model, models: billed,
+  return { complete, requested_model: setup?.model, models: billed, host_errors: hostErrors,
     partial_messages: partial.size, partial_models: [...new Set([...partial.values()].map(message => message.model))],
     partial_usage: partial.size ? partialValues : null,
     elapsed_ms: tracked.began === undefined ? undefined : Math.round(performance.now() - tracked.began), turns: result?.num_turns,
