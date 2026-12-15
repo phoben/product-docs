@@ -11,7 +11,7 @@ bench_root="$rootfs/home/frappe/frappe-bench"
 site=ow46-http.test
 run="$root/ow46-run"
 scenario=${OW46_HTTP_CASE:-cancel}
-case "$scenario" in cancel|mixed|exceptions|returns|reverse) ;; *) exit 2 ;; esac
+case "$scenario" in cancel|mixed|exceptions|returns|reverse|boundaries) ;; *) exit 2 ;; esac
 [[ "$root" == "$HOME"/.local/share/ow46-http.* && "$packages" != "$root" && -x "$rootfs/usr/local/bin/python3" ]]
 test ! -e "$run" && test ! -e "$bench_root/sites/$site"
 
@@ -105,6 +105,9 @@ fi
 if [[ "$scenario" == reverse ]]; then
   cp -- "$here/erpnext-http-reverse.py" "$bench_root/sites/ow46_http_reverse.py"
 fi
+if [[ "$scenario" == boundaries ]]; then
+  cp -- "$here/erpnext-http-boundaries.py" "$bench_root/sites/ow46_http_boundaries.py"
+fi
 "${in_image[@]}" -c 'import frappe, erpnext; print(frappe.__version__, erpnext.__version__); assert (frappe.__version__, erpnext.__version__) == ("15.130.1", "15.129.0")'
 
 password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
@@ -113,7 +116,9 @@ password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   --db-root-username root --db-root-password "$password" --admin-password "$password" \
   --mariadb-user-host-login-scope 127.0.0.1 --install-app erpnext >"$run/site.log" 2>&1
 unset password
-if [[ "$scenario" != cancel ]]; then
+if [[ "$scenario" == boundaries ]]; then
+  "${in_image[@]}" ow46_http.py seed mixed
+elif [[ "$scenario" != cancel ]]; then
   "${in_image[@]}" ow46_http.py seed "$scenario"
 else
   "${in_image[@]}" ow46_http.py seed
@@ -135,5 +140,6 @@ case "$scenario" in
   exceptions) "${in_image[@]}" ow46_http_exceptions.py verify ;;
   returns) "${in_image[@]}" ow46_http_returns.py verify ;;
   reverse) "${in_image[@]}" ow46_http_reverse.py verify ;;
+  boundaries) "${in_image[@]}" ow46_http_boundaries.py verify ;;
   cancel) "${in_image[@]}" ow46_http.py verify ;;
 esac
