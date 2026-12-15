@@ -11,7 +11,7 @@ bench_root="$rootfs/home/frappe/frappe-bench"
 site=ow46-http.test
 run="$root/ow46-run"
 scenario=${OW46_HTTP_CASE:-cancel}
-case "$scenario" in cancel|mixed|exceptions|returns) ;; *) exit 2 ;; esac
+case "$scenario" in cancel|mixed|exceptions|returns|reverse) ;; *) exit 2 ;; esac
 [[ "$root" == "$HOME"/.local/share/ow46-http.* && "$packages" != "$root" && -x "$rootfs/usr/local/bin/python3" ]]
 test ! -e "$run" && test ! -e "$bench_root/sites/$site"
 
@@ -102,6 +102,9 @@ fi
 if [[ "$scenario" == returns ]]; then
   cp -- "$here/erpnext-http-returns.py" "$bench_root/sites/ow46_http_returns.py"
 fi
+if [[ "$scenario" == reverse ]]; then
+  cp -- "$here/erpnext-http-reverse.py" "$bench_root/sites/ow46_http_reverse.py"
+fi
 "${in_image[@]}" -c 'import frappe, erpnext; print(frappe.__version__, erpnext.__version__); assert (frappe.__version__, erpnext.__version__) == ("15.130.1", "15.129.0")'
 
 password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
@@ -131,5 +134,6 @@ case "$scenario" in
   mixed) "${in_image[@]}" ow46_http_mixed.py verify ;;
   exceptions) "${in_image[@]}" ow46_http_exceptions.py verify ;;
   returns) "${in_image[@]}" ow46_http_returns.py verify ;;
+  reverse) "${in_image[@]}" ow46_http_reverse.py verify ;;
   cancel) "${in_image[@]}" ow46_http.py verify ;;
 esac

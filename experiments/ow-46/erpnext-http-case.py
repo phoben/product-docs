@@ -59,7 +59,7 @@ def seed(mixed=""):
     item = insert("Item", item_code="OW46 Synthetic Item", item_group=item_group, stock_uom="Nos",
                   is_stock_item=1, over_delivery_receipt_allowance=0)
     line = {"item_code": item.name, "qty": 100 if mixed else 10, "rate": 50, "warehouse": warehouse}
-    if mixed == "returns":
+    if mixed in ("returns", "reverse"):
         if not frappe.db.exists("UOM", "OW46 Box"):
             insert("UOM", uom_name="OW46 Box", must_be_whole_number=0)
         item.append("uoms", {"uom": "OW46 Box", "conversion_factor": 12})
@@ -80,10 +80,12 @@ def seed(mixed=""):
             buying.maintain_same_rate = 0
             buying.save()
         settings.save()
+    lines = [line, line.copy()] if mixed == "reverse" else [line]
     order = insert("Purchase Order", supplier=supplier.name, company=company.name, schedule_date=add_days(nowdate(), 1),
-                   currency="USD", conversion_rate=1, items=[line]).submit()
-    receipt = make_purchase_receipt(order.name)
-    quantity = {"exceptions": 111, "returns": 1}.get(mixed, 4)
+                   currency="USD", conversion_rate=1, items=lines).submit()
+    receipt_args = {"filtered_children": [order.items[0].name]} if mixed == "reverse" else None
+    receipt = make_purchase_receipt(order.name, args=receipt_args)
+    quantity = {"exceptions": 111, "returns": 1, "reverse": 1}.get(mixed, 4)
     receipt.items[0].update({"qty": quantity, "received_qty": quantity})
     receipt.insert()
 
