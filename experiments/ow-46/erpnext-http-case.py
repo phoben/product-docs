@@ -58,6 +58,13 @@ def seed(mixed=""):
                       supplier_type="Company", default_currency="USD")
     item = insert("Item", item_code="OW46 Synthetic Item", item_group=item_group, stock_uom="Nos",
                   is_stock_item=1, over_delivery_receipt_allowance=0)
+    line = {"item_code": item.name, "qty": 100 if mixed else 10, "rate": 50, "warehouse": warehouse}
+    if mixed == "returns":
+        if not frappe.db.exists("UOM", "OW46 Box"):
+            insert("UOM", uom_name="OW46 Box", must_be_whole_number=0)
+        item.append("uoms", {"uom": "OW46 Box", "conversion_factor": 12})
+        item.save()
+        line.update({"qty": 2, "rate": 120, "uom": "OW46 Box", "conversion_factor": 12})
     if mixed:
         settings = frappe.get_single("Stock Settings")
         settings.over_delivery_receipt_allowance = 10
@@ -74,10 +81,9 @@ def seed(mixed=""):
             buying.save()
         settings.save()
     order = insert("Purchase Order", supplier=supplier.name, company=company.name, schedule_date=add_days(nowdate(), 1),
-                   currency="USD", conversion_rate=1, items=[{"item_code": item.name, "qty": 100 if mixed else 10, "rate": 50,
-                                                               "warehouse": warehouse}]).submit()
+                   currency="USD", conversion_rate=1, items=[line]).submit()
     receipt = make_purchase_receipt(order.name)
-    quantity = 111 if mixed == "exceptions" else 4
+    quantity = {"exceptions": 111, "returns": 1}.get(mixed, 4)
     receipt.items[0].update({"qty": quantity, "received_qty": quantity})
     receipt.insert()
 
