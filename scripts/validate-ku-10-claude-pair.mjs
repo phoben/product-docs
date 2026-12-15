@@ -3,14 +3,14 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 const [directory, archivePath, archiveSha, previousPath, binary, mode] = process.argv.slice(2);
 assert.ok(directory && archivePath && /^[a-f0-9]{64}$/.test(archiveSha ?? '') && previousPath && binary
-  && ['prepare', 'run', 'run-once', 'preflight-once', 'probe-gateway', 'probe-settings', 'inspect'].includes(mode) && process.platform === 'win32',
+  && ['prepare', 'run', 'run-once', 'preflight-once', 'probe-gateway', 'probe-settings', 'inspect', 'compare', 'compare-preflight'].includes(mode) && process.platform === 'win32',
   '用法：node scripts/validate-ku-10-claude-pair.mjs 隔离目录 归档 摘要 上次用量.json Claude.exe prepare|run|run-once|preflight-once|probe-gateway|probe-settings|inspect');
 const root = resolve(directory);
 const archive = resolve(archivePath);
@@ -43,8 +43,9 @@ const injected = envKeys.filter(key => transportKeys.has(key.toUpperCase()));
 const env = Object.fromEntries(envKeys.filter(key => mode === 'run' || !injected.includes(key)).map(key => [key, process.env[key]]));
 const seat = { previous_main_slots: 2, previous_child_slots: 0, previous_tokens: previous.total };
 const cap = 400_000;
-const childReserve = 120_000;
-const mainReserve = 60_000;
+const comparison = ['compare', 'compare-preflight'].includes(mode) ? comparisonCase() : null;
+const childReserve = comparison ? 100_000 : 120_000;
+const mainReserve = comparison ? 40_000 : 60_000;
 const run = (cmd, args, cwd = project) => execFileSync(cmd, args, { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
 const git = (...args) => run('git', ['-c', 'user.name=KU10 Fixture', '-c', 'user.email=fixture@example.invalid',
   '-c', 'core.autocrlf=false', ...args]).trim();
@@ -101,6 +102,7 @@ if (mode === 'probe-gateway') {
   assert.equal(item.request.model, model);
   write('fixture.json', { archiveSha, cli_sha256: sha(cli), before, before_sha256: hash(render(source.old)), current_sha256: sha(file),
     batch: closeout.batch.id, request: item.request.id });
+  write('initial-presentation.json', { presentation: closeout.presentation ?? null, questions: closeout.questions?.length ?? null });
 } else if (mode === 'inspect') {
   const raw = join(root, 'child.ndjson');
   const events = readFileSync(raw, 'utf8').trim().split(/\r?\n/u).map(line => JSON.parse(line));
@@ -114,7 +116,7 @@ if (mode === 'probe-gateway') {
   // 已准备的隔离目录可复用，已挂起的预算审计必须先完成。
   const auditFile = join(root, 'budget-audit.json');
   const audit = existsSync(auditFile) ? read(auditFile) : null;
-  const separate = ['run-once', 'preflight-once'].includes(mode) ? oneTimeAuthorization(auditFile) : null;
+  const separate = ['run-once', 'preflight-once', 'compare', 'compare-preflight'].includes(mode) ? oneTimeAuthorization(auditFile) : null;
   const settingsRoute = separate?.gateway?.source === 'existing_settings'
     ? existingClaudeRoute(separate.gateway.endpoint_sha256) : null;
   if (audit && !separate) {
@@ -147,7 +149,7 @@ if (mode === 'probe-gateway') {
     console.log(JSON.stringify(probeNativeSettings(nativeSettingsBinding(separate.settings))));
     process.exit(0);
   }
-  if (mode === 'preflight-once') {
+  if (mode === 'preflight-once' || mode === 'compare-preflight') {
     console.log(JSON.stringify({ status: 'ready', model, account: separate.account,
       ...(separate.gateway ? { gateway: separate.gateway } : {}), model_turns: 0 }));
     process.exit(0);
@@ -163,6 +165,14 @@ if (mode === 'probe-gateway') {
   const { runMaintenanceVerification, readMaintenanceCandidate } = await import(pathToFileURL(join(dist, 'core/maintenance/verification.js')).href);
   let tracked;
   const redactions = settingsRoute ? Object.values(settingsRoute) : [];
+  if (comparison?.arm === 'direct') {
+    await runMain(comparisonPrompt({
+      before: run('git', ['show', pin.before + ':' + source.path]),
+      after: readFileSync(file, 'utf8'), source: { path: source.path, before_line: 3, after_line: 3 },
+      independent_candidate: '无，此次是主窗口直接查证', test_evidence: '只有证据索引，未提供测试结果或现场实测',
+    }), claudeEnv, redactions, { ...budget, reserve: mainReserve, cap: currentCap });
+    process.exit(0);
+  }
   const childHost = nativeVerificationHost('claude', (_host, args, options) => {
     assert.ok(!tracked && args.includes(model) && args.includes('--restricted') && args.includes('--safe-mode')
       && args.includes('--strict-mcp-config') && args[args.indexOf('--tools') + 1] === 'Read' && !args.includes('--settings'));
@@ -196,22 +206,51 @@ if (mode === 'probe-gateway') {
     assert.equal(status.delivery.published_count, 0);
     write('boundary.json', { published_count: status.delivery.published_count, publish: publication,
       presentation: status.presentation ?? null });
-    const prompt = [
+    const prompt = comparison ? comparisonPrompt({ receipt: verification.receipt_id, ...candidate.result }) : [
       '根据独立查证候选给仓管员两行交付答复，包含关键条件、例外及新旧来源行号，说明候选已提交、独立审核和发布仍待处理。只用所给证据。',
       JSON.stringify({ receipt: verification.receipt_id, result: candidate.result }),
     ].join('\n');
-    write('main-started.json', { model, ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap: currentCap });
-    const main = capture('main', ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode',
-      '--strict-mcp-config', '--permission-mode', 'dontAsk', '--tools=', '--max-turns', '1', '--no-session-persistence', '--model', model],
-    realpathSync(project), claudeEnv, redactions);
-    main.child.stdin.end(prompt, 'utf8');
-    const timer = setTimeout(() => main.child.kill(), 90_000);
-    try { await main.closed; } finally { clearTimeout(timer); }
-    const mainUsage = usage(main);
-    write('main-summary.json', { ...mainUsage, answer: main.events.find(event => event.type === 'result')?.result });
+    const mainUsage = await runMain(prompt, claudeEnv, redactions,
+      { ...budget, child_tokens: childUsage.total, reserve: mainReserve, cap: currentCap });
     if (mainUsage.complete && childUsage.total + mainUsage.total > available) process.exitCode = 1;
     console.log(JSON.stringify({ verification: verification.status, receipt: verification.receipt_id, child: childUsage, main: mainUsage }));
   }
+}
+
+function comparisonCase() {
+  const planFile = join(dirname(root), 'comparison-plan.json');
+  const plan = read(planFile);
+  assert.equal(plan.archive_sha256, archiveSha);
+  assert.equal(plan.model, model);
+  assert.equal(plan.total_startup_reserve, 540_000);
+  assert.deepEqual(plan.order, ['01-direct', '02-pair', '03-pair', '04-direct', '05-direct', '06-pair']);
+  const position = plan.order.indexOf(basename(root));
+  assert.ok(position >= 0 && plan.order.slice(0, position)
+    .every(name => existsSync(join(dirname(root), name, 'comparison-complete.json'))), '必须按固定顺序执行并保留前序结果');
+  assert.ok(!existsSync(join(root, 'comparison-complete.json')), '该对照已收尾，不能重试');
+  return { arm: basename(root).endsWith('-pair') ? 'pair' : 'direct', planSha: sha(planFile), gateway: plan.gateway,
+    question: plan.question, answerRequirements: plan.answer_requirements };
+}
+
+function comparisonPrompt(evidence) {
+  return [
+    comparison.question,
+    comparison.answerRequirements,
+    JSON.stringify(evidence),
+  ].join('\n');
+}
+
+async function runMain(prompt, claudeEnv, redactions, start) {
+  write('main-started.json', { model, ...start });
+  const main = capture('main', ['--print', '--verbose', '--output-format', 'stream-json', '--restricted', '--safe-mode',
+    '--strict-mcp-config', '--permission-mode', 'dontAsk', '--tools=', '--max-turns', '1', '--no-session-persistence', '--model', model],
+  realpathSync(project), claudeEnv, redactions);
+  main.child.stdin.end(prompt, 'utf8');
+  const timer = setTimeout(() => main.child.kill(), 90_000);
+  try { await main.closed; } finally { clearTimeout(timer); }
+  const mainUsage = usage(main);
+  write('main-summary.json', { ...mainUsage, answer: main.events.find(event => event.type === 'result')?.result });
+  return mainUsage;
 }
 
 function legacyBudget(audit, available) {
@@ -231,9 +270,14 @@ function oneTimeAuthorization(auditFile) {
   assert.equal(approval.historical_audit_sha256, sha(auditFile));
   assert.equal(approval.host, 'claude');
   assert.equal(approval.model, model);
-  assert.equal(approval.token_cap, childReserve + mainReserve);
+  const childSlots = comparison?.arm === 'direct' ? 0 : 1;
+  assert.equal(approval.token_cap, childReserve * childSlots + mainReserve);
   assert.equal(approval.main_slots, 1);
-  assert.equal(approval.child_slots, 1);
+  assert.equal(approval.child_slots, childSlots);
+  if (comparison) {
+    assert.equal(approval.comparison_plan_sha256, comparison.planSha);
+    assert.deepEqual(approval.gateway, comparison.gateway);
+  }
   assert.ok(!['child-started.json', 'main-started.json', 'verification.json'].some(file => existsSync(join(root, file))),
     '单次试跑已占用名额，停止');
   if (approval.account === 'existing_cli') {
