@@ -11,7 +11,7 @@ bench_root="$rootfs/home/frappe/frappe-bench"
 site=ow46-http.test
 run="$root/ow46-run"
 scenario=${OW46_HTTP_CASE:-cancel}
-case "$scenario" in cancel|mixed|exceptions|returns|reverse|boundaries) ;; *) exit 2 ;; esac
+case "$scenario" in cancel|mixed|exceptions|returns|reverse|boundaries|precision) ;; *) exit 2 ;; esac
 [[ "$root" == "$HOME"/.local/share/ow46-http.* && "$packages" != "$root" && -x "$rootfs/usr/local/bin/python3" ]]
 test ! -e "$run" && test ! -e "$bench_root/sites/$site"
 
@@ -108,6 +108,9 @@ fi
 if [[ "$scenario" == boundaries ]]; then
   cp -- "$here/erpnext-http-boundaries.py" "$bench_root/sites/ow46_http_boundaries.py"
 fi
+if [[ "$scenario" == precision ]]; then
+  cp -- "$here/erpnext-http-precision.py" "$bench_root/sites/ow46_http_precision.py"
+fi
 "${in_image[@]}" -c 'import frappe, erpnext; print(frappe.__version__, erpnext.__version__); assert (frappe.__version__, erpnext.__version__) == ("15.130.1", "15.129.0")'
 
 password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
@@ -141,5 +144,6 @@ case "$scenario" in
   returns) "${in_image[@]}" ow46_http_returns.py verify ;;
   reverse) "${in_image[@]}" ow46_http_reverse.py verify ;;
   boundaries) "${in_image[@]}" ow46_http_boundaries.py verify ;;
+  precision) "${in_image[@]}" ow46_http_precision.py verify ;;
   cancel) "${in_image[@]}" ow46_http.py verify ;;
 esac

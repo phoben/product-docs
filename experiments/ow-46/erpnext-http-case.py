@@ -69,15 +69,19 @@ def seed(mixed=""):
         settings = frappe.get_single("Stock Settings")
         settings.over_delivery_receipt_allowance = 10
         settings.role_allowed_to_over_deliver_receive = "Stock Manager"
-        if mixed == "exceptions":
-            for role in (STOCK_EXCEPTION, BILLING_EXCEPTION):
+        if mixed in ("exceptions", "precision"):
+            exception_roles = (STOCK_EXCEPTION, BILLING_EXCEPTION) if mixed == "exceptions" else (BILLING_EXCEPTION,)
+            for role in exception_roles:
                 insert("Role", role_name=role, desk_access=1)
-            settings.role_allowed_to_over_deliver_receive = STOCK_EXCEPTION
+            if mixed == "exceptions":
+                settings.role_allowed_to_over_deliver_receive = STOCK_EXCEPTION
             accounts = frappe.get_single("Accounts Settings")
             accounts.update({"over_billing_allowance": 10, "role_allowed_to_over_bill": BILLING_EXCEPTION})
             accounts.save()
             buying = frappe.get_single("Buying Settings")
             buying.maintain_same_rate = 0
+            if mixed == "precision":
+                buying.set_landed_cost_based_on_purchase_invoice_rate = 0
             buying.save()
         settings.save()
     lines = [line, line.copy()] if mixed == "reverse" else [line]
@@ -85,7 +89,7 @@ def seed(mixed=""):
                    currency="USD", conversion_rate=1, items=lines).submit()
     receipt_args = {"filtered_children": [order.items[0].name]} if mixed == "reverse" else None
     receipt = make_purchase_receipt(order.name, args=receipt_args)
-    quantity = {"exceptions": 111, "returns": 1, "reverse": 1}.get(mixed, 4)
+    quantity = {"exceptions": 111, "returns": 1, "reverse": 1, "precision": 6}.get(mixed, 4)
     receipt.items[0].update({"qty": quantity, "received_qty": quantity})
     receipt.insert()
 
@@ -94,6 +98,8 @@ def seed(mixed=""):
     if mixed == "exceptions":
         role_sets.update({"仅数量例外": [ROLES["库存"], ROLES["财务"], STOCK_EXCEPTION],
                           "仅金额例外": [ROLES["库存"], ROLES["财务"], BILLING_EXCEPTION]})
+    if mixed == "precision":
+        role_sets["金额例外"] = [ROLES["财务"], BILLING_EXCEPTION]
     for index, (label, assigned) in enumerate(role_sets.items(), start=1):
         user = insert("User", email=f"ow46-role-{index}@example.invalid", first_name=f"OW46 role {index}",
                       user_type="System User", send_welcome_email=0, roles=[{"role": role} for role in assigned],
