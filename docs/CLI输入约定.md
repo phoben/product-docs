@@ -246,6 +246,7 @@
 ontowick maintenance verification run <批次编号> <请求编号> <codex|claude> --json
 ontowick maintenance verification status <批次编号> <请求编号> --json
 ontowick maintenance verification candidate <回执编号> --json
+ontowick maintenance verification handoff <回执编号> --json
 ontowick maintenance verification settle <批次编号> <请求编号> --yes --json
 ```
 
@@ -253,9 +254,11 @@ ontowick maintenance verification settle <批次编号> <请求编号> --yes --j
 
 `paused` 保留原因、先前证据和剩余维护额度。接续时运行原 `run` 命令。租约过期可以接续，旧持有者的提交会被拒绝。启动一次查证占用一个本地维护单位，完成后按累计使用量结算。本地维护单位不代表服务商计费金额。请求用完预留额度时保留断点，宿主不自动替换模型。
 
+主窗口交付时用 `handoff` 读取紧凑证据。它保留按来源分组的新旧行号、条件、例外、测试状态和待查项。`applicability` 标记当前适用或需复查，`publication` 区分待审核、受阻、已发布及状态无法确认。完整测试标识可从对应 `candidate` 回查。每次读取校验当前授权，无需启动模型。
+
 撤权或授权修订变化后，用 `settle` 核对该请求的原预留。已确认结账会返回 `settled` 或 `released`，并附原预留编号和本地已用单位。正在执行或执行情况未核实会返回 `pending_review`，保留原预留。该入口只处理账本，查证和发布继续校验当前授权。见[撤权后的查证结账](知识维护授权.md#撤权后的查证结账)。
 
-Codex 使用新建的临时 App Server 线程。当前配置含其他 MCP 工具或不满足隔离条件时停止派工。做宿主验收时可将 `ONTOWICK_CODEX_VERIFICATION_HOME` 设为已单独准备的 Codex 配置目录，必要时用 `ONTOWICK_CODEX_VERIFICATION_BIN` 指定原生可执行文件的绝对路径。Claude Code 使用限制模式及单独的临时工作目录，仅开放读取工具。查证人提交的是知识候选，独立审核和发布由后续流程执行。
+Codex 使用新建的临时 App Server 线程。启动前仅取本机 MCP 注册项的合法服务名，并在本次进程逐项禁用。只有列出的服务均明确禁用、线程没有可用 MCP 工具或资源、其余隔离条件均通过时才启动模型回合。未知定义、有效配置仍启用或附加指令来源均阻止启动。做宿主验收时可将 `ONTOWICK_CODEX_VERIFICATION_HOME` 设为已单独准备的 Codex 配置目录，必要时用 `ONTOWICK_CODEX_VERIFICATION_BIN` 指定原生可执行文件的绝对路径。Claude Code 使用限制模式及单独的临时工作目录，仅开放读取工具。查证人提交的是知识候选，独立审核和发布由后续流程执行。
 
 ### 独立审核与知识发布
 

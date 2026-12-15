@@ -28,6 +28,69 @@ const instructions = [
 const disabledCodexFeatures = ['shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'multi_agent', 'multi_agent_v2', 'goals'];
 const codexArgs = ['app-server', '--listen', 'stdio://', ...disabledCodexFeatures.flatMap(feature => ['--disable', feature]),
   '-c', 'web_search=disabled', '-c', 'mcp_servers={}', '-c', 'project_doc_max_bytes=0'];
+const safeServerName = /^[a-zA-Z0-9_-]{1,64}$/u;
+
+export function codexMcpNames(value: unknown) {
+  if (!Array.isArray(value) || value.length > 128) return;
+  const names = value.map(item => fields(item).name);
+  if (!names.every((name): name is string => typeof name === 'string' && safeServerName.test(name)) ||
+      new Set(names).size !== names.length) return;
+  return names;
+}
+
+export function codexMcpDisabledArgs(names: string[]) {
+  if (!names.every(name => safeServerName.test(name))) throw paused('independent_context_unavailable', false);
+  return names.flatMap(name => ['-c', `mcp_servers.${name}.enabled=false`]);
+}
+
+export function codexMcpConfigDisabled(value: unknown, names: string[]) {
+  if (value === undefined || value === null) return names.length === 0;
+  if (!object(value)) return false;
+  const config = value;
+  return Object.keys(config).length === names.length &&
+    names.every(name => Object.hasOwn(config, name) && fields(config[name]).enabled === false);
+}
+
+export function codexMcpThreadEmpty(value: unknown, names: string[]) {
+  const status = fields(value);
+  return Array.isArray(status.data) && status.nextCursor === null && status.data.every(item => {
+    const server = fields(item);
+    return typeof server.name === 'string' && names.includes(server.name) && object(server.tools) &&
+      Object.keys(server.tools).length === 0 && Array.isArray(server.resources) && server.resources.length === 0 &&
+      Array.isArray(server.resourceTemplates) && server.resourceTemplates.length === 0;
+  });
+}
+
+async function discoverCodexMcp(launch: Launch, options: SpawnOptionsWithoutStdio, signal: AbortSignal) {
+  const child = launch('codex', ['mcp', 'list', '--json'], options);
+  child.stdin.on('error', () => {});
+  child.stdin.end();
+  child.stderr.resume();
+  let output = '';
+  let overflow = false;
+  const abort = () => child.kill();
+  signal.addEventListener('abort', abort, { once: true });
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    if (overflow) return;
+    if (output.length + chunk.length > 1024 * 1024) {
+      overflow = true;
+      child.kill();
+      return;
+    }
+    output += chunk;
+  });
+  try {
+    const exit = await new Promise<number | null>(done => {
+      child.once('error', () => done(null));
+      child.once('close', done);
+      if (signal.aborted) abort();
+    });
+    if (exit !== 0 || overflow) return;
+    // 列表可能包含服务配置；只保留名称，不输出列表或错误原文。
+    return codexMcpNames(JSON.parse(output));
+  } catch { return; }
+  finally { signal.removeEventListener('abort', abort); }
+}
 
 function launchNative(host: Host, args: string[], options: SpawnOptionsWithoutStdio) {
   const executable = host === 'codex' ? process.env.ONTOWICK_CODEX_VERIFICATION_BIN : undefined;
@@ -38,8 +101,8 @@ function launchNative(host: Host, args: string[], options: SpawnOptionsWithoutSt
     return spawn(executable, args, options);
   }
   if (process.platform === 'win32') {
-    // Codex 的 npm 安装使用固定 cmd 启动器。所有 argv 都是这里的常量，任务和模型走 stdio。
-    if (host === 'codex') return spawn('cmd.exe', ['/d', '/s', '/c', 'codex ' + codexArgs.join(' ')], options);
+    // Codex 的 npm 启动器需要 cmd。动态部分仅来自已校验的裸服务名，任务和模型走 stdio。
+    if (host === 'codex') return spawn('cmd.exe', ['/d', '/s', '/c', 'codex ' + args.join(' ')], options);
     return spawn('claude.exe', args, options);
   }
   return spawn(host, args, options);
@@ -118,7 +181,10 @@ const quotaFailure = (value: unknown) => /rate.?limit|usage.?limit|quota|budget|
 
 async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandoff, read: ReadVerificationMaterial, signal: AbortSignal,
   effort: VerificationEffort) {
-  const rpc = protocol(launch('codex', codexArgs, { cwd, env: hostEnvironment('codex'), windowsHide: true }), signal);
+  const options = { cwd, env: hostEnvironment('codex'), windowsHide: true };
+  const names = await discoverCodexMcp(launch, options, signal);
+  if (!names || signal.aborted) return paused('independent_context_unavailable', false);
+  const rpc = protocol(launch('codex', [...codexArgs, ...codexMcpDisabledArgs(names)], options), signal);
   let id = 0;
   let started = false;
   async function request(method: string, params: object) {
@@ -143,7 +209,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
       capabilities: { experimentalApi: true } });
     rpc.send({ method: 'initialized' });
     const effective = fields((await request('config/read', { cwd })).config);
-    if (effective.web_search !== 'disabled' || Object.keys(fields(effective.mcp_servers)).length ||
+    if (effective.web_search !== 'disabled' || !codexMcpConfigDisabled(effective.mcp_servers, names) ||
         effective.instructions || effective.developer_instructions || effective.compact_prompt ||
         Object.keys(fields(effective.tools)).some(key => fields(effective.tools)[key] === true) ||
         disabledCodexFeatures.some(feature => fields(effective.features)[feature] !== false)) {
@@ -167,7 +233,7 @@ async function codexRun(launch: Launch, cwd: string, handoff: VerificationHandof
         !Array.isArray(thread.environments) || thread.environments.length ||
         !Array.isArray(setup.instructionSources) || setup.instructionSources.length) return paused('independent_context_unavailable', false);
     const mcp = await request('mcpServerStatus/list', { threadId: thread.id });
-    if (!Array.isArray(mcp.data) || mcp.data.length || mcp.nextCursor !== null) return paused('independent_context_unavailable', false);
+    if (!codexMcpThreadEmpty(mcp, names)) return paused('independent_context_unavailable', false);
 
     started = true;
     // 模型调用仅从这里开始。等待 turn/start 时保留先到的事件，供同一轮校验。

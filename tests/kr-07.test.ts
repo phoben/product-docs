@@ -503,6 +503,122 @@ test('KR-07 两个进程争用同一知识基线只有一个发布成功', { tim
   assert.equal(current.records.length, 4);
 });
 
+function watchPublicationBoundary(t: TestContext, root: string, mode: 'prepare' | 'commit' | 'scan') {
+  const preload = join(root, '.product-docs', `checkpoint-${mode}.mjs`);
+  // 仅暂停实际 I/O，让真实的 SQLite 对账写入 pending，发布仍走 CLI。
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { once } from 'node:events';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { DatabaseSync } from 'node:sqlite';
+    const mode = ${JSON.stringify(mode)};
+    const normalize = path => String(path).replaceAll('\\\\', '/');
+    const wait = async () => {
+      process.stdout.write('CHECKPOINT_BOUNDARY\\n');
+      process.stdin.resume();
+      await once(process.stdin, 'data');
+      process.stdin.pause();
+    };
+    let scanned = false, pending = false, reading = false;
+    const { rm, stat, link, lstat } = fs;
+    const { exec, prepare, close } = DatabaseSync.prototype;
+    DatabaseSync.prototype.exec = function (sql) {
+      const result = exec.call(this, sql);
+      if (mode === 'scan' && sql.includes("VALUES (1, 'pending')")) pending = true;
+      return result;
+    };
+    fs.lstat = async (...args) => {
+      if (pending) { pending = false; await wait(); }
+      return lstat(...args);
+    };
+    fs.rm = async (path, ...args) => {
+      const result = await rm(path, ...args);
+      if (mode === 'prepare' && normalize(path).endsWith('/source-watch/gap.json')) scanned = true;
+      return result;
+    };
+    fs.stat = async (path, ...args) => {
+      if (scanned && normalize(path).endsWith('/source-watch/events.sqlite')) {
+        scanned = false;
+        await wait();
+        reading = true;
+      }
+      return stat(path, ...args);
+    };
+    fs.link = async (from, to) => {
+      const result = await link(from, to);
+      if (mode === 'commit' && normalize(to).includes('/docs/knowledge/scope-reports/')) {
+        await wait();
+        reading = true;
+      }
+      return result;
+    };
+    const readers = new WeakSet();
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (reading && sql.includes('NULL AS manifests FROM recovery')) readers.add(this);
+      return prepare.call(this, sql);
+    };
+    DatabaseSync.prototype.close = function () {
+      close.call(this);
+      if (readers.has(this)) {
+        reading = false;
+        process.stdout.write('CHECKPOINT_READ\\n');
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  const reconcile = new URL('../src/core/sync/reconcile.ts', import.meta.url).href;
+  const args = mode === 'scan'
+    ? ['--input-type=module', '-e', `import { reconcileStoppedWatch } from ${JSON.stringify(reconcile)};
+      console.log(await reconcileStoppedWatch(process.cwd()));`]
+    : [entry, 'knowledge', 'publish-scope', 'stock', '--json'];
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, ...args], { cwd: root, stdio: 'pipe' });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const exited = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
+  const wait = async (marker: string) => {
+    while (!stdout.includes(marker)) {
+      await Promise.race([once(child.stdout, 'data'), exited.then(result => {
+        if (!result.stdout.includes(marker)) throw new Error('未到达检查点边界 ' + JSON.stringify(result));
+      })]);
+    }
+  };
+  return { wait, exited, resume: () => child.stdin.end('continue\n') };
+}
+
+for (const mode of ['prepare', 'commit'] as const) {
+  test(`KR-07 发布${mode === 'prepare' ? '准备' : '提交'}等候仅刷新检查点的并发离线对账`, { timeout: 90_000 }, async t => {
+    const p = project(t);
+    p.submit();
+    const publisher = watchPublicationBoundary(t, p.root, mode);
+    await publisher.wait('CHECKPOINT_BOUNDARY');
+    const scan = watchPublicationBoundary(t, p.root, 'scan');
+    await scan.wait('CHECKPOINT_BOUNDARY');
+    const pending = p.cli(['watch', 'status']);
+    assert.equal(pending.status, 'stopped');
+    assert.equal(pending.compensation, 'pending');
+    const database = new DatabaseSync(join(p.root, '.product-docs/source-watch/events.sqlite'), { readOnly: true });
+    const generation = database.prepare('SELECT generation FROM review_checkpoint WHERE id = 1').get()?.generation;
+    database.close();
+    assert.equal(typeof generation, 'string');
+    publisher.resume();
+    await publisher.wait('CHECKPOINT_READ');
+    scan.resume();
+    const reconciled = await scan.exited;
+    assert.equal(reconciled.code, 0, JSON.stringify(reconciled));
+    assert.equal(reconciled.stdout.trim().split('\n').at(-1), 'complete');
+    const result = await publisher.exited;
+    assert.equal(result.code, 0, JSON.stringify(result));
+    const publication = JSON.parse(result.stdout.replace(/^CHECKPOINT_.*\n/gm, ''));
+    assert.equal(publication.status, 'published');
+    assert.deepEqual(publication.source_checkpoint, { generation, sequence: pending.sequence });
+    const current = p.knowledge(['read']);
+    assert.equal(current.revision, 1);
+    assert.equal(current.coverage_reports[0].knowledge_digest, current.digest);
+  });
+}
+
 test('KR-07 离线改源、同提交换分支、复制工作树时旧报告不再生效', t => {
   const p = project(t, { gitHistory: true });
   p.submit();

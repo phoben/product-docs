@@ -1,0 +1,51 @@
+{
+  "profile_id": "ku119-cc365b7d",
+  "logged_in": false,
+  "auth_file_present": false,
+  "isolated_thread_preflight_passed": true,
+  "records": [
+    {
+      "requested_model": "gpt-6.2-sol",
+      "methods": [
+        "initialize",
+        "initialized",
+        "config/read",
+        "thread/start",
+        "mcpServerStatus/list"
+      ],
+      "thread": {
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "ephemeral": true,
+        "sandbox": "readOnly",
+        "instruction_sources": 0
+      },
+      "mcp_status_entries": 0,
+      "model_turn_intercepted": true,
+      "adapter_outcome": "paused",
+      "reason": "host_failed"
+    },
+    {
+      "requested_model": "gpt-6.1-terra",
+      "methods": [
+        "initialize",
+        "initialized",
+        "config/read",
+        "thread/start",
+        "mcpServerStatus/list"
+      ],
+      "thread": {
+        "model": "gpt-6.1-terra",
+        "effort": "medium",
+        "ephemeral": true,
+        "sandbox": "readOnly",
+        "instruction_sources": 0
+      },
+      "mcp_status_entries": 0,
+      "model_turn_intercepted": true,
+      "adapter_outcome": "paused",
+      "reason": "host_failed"
+    }
+  ],
+  "model_turns": 0
+}
