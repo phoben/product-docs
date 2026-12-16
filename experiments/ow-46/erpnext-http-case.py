@@ -231,11 +231,11 @@ def retire():
     frappe.destroy()
 
 
-def serve():
+def serve(mode="serial"):
     from frappe.app import application
     from werkzeug.serving import run_simple
 
-    run_simple("127.0.0.1", 18046, application, use_reloader=False, use_debugger=False)
+    run_simple("127.0.0.1", 18046, application, use_reloader=False, use_debugger=False, threaded=mode == "threaded")
 
 
 if __name__ == "__main__":
