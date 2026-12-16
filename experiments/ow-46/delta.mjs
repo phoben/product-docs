@@ -102,17 +102,27 @@ const publish = (revision, limit, location, withdrawn = false) => {
 publish(1, 5);
 writeFileSync(draftFile, guidance(5) + '\n' + manual + '\n');
 const before = readFileSync(draftFile);
-const changed = publish(2, 10, 'A');
-const moved = publish(3, 10, 'B');
-const replay = (at, known) => call('knowledge', 'replay', exceptionId, '--valid-at', at, '--known-at', known);
 const knownAt = '2026-12-05T12:00:00Z';
-const active = replay('2026-12-29T23:59:59Z', knownAt);
+const beforeExpiry = '2026-12-29T23:59:59Z';
+const replay = (at, known, conditions) => call('knowledge', 'replay', exceptionId, '--valid-at', at, '--known-at', known,
+  ...(conditions ? ['--conditions', JSON.stringify(conditions)] : []));
+const condition = (warehouse, supplier = '甲') => ({ warehouse, supplier, warehouse_type: 'ordinary', policy: 'allow_overage' });
+const changed = publish(2, 10, 'A');
+const addedA = replay(beforeExpiry, knownAt, condition('A'));
+assert.equal(addedA.answer, 'known');
+assert.equal(addedA.record.value.amount, '20');
+const moved = publish(3, 10, 'B');
+const removedA = replay(beforeExpiry, knownAt, condition('A'));
+const otherSupplier = replay(beforeExpiry, knownAt, condition('B', '乙'));
+assert.equal(removedA.reason, 'no_applicable_record');
+assert.equal(otherSupplier.reason, 'no_applicable_record');
+const active = replay(beforeExpiry, knownAt, condition('B'));
 const expired = replay(end, knownAt);
 assert.equal(active.answer, 'known');
 assert.equal(active.record.conditions.warehouse, 'B');
 assert.equal(expired.reason, 'no_applicable_record');
 const withdrawn = publish(4, 10, 'B', true);
-const revoked = replay('2026-12-29T23:59:59Z', knownAt);
+const revoked = replay(beforeExpiry, knownAt);
 assert.equal(revoked.reason, 'no_applicable_record');
 
 const scopeChanges = causes => [...new Set(causes.filter(cause => cause.changed === exceptionId && cause.kind === 'collection')
@@ -139,6 +149,7 @@ const comparison = [
   compare(scopeChanges(moved), ['A', 'B']), compare(scopeChanges(withdrawn), ['B']),
 ];
 console.log(JSON.stringify({ sha, snapshot: run.source.snapshot_id, candidates, callers, boundaries, comparison,
-  replay: { active: active.answer, expired: expired.reason, revoked: revoked.reason },
+  replay: { addedA: addedA.answer, removedA: removedA.reason, otherSupplier: otherSupplier.reason,
+    active: active.answer, expired: expired.reason, revoked: revoked.reason },
   humanDraftHash: hash(before), adoptedGuideHash: hash(guide), independentGuideHash: hash(independent) }, null, 2));
 assert.ok(comparison.every(row => row.omitted.length === 0 && row.unrelated.length === 0));
