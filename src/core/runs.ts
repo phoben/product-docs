@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, realpath, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { captureLocalSource, exclusionReason, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
+import { captureLocalSource, exclusionReason, recaptureLocalSource, sourceVersion, type LocalSnapshot } from '../adapters/sources/local.ts';
 import { changedManifestPaths, distinctStagedManifest, fileManifest } from '../adapters/sources/selection.ts';
 import { validatePackage, type Diagnostic } from '../schema/index.ts';
 import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from './config.ts';
@@ -283,18 +283,23 @@ export async function readRun(root: string, id: string): Promise<RunRecord> {
   record.diagnostics = [...record.diagnostics.filter(item => item.code !== 'source_content_unavailable'), ...contentDiagnostics];
   return record;
 }
-export async function inspectRun(root: string, id: string): Promise<RunRecord> {
+export async function inspectRun(root: string, id: string, options?: {
+  verifyRun?: (record: RunRecord) => void; observeSource?: (source: LocalSnapshot) => void;
+}): Promise<RunRecord> {
   const record = await readRun(root, id);
+  options?.verifyRun?.(record);
   const priorDrift = record.diagnostics.some(item => ['source_changed', 'source_unavailable'].includes(item.code));
   const changed: Diagnostic[] = [];
   const drift: NonNullable<RunRecord['source_drift']> = [];
   for (const source of record.sources) {
     // 固定 Git 对象已有独立的内容引用，移动分支或清理克隆目录不会改变输入。
     if (source.capture_mode === 'git_object' && source.rules_version === '3') continue;
+    let now: LocalSnapshot;
     try {
-      const now = source.capture_mode === 'git_object' ? await readGitSnapshot(source.root, source.commit, source.source_id, { scanRules: source.scan_rules, legacy: source.rules_version === '1' })
-        : await captureLocalSource(source.root, source.source_id, source.scan_rules
+      now = source.capture_mode === 'git_object' ? await readGitSnapshot(source.root, source.commit, source.source_id, { scanRules: source.scan_rules, legacy: source.rules_version === '1' })
+        : await recaptureLocalSource(source, source.scan_rules
           ? { scanRules: source.scan_rules } : { excludeDirectories: [record.task.known_package] });
+      if (source.kind === 'git' && now.kind !== 'git') throw new Error('无法再将固定 Git 来源识别为 Git 仓库');
       if (now.snapshot_id !== source.snapshot_id) {
         const paths = [
           ...changedManifestPaths(fileManifest(source.files), fileManifest(now.files)),
@@ -310,7 +315,9 @@ export async function inspectRun(root: string, id: string): Promise<RunRecord> {
     } catch (error) {
       drift.push({ source_id: source.source_id, changed_paths: [], coverage: 'source' });
       changed.push({ code: 'source_unavailable', file: source.root, location: source.source_id, message: `无法复查固定来源：${(error as Error).message}` });
+      continue;
     }
+    options?.observeSource?.(now);
   }
   record.source_drift = drift;
   record.diagnostics = [...changed, ...record.diagnostics.filter(item => !['source_changed', 'source_unavailable'].includes(item.code))];

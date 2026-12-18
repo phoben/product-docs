@@ -5,6 +5,12 @@ import { planCodexHooks, planClaudeHooks, removeCodexHooks, type CodexHooksConfi
 import { optionalDependencyFile, withProjectDependencyLock } from '../../dependencies/project-lock.ts';
 import { assertCheckpointSettled } from '../../core/checkpoint.ts';
 
+interface Change {
+  path: string;
+  original: string | null;
+  intended: string | null;
+}
+
 function hookInstaller(host: 'codex' | 'claude') {
   const hookPath = host === 'codex' ? '.codex/hooks.json' : '.claude/settings.json';
   const manifestPath = `.product-docs/${host}-hooks.json`;
@@ -12,7 +18,6 @@ function hookInstaller(host: 'codex' | 'claude') {
   const lockPath = `.product-docs/${host}-hooks.lock`;
   const planner = host === 'codex' ? planCodexHooks : planClaudeHooks;
   interface Manifest { schema_version: '1.0'; cli_entry: string; node_executable: string; owned: HookOwnership; created_file: boolean; created_hooks?: boolean }
-  interface Change { path: typeof hookPath | typeof manifestPath; original: string | null; intended: string | null }
   interface Journal { schema_version: '1.0'; id: string; status: 'prepared' | 'committed'; operation: 'install' | 'remove'; changes: Change[] }
   async function rootDirectory(project: string) {
     const root = resolve(project);

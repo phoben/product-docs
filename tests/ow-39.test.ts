@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { reviewImages } from './helpers/image-review.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -127,6 +128,7 @@ test('项目选集交付只用获得授权的截图和角色，发布前复核�
   writeFileSync(grants, '{"grants":[]}');
   assert.equal(command('produce', 'publish', 'work').code, 'INPUT_CHANGED');
   writeFileSync(grants, original);
+  reviewImages(project, 'work', preview);
   const published = command('produce', 'publish', 'work');
   assert.equal(published.status, 'completed', JSON.stringify(published));
   const receipt = command('artifact', 'decide', 'work', 'approve', 'work').items[0].receipt;

@@ -2,6 +2,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { queryKnowledge, type QueryHost, type QueryRequest } from './core/query/index.ts';
 import { readTaskContext, type TaskContextRequest } from './core/orchestration/task-context.ts';
+import { createDeliverySession, type DeliveryTask, type DeliveryReceipt } from './core/orchestration/task-delivery.ts';
+import { validAnswerEvidence } from './core/orchestration/task-adoption.ts';
+export type { DeliveryTask, DeliveryReceipt } from './core/orchestration/task-delivery.ts';
 export { evidenceCapabilities } from './core/orchestration/evidence-mode.ts';
 import { digest, object } from './schema/knowledge.ts';
 
@@ -9,7 +12,7 @@ export type QueryAuthorization = QueryHost;
 export type SdkQueryRequest = Omit<QueryRequest, 'impactFrom'>;
 export type SdkContextRequest = TaskContextRequest;
 export type OpenQueryOptions = { root: string; authorization: QueryAuthorization;
-  refreshAuthorization?: () => QueryAuthorization | Promise<QueryAuthorization> };
+  refreshAuthorization?: () => QueryAuthorization | Promise<QueryAuthorization>; includeDevelopmentTasks?: boolean };
 
 const requestFields = {
   text: true, domain: true, kind: true, locate: true, overview: true, revision: true, time: true,
@@ -34,11 +37,26 @@ type CoreQueryResult = Awaited<ReturnType<typeof queryKnowledge>> & { status: 'c
 type ClientError = ReturnType<typeof invalidRequest | typeof scopeChanged | typeof closed | typeof accessChanged>;
 export type SdkQueryResult = CoreQueryResult | ClientError;
 export type SdkContextResult = Awaited<ReturnType<typeof readTaskContext>> | ClientError;
+type DeliverySession = ReturnType<typeof createDeliverySession>;
+export type SdkDeliveryResult = Awaited<ReturnType<DeliverySession['prepare']>> | ClientError;
+export type SdkDeliveryDetails = Awaited<ReturnType<DeliverySession['details']>> | ClientError;
 export type QueryClient = {
   query(request: SdkQueryRequest): Promise<SdkQueryResult>;
   context(request: SdkContextRequest): Promise<SdkContextResult>;
+  prepareDelivery(task: DeliveryTask, receipt?: DeliveryReceipt): Promise<SdkDeliveryResult>;
+  deliveryDetails(task: DeliveryTask, receipt?: DeliveryReceipt): Promise<SdkDeliveryDetails>;
   close(): Promise<void>;
 };
+
+function deliveryInput(task: DeliveryTask, receipt?: DeliveryReceipt) {
+  if (!object(task) || Object.keys(task).some(key => key !== 'taskId' && key !== 'goal') ||
+      typeof task.taskId !== 'string' || typeof task.goal !== 'string') return;
+  if (receipt !== undefined && (!object(receipt) || !(receipt.kind === 'answer' &&
+      Object.keys(receipt).every(key => key === 'kind' || key === 'answerEvidence') && validAnswerEvidence(receipt.answerEvidence) ||
+      receipt.kind === 'development' && Object.keys(receipt).every(key => key === 'kind' || key === 'result') && object(receipt.result)))) return;
+  try { return { task: { taskId: task.taskId, goal: task.goal }, receipt: structuredClone(receipt) }; }
+  catch { return; }
+}
 
 function cloneAuthorization(authorization: QueryAuthorization) {
   if (!authorization || typeof authorization.subject !== 'string' || !authorization.subject.trim() ||
@@ -53,13 +71,14 @@ function cloneAuthorization(authorization: QueryAuthorization) {
 }
 
 export async function openQuery(options: OpenQueryOptions): Promise<QueryClient> {
-  const { root, authorization, refreshAuthorization } = options ?? {};
+  const { root, authorization, refreshAuthorization, includeDevelopmentTasks } = options ?? {};
   const host = cloneAuthorization(authorization);
   const directory = typeof root === 'string' && isAbsolute(root) ? await realpath(root).catch(() => undefined) : undefined;
   const project = directory ? await lstat(directory, { bigint: true }).catch(() => undefined) : undefined;
   if (!directory || !project?.isDirectory()) {
     throw Object.assign(new Error('请指定可访问的项目绝对目录'), { code: 'INVALID_QUERY_ROOT' });
   }
+  const delivery = createDeliverySession(directory, includeDevelopmentTasks === true);
   const sameDirectory = async () => {
     const current = await lstat(directory, { bigint: true }).catch(() => undefined);
     return current?.isDirectory() && current.dev === project.dev && current.ino === project.ino;
@@ -112,14 +131,28 @@ export async function openQuery(options: OpenQueryOptions): Promise<QueryClient>
     async context(request: SdkContextRequest) {
       if (closing) return closed();
       if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'format', 'requireEvidenceMode'].includes(key)) ||
-          typeof request.taskId !== 'string' || typeof request.goal !== 'string' ||
-          request.format !== undefined && request.format !== 'conclusions') return invalidRequest();
+          typeof request.taskId !== 'string' || typeof request.goal !== 'string' || request.format !== undefined && request.format !== 'conclusions') return invalidRequest();
       const { taskId, goal, maxTokens, cursor, format, requireEvidenceMode } = request;
-      return tracked(current => readTaskContext(directory, { taskId, goal, maxTokens, cursor, format, requireEvidenceMode }, current));
+      const result = await tracked(current => delivery.context({ taskId, goal, maxTokens, cursor, format, requireEvidenceMode }, current));
+      if (!('result' in result)) return result;
+      if (result.receipt) delivery.record({ taskId, goal }, result.receipt);
+      return result.result;
+    },
+    async prepareDelivery(task, receipt) {
+      if (closing) return closed();
+      const input = deliveryInput(task, receipt);
+      if (!input) return invalidRequest();
+      return tracked(current => delivery.prepare(input.task, current, input.receipt));
+    },
+    async deliveryDetails(task, receipt) {
+      if (closing) return closed();
+      const input = deliveryInput(task, receipt);
+      if (!input) return invalidRequest();
+      return tracked(current => delivery.details(input.task, current, input.receipt));
     },
     close() {
       // 共享查询按次关闭索引。等待已接收的请求完成后再清除本会话的密钥副本。
-      closing ??= Promise.allSettled(pending).then(() => { host.cursorKey.fill(0); });
+      closing ??= Promise.allSettled(pending).then(() => { delivery.clear(); host.cursorKey.fill(0); });
       return closing;
     },
   };

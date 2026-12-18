@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { reviewImages } from './helpers/image-review.ts';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,6 +94,7 @@ test('从固定版本岗位选集交付 Markdown，登记实际章节并在恢�
     assert.equal(run('produce', 'publish', 'receiving').code, 'INPUT_CHANGED');
   }
   writeFileSync(selectionPath, selection);
+  reviewImages(project, 'receiving', preview);
   const published = run('produce', 'publish', 'receiving');
   assert.equal(published.status, 'completed', JSON.stringify(published));
   const markdown = readFileSync(join(project, published.entry), 'utf8');

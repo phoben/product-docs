@@ -44,6 +44,8 @@
 | knowledge submit 范围 令牌 | 认领回执的 result_input | 该认领专用的调查候选 |
 | knowledge pause / knowledge resume / knowledge investigation [范围] | 无 | 暂停、接续当前计划或查阅调查记录 |
 | knowledge publish 编号 / knowledge recover 编号 resume 或 discard | 无 | 使用本工作树已评审的候选日志 |
+| knowledge review-maintenance 范围 查证回执 --yes | maintenance-scope-review.json | 项目可信审核人确认固定的独立范围审核输入 |
+| knowledge maintenance-status 查证回执 | 无 | 按当前读取授权查维护、审核和发布状态 |
 | knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | migrate plan | 无 | 只读盘点 1.0 项目，列出可沿用的编号、原文件摘要与待复核项 |
 | event | event.json | 已计算的轻量事件，不在回调内重新分析来源 |
@@ -212,6 +214,70 @@
 5. 原任务明确允许提交知识建议时，在初次登记的 `mode: "change"` 任务输入中用 `supplement_authorization` 引用授权出处。可提交 `disposition: "candidate"`。独立复核人核对原件后，从另一个宿主角色执行 `review accept <缺口> <候选回执摘要> <codex|claude> --task-id <任务编号> --yes --json`。宿主名是本地审计标记，独立复核由执行人落实。候选获准交给现有调查审核，例如使用 `knowledge retry` 补齐对应问题，再按独立审核和发布流程采纳。
 
 补查收据记录宿主的核对结果和断点。实际规则、运行证据及成品交付仍分别按查询、收尾和发布的各自条件核验。缺少其中任何一项时，在结论中保留对应待办。
+
+## 知识维护正式收尾
+
+开发开始前，确认项目启用了收尾维护并允许读取相关材料。先运行 `run create --json` 固定当前来源，再用 `context <目标> --task-id <任务编号>` 固定开发任务。这样来源登记产生的文件也在开发检查的起始版本内。将以下请求保存到 `.product-docs/inputs/maintenance-closeout.json`，运行 `maintenance closeout prepare <任务编号> --json`。每轮使用自己的任务编号和来源任务。
+
+```json
+{
+  "project_id": "warehouse",
+  "run_id": "run_00000000-0000-4000-8000-000000000001",
+  "model": "demo/economy",
+  "items": [
+    { "scope_id": "普通仓收货", "paths": ["receiving/guard.ts"], "units": 2 }
+  ]
+}
+```
+
+`project_id` 使用项目知识库的编号。`paths` 共同覆盖开发任务固定的文件。派工时逐项核对获准的范围、模型和项目相对路径。使用业务规则核验时，将会提交给查证人的测试文件也纳入该范围的可读材料。`units` 使用项目维护额度单位。需要用户决定的项可附 `decision_prompt`，说明这一项为什么需要用户确认。缺少有效授权时沿用「待复核」。
+
+代码和验证完成后，先用 `finish <任务编号> --attempt <提交编号> --json` 取得 `completed` 收据，再于交付答复前运行 `maintenance closeout finish <任务编号> --json`。没有有效变化时返回 `quiet`。正常派工项成为 `processing`。遇到缺证、对账缺口、越权或额度不足时查看对应项的 `reason`，独立项照常处理。
+
+已核对为无业务影响的整理，可写入 `.product-docs/inputs/maintenance-closeout-review.json` 的 `no_business_impact` 数组。每项包含对账返回的 `source_id`、当前 `source_version` 和来源内相对 `path`。确认只对该版本生效。
+
+同一批仅首次返回一组 `questions`。逐项展示选项的后果，拿到明确答复后把 `{ "answers": { "<项编号>": "allow" } }` 写入 `.product-docs/inputs/maintenance-decisions.json`，再运行 `maintenance closeout decide <批次编号> --yes --json`。每个询问项都用 `allow`、`deny` 或 `defer` 记录。无答复时保留待审核。
+
+`finish` 和 `decide` 在首次生成短摘要时返回 `presentation.summary`。同一批次后续收尾返回空的摘要。宿主拿到实际展示回执后，用 `maintenance closeout acknowledge <批次编号> <presentation.id> --yes --json` 确认展示。只有生成回执时，展示状态保持 `generated`。重启时，Hook 重新核对当前工作树、授权和发布状态，同一待办批次最多提醒一次。项目设置 `delivery_summary: "off"` 时关闭摘要和这类提醒，只读授权也不会生成或确认展示记录。
+
+用 `maintenance closeout status [批次编号] --json` 查看本工作树的历史批次。指定批次时，`delivery.submitted` 表示独立查证已提交，`delivery.awaiting_review` 表示已登记范围候选、待独立审核。待用户决定的事项在 `delivery.awaiting_decision`。正式发布后，`delivery.published` 保留范围、发布回执和知识修订，`delivery.published_count` 按修订计数。`delivery.current` 只列出当前仍有效的已发布修订摘要。要回看其中一条历史结论，可沿发布回执取得修订号，再用 `locate <记录编号> --revision <知识修订号> --json` 查阅当时的结论。
+
+## 知识维护独立查证
+
+从正式收尾的 `processing` 项取得批次编号和 `request.id`。宿主在同一项目工作树使用下列命令，查证沿用项目已批准的准确模型。
+
+```powershell
+ontowick maintenance verification run <批次编号> <请求编号> <codex|claude> --json
+ontowick maintenance verification status <批次编号> <请求编号> --json
+ontowick maintenance verification candidate <回执编号> --json
+ontowick maintenance verification handoff <回执编号> --json
+ontowick maintenance verification settle <批次编号> <请求编号> --yes --json
+```
+
+`run` 在同批只有一个有效租约，取得租约后使用隔离会话。交接含短任务、获准材料的项目相对路径、版本、差异、规则和测试索引。查证人读取固定原件，返回条件、例外、逐行引用、测试结果和待查项。`submitted` 向主窗口返回摘要与回执编号。同一请求重放读回原回执。`candidate` 供具备当前读取授权的审核方查阅版本 1 候选，并核对项目、工作树、批次、授权修订、固定来源及宿主调用记录。
+
+`paused` 保留原因、先前证据和剩余维护额度。接续时运行原 `run` 命令。租约过期可以接续，旧持有者的提交会被拒绝。启动一次查证占用一个本地维护单位，完成后按累计使用量结算。本地维护单位不代表服务商计费金额。请求用完预留额度时保留断点，宿主不自动替换模型。
+
+主窗口交付时用 `handoff` 读取紧凑证据。它保留按来源分组的新旧行号、条件、例外、测试状态和待查项。`applicability` 标记当前适用或需复查，`publication` 区分待审核、受阻、已发布及状态无法确认。完整测试标识可从对应 `candidate` 回查。每次读取校验当前授权，无需启动模型。
+
+撤权或授权修订变化后，用 `settle` 核对该请求的原预留。已确认结账会返回 `settled` 或 `released`，并附原预留编号和本地已用单位。正在执行或执行情况未核实会返回 `pending_review`，保留原预留。该入口只处理账本，查证和发布继续校验当前授权。见[撤权后的查证结账](知识维护授权.md#撤权后的查证结账)。
+
+Codex 使用新建的临时 App Server 线程。启动前仅取本机 MCP 注册项的合法服务名，并在本次进程逐项禁用。只有列出的服务均明确禁用、线程没有可用 MCP 工具或资源、其余隔离条件均通过时才启动模型回合。未知定义、有效配置仍启用或附加指令来源均阻止启动。做宿主验收时可将 `ONTOWICK_CODEX_VERIFICATION_HOME` 设为已单独准备的 Codex 配置目录，必要时用 `ONTOWICK_CODEX_VERIFICATION_BIN` 指定原生可执行文件的绝对路径。Claude Code 使用限制模式及单独的临时工作目录，仅开放读取工具。查证人提交的是知识候选，独立审核和发布由后续流程执行。
+
+### 独立审核与知识发布
+
+项目可信审核人在收到查证回执后，到同一项目和工作树核对原件。先用入口、写入两路盘点归并独立问题集，并为新来源建立调查计划。调查范围默认沿用维护批次中的编号。批次使用中文编号时，在调查范围中填写 `maintenance_scope`，例如将 `stock` 对应到「普通仓收货」。然后把审核发现、2.0 知识候选、结构化回答及可用的运行观察放入 `.product-docs/inputs/maintenance-scope-review.json`。字段沿用范围调查候选的 `findings`、`knowledge`、`answers`、`observations` 和可选 `graph`。受维护的原件须用查证回执里的新版本定位。审核人的记录取自已固定的两路盘点归并，由项目可信操作者用 `--yes` 确认。
+
+```powershell
+ontowick knowledge review-maintenance stock $verificationReceipt --yes --json
+ontowick knowledge check stock --json
+ontowick knowledge publish-scope stock --json
+ontowick knowledge maintenance-status $verificationReceipt --json
+```
+
+未通过检查时，根据待办补齐输入后由可信审核人用同一回执重提。来源、工作树或授权修订发生变化时，按当前版本重新登记维护任务。关键测试必须出现在正式收尾和查证回执中。发布时使用维护批次绑定的发布授权，并在知识修订正式生效前复核固定来源。部署或角色验证尚未完成时，维护回执仍保留待查项。
+
+交付汇总可用 `knowledge maintenance-status <查证回执> --json` 读取状态。用 `project_id`、`worktree_id`、`batch_id`、`request_id` 和 `receipt_id` 关联同一事项。返回 `submitted` 表示已查证，`awaiting_review` 表示已进入独立审核流程，`blocked` 带阻断原因，`published` 带实际 `knowledge_revision`、`knowledge_digest`、`publication_receipt` 和 `current`。用 `publication_receipt` 去重，只有 `current: true` 的发布可计为当前可用。授权撤销或回执不属于当前工作树时仅返回阻断信息。
 
 ## Agent 任务分流
 
@@ -468,6 +534,14 @@ ontowick knowledge replay claim_eb128569-8afa-4d77-8fea-d6f47126a08f --valid-at 
 - MCP 先用 `tools/list` 查找 `ontowick_context`，再传入与 SDK 相同的请求。原有 `ontowick_query` 仍用于普通知识查询。文件授权模式在同一连接内重新读取原主体的授权，换主体须重新连接。启动时内联的 `ONTOWICK_MCP_POLICY` 仍可用，换授权时重新连接。两种授权方式各自独立，只配置一种。
 
 授权文件由宿主保管，通过原子替换更新。`subject` 和 `permissionVersion` 标识调用身份及授予版本。`records` 登记可见的对象和修订，`delivery` 进一步限定交付用途。`checkReports` 按 `id` 和 `bundleDigest` 登记可读的范围报告。`taskContexts` 按任务 `id` 和输入文件的 `sha256` 登记可读的分题任务。改写任务后需要更新文件摘要。`evaluationAuthority` 由独立评测发布方提供。CLI 文件中还需包含 `cursor_secret`，取值为宿主生成的 32 字节随机密钥的十六进制形式。MCP 文件模式用连接密钥。分页时使用原入口和授权，撤权后从第一页重查。只有本机文件维护者才使用所有者模式。CLI 授权变量只作用于上述 `context`，宿主负责约束受限角色可调用的命令和文件权限。
+
+### 在交付答复中显示知识贡献
+
+在 `product-docs.config.json` 设置 `delivery_summary`。`helpful`（默认）在有据可用或仍有待办时展示一至两行，`risks` 仅提示待核实事项，`off` 关闭附加摘要。关闭后仍把影响判断的证据缺口写进主答复。
+
+Codex 和 Claude Code 可在已配置授权 MCP 的会话中调用 `ontowick_context`，再于发出正式答复前用同一连接和原有的 `taskId`、`goal` 调用 `ontowick_delivery_summary`。只展示非空的 `summary`，并把有内容的 `required_gap` 写进主答复。需要核对某项统计时，再调用 `ontowick_delivery_details` 查看当前仍获授权的回执及引用。每轮会话使用自己的连接。服务端固定授权和项目，分题回执保留在连接内存中。普通工具调用只提交任务编号和目标。采用数由持有真实终稿引用或开发收尾回执的受信宿主通过 SDK 提供。
+
+宿主即使关闭 Hook，也可以用此路径正常交付。只用 CLI 临时查询或本机所有者模式时，在主答复中直接交代证据缺口。SDK 接入流程和用量字段见 [SDK 查询](SDK查询.md#在正常交付时生成摘要)。
 
 受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
 

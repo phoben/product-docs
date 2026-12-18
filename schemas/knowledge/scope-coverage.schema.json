@@ -48,6 +48,18 @@
         "questions_digest": { "$ref": "#/$defs/digest" },
         "candidate_digest": { "$ref": "#/$defs/digest" },
         "answer_digest": { "$ref": "#/$defs/digest" },
+        "maintenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["project_id", "worktree_id", "batch_id", "request_id", "receipt_id"],
+          "properties": {
+            "project_id": { "$ref": "#/$defs/text" },
+            "worktree_id": { "$ref": "#/$defs/digest" },
+            "batch_id": { "$ref": "#/$defs/text" },
+            "request_id": { "$ref": "#/$defs/text" },
+            "receipt_id": { "type": "string", "pattern": "^verification-[a-f0-9]{64}$" }
+          }
+        },
         "records": {
           "type": "array", "minItems": 1, "items": {
             "type": "object", "required": ["id", "revision", "digest"],

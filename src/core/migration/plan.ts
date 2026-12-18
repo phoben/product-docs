@@ -35,7 +35,7 @@ async function configuredProject(root: string, report: Report) {
         if (!safeRelative(output) || ['.git', '.product-docs', '.ontowick', 'node_modules'].includes(lower.split('/')[0])
           || lower === 'build/product-docs' || lower.startsWith('build/product-docs/')) throw new Error('资料目录和其他资产位置冲突');
       }
-      if (Object.keys(value).some(key => !['schema_version', 'docs_dir', 'sources', 'language', 'host', 'hosts', 'artifact_registration'].includes(key)))
+      if (Object.keys(value).some(key => !['schema_version', 'docs_dir', 'sources', 'language', 'host', 'hosts', 'artifact_registration', 'delivery_summary'].includes(key)))
         report('unknown_format', configPath, '旧配置含当前转换器无法识别的字段，保留完整配置');
       config = value;
       docs = output;

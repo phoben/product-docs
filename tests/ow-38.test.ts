@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { reviewImages } from './helpers/image-review.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -80,6 +81,7 @@ test('仓管员选集保留授权规则、排除失效图片并按实际页处�
   write('.product-docs/inputs/select.json', selection);
   const p = cli('produce', 'preview', 'approved');
   assert.equal(p.status, 'completed', JSON.stringify(p));
+  reviewImages(project, 'approved', p);
   const published = cli('produce', 'publish', 'approved');
   assert.equal(published.status, 'completed', JSON.stringify(published));
   assert.equal(published.registration.question.items[0], 'work');
@@ -118,6 +120,7 @@ test('同名作品按业务消歧，更新实际引用页并保留讲师手工�
   const approve = (id: string) => {
     const preview = cli('produce', 'preview', id);
     assert.equal(preview.status, 'completed', JSON.stringify(preview));
+    reviewImages(project, id, preview);
     const release = cli('produce', 'publish', id);
     assert.equal(release.status, 'completed', JSON.stringify(release));
     const receipt = cli('artifact', 'decide', id, 'approve', 'work').items[0].receipt;
@@ -195,6 +198,7 @@ test('同名作品按业务消歧，更新实际引用页并保留讲师手工�
   write(draft, '修改了设计稿');
   assert.equal(cli('produce', 'publish', 'refresh').code, 'INPUT_CHANGED');
   write(draft, draftBytes);
+  reviewImages(project, 'refresh', preview);
   const refreshed = cli('produce', 'publish', 'refresh');
   assert.equal(refreshed.status, 'completed', JSON.stringify(refreshed));
   assert.equal(refreshed.registration.question, null);
