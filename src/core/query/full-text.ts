@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { compareText, type Projection } from './projection.ts';
+import { claimConclusionField, compareText, type Projection } from './projection.ts';
 
 const han = /\p{Script=Han}+/gu;
 const words = /[\p{L}\p{N}]+/gu;
@@ -43,7 +43,7 @@ export function textTokens(text: string, dictionary: ReturnType<typeof domainTer
 export function textDocuments(fields: Projection['fields']) {
   const documents = new Map<string, string[]>();
   for (const { id, rank, text } of fields) {
-    if (rank !== 4) continue;
+    if (rank !== 4 && rank !== claimConclusionField) continue;
     const parts = documents.get(id) ?? [];
     parts.push(text);
     documents.set(id, parts);

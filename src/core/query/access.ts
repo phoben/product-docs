@@ -2,7 +2,7 @@ import type { Claim, KnowledgeRecord, NavigationRecord } from '../../schema/know
 import type { Evidence, EvidenceTrace } from '../../schema/knowledge-evidence.ts';
 import type { Workflow } from '../../schema/workflow.ts';
 import type { EvaluationAuthority } from '../knowledge/evaluation.ts';
-import type { Projection } from './projection.ts';
+import { claimConclusionField, type Projection } from './projection.ts';
 
 type RecordPin = { id: string; revision: number };
 export type QueryPurpose = 'development' | 'delivery';
@@ -80,9 +80,14 @@ export function visibleForPurpose(record: KnowledgeRecord, purpose: QueryPurpose
 export function authorizedProjection(projection: Projection, view: ReadonlySet<string>, purpose: QueryPurpose): Projection {
   const records = new Map(projection.records.filter(record =>
     view.has(pin(record)) && visibleForPurpose(record, purpose)).map(record => [record.id, record]));
+  const canSearchConclusion = (id: string) => (records.get(id) as Claim).evidence_ids.some(source => {
+    const evidence = records.get(source) as Evidence | undefined;
+    return evidence?.supports.includes(id);
+  });
   return {
     records: [...records.values()].map(record => visibleRecord(record, records)),
-    fields: projection.fields.filter(field => records.has(field.id)),
+    fields: projection.fields.filter(field => records.has(field.id) &&
+      (field.rank !== claimConclusionField || canSearchConclusion(field.id))),
     edges: projection.edges.filter(edge => records.has(edge.from) && records.has(edge.to))
       .map(({ reason: _reason, ...edge }) => edge),
   };

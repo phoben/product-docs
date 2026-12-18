@@ -1,5 +1,5 @@
 import type { Evidence } from '../../schema/knowledge-evidence.ts';
-import { businessKeyField, compareText, sourceSymbolField, type Match, type Projection } from './projection.ts';
+import { businessKeyField, claimConclusionField, compareText, sourceSymbolField, type Match, type Projection } from './projection.ts';
 import { fullTextCandidates } from './full-text.ts';
 
 const candidateLimit = 30;
@@ -22,7 +22,7 @@ export function retrieve(projection: Projection, query: string, ids: ReadonlySet
   const sources = new Map(projection.records.filter(record => record.kind === 'evidence')
     .map(record => [record.id, record as Evidence]));
   for (const field of projection.fields) {
-    if (field.rank === 4 || field.text !== query) continue;
+    if (field.rank === 4 || field.rank === claimConclusionField || field.text !== query) continue;
     if (field.rank === 3 || field.rank === sourceSymbolField) {
       const source = sources.get(field.id);
       add('source', field.id, 3);

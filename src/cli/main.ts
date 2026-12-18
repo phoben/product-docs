@@ -108,7 +108,7 @@ export async function run(args: string[]) {
     const allowed: Record<string, string[]> = {
       init: ['--yes'], upgrade: [], doctor: [], recover: [], uninstall: ['--yes'], validate: [], checkpoint: [],
       run: ['--intent'], deps: ['--license-use'], migrate: ['--legacy-writers'],
-      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only', '--require-evidence-mode'], finish: ['--attempt'],
+      prepare: ['--task-id'], context: ['--task-id', '--max-tokens', '--cursor', '--read-only', '--format', '--require-evidence-mode'], finish: ['--attempt'],
       'check-receipt': ['--commit'], review: ['--task-id', '--yes'], flow: ['--attempt', '--artifacts'],
       onboard: ['--host', '--language', '--yes'],
       discovery: ['--host', '--workspace', '--yes'],
@@ -222,10 +222,12 @@ export async function run(args: string[]) {
       case 'prepare': case 'context': case 'finish': {
         const { orchestrateTask } = await import('../core/orchestration/task.ts');
         const { projectDirectory } = await import('../core/onboard.ts');
-        const maxTokens = option('--max-tokens'), cursor = option('--cursor');
+        const maxTokens = option('--max-tokens'), cursor = option('--cursor'), format = option('--format');
         if (maxTokens !== undefined && !/^[1-9]\d*$/.test(maxTokens)) throw new Error('--max-tokens 须为正整数');
-        const budget = maxTokens !== undefined || cursor !== undefined
-          ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor } : undefined;
+        if (format !== undefined && format !== 'conclusions') throw new Error('分题回执的 --format 仅支持 conclusions');
+        const budget = maxTokens !== undefined || cursor !== undefined || format !== undefined
+          ? { maxTokens: maxTokens === undefined ? undefined : Number(maxTokens), cursor,
+            format: format === 'conclusions' ? 'conclusions' as const : undefined } : undefined;
         const project = (await projectDirectory(root)).root;
         const taskId = option('--task-id');
         const requiredMode = option('--require-evidence-mode');

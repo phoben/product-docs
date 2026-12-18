@@ -10,7 +10,7 @@ import { readInventory, type Clue, type Target } from '../inventory.ts';
 import { inspectRun } from '../runs.ts';
 import { canonicalPath } from '../paths.ts';
 import { readSourceWatch } from '../sync/journal.ts';
-import { reconcileStoppedWatch, slash } from '../sync/reconcile.ts';
+import { readSettledWatch, reconcileStoppedWatch, slash } from '../sync/reconcile.ts';
 import { projectKnowledge, traceProjection } from '../query/projection.ts';
 import { activeAt, timeImpact } from '../query/semantic-impact.ts';
 import { qualityCheckPin } from './quality.ts';
@@ -102,14 +102,16 @@ export async function currentCoverage(root: string, revision: { raw: Record<stri
 
 export async function reviewWatch(root: string, since: number, refresh: boolean) {
   const read = () => readSourceWatch(root, new Set(), undefined, since);
+  if (!refresh) return readSettledWatch(read);
   const state = await read();
-  if (!refresh || state.writer_active) return state;
+  if (state.writer_active) return state;
   const deadline = AbortSignal.timeout(5500);
   // 两个离线查询或发布共用同一把对账锁。等在先的扫描释放锁，再取得可靠检查点。
   do {
     const result = await reconcileStoppedWatch(root);
     const latest = await read();
-    if (result === 'complete' || latest.writer_active) return latest;
+    if (latest.writer_active) return latest;
+    if (result === 'complete') return latest.compensation === 'pending' ? readSettledWatch(read) : latest;
     if (result === 'failed' || deadline.aborted) return { ...latest, review: undefined };
     await delay(50);
   } while (true);

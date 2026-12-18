@@ -17,7 +17,7 @@ import { reconcileSources } from './reconcile.ts';
 import { decideReceipt, invalidReceipt, receiptMaterialState, validReceipt, type ReceiptQuery } from './receipt.ts';
 import { queryImpact } from './impact.ts';
 import { readSourceWatch } from '../sync/journal.ts';
-import { reconcileStoppedWatch } from '../sync/reconcile.ts';
+import { readSettledWatch, reconcileStoppedWatch } from '../sync/reconcile.ts';
 import { assessCoverage } from '../knowledge/coverage.ts';
 import { readDocuments, type DocumentPin } from '../knowledge/markdown.ts';
 
@@ -162,7 +162,8 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
   const visibleReview = (records: ReadonlyMap<string, boolean>) => selectedRecords.filter(record => records.get(record.id)).map(record => record.id);
   const paths = new Set(selectedRecords.filter(record => record.kind === 'evidence')
     .map(record => (record as Evidence).path));
-  const readWatch = () => readSourceWatch(root, paths);
+  const readWatchState = () => readSourceWatch(root, paths);
+  const readWatch = () => coverage ? readSettledWatch(readWatchState) : readWatchState();
   let watched = live && (!view || coverage) ? await readWatch() : undefined;
   const refresh = !coverage && watched && !watched.writer_active && await reconcileStoppedWatch(root);
   const compensationStatus = async () => {
@@ -300,8 +301,11 @@ async function searchSnapshots(root: string, request: QueryRequest, snapshots: P
     const currentBasis: { basis?: typeof taskBasis; conflicting_claims?: typeof competing; conflict?: boolean } =
       taskBasis && competing ? { basis: taskBasis, conflicting_claims: competing,
       ...(task?.facts ? { conflict: competing.length > 0 || taskBasis.some(item => item.relation === 'refutes') } : {}) } : {};
+    const { conclusion: _conclusion, ...withoutConclusion } = record;
+    const visibleRecord = record.kind === 'claim' && !(currentBasis.basis ?? detail?.basis)?.some(item => item.relation === 'supports')
+      ? withoutConclusion : record;
     const common = { ...pin(snapshot), match: required ? 'required_relation' as const : matchNames[match.rank],
-      record, ...detail, ...currentBasis, ...(decision ? { decision } : {}),
+      record: visibleRecord, ...detail, ...currentBasis, ...(decision ? { decision } : {}),
       ...(coverage && needsReview ? { review_required: true as const } : {}),
       ...(source_review.length ? { source_review } : {}) };
     if (!request.locate && !request.operation) return common;

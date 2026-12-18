@@ -111,10 +111,11 @@ export async function openQuery(options: OpenQueryOptions): Promise<QueryClient>
     },
     async context(request: SdkContextRequest) {
       if (closing) return closed();
-      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'requireEvidenceMode'].includes(key)) ||
-          typeof request.taskId !== 'string' || typeof request.goal !== 'string') return invalidRequest();
-      const { taskId, goal, maxTokens, cursor, requireEvidenceMode } = request;
-      return tracked(current => readTaskContext(directory, { taskId, goal, maxTokens, cursor, requireEvidenceMode }, current));
+      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'format', 'requireEvidenceMode'].includes(key)) ||
+          typeof request.taskId !== 'string' || typeof request.goal !== 'string' ||
+          request.format !== undefined && request.format !== 'conclusions') return invalidRequest();
+      const { taskId, goal, maxTokens, cursor, format, requireEvidenceMode } = request;
+      return tracked(current => readTaskContext(directory, { taskId, goal, maxTokens, cursor, format, requireEvidenceMode }, current));
     },
     close() {
       // 共享查询按次关闭索引。等待已接收的请求完成后再清除本会话的密钥副本。

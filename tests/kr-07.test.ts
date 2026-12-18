@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { queryKnowledge, queryTaskEvidence } from '../src/core/query/index.ts';
+import { queryKnowledge, queryLocalKnowledge, queryTaskEvidence } from '../src/core/query/index.ts';
 import exampleKnowledge from '../examples/knowledge-reliability/knowledge.json' with { type: 'json' };
 import exampleReliability from '../examples/knowledge-reliability/reliability.json' with { type: 'json' };
 
@@ -208,6 +208,23 @@ test('KR-07 审核通过的范围与知识修订同时生效，旧入口无法�
   p.input('.product-docs/inputs/knowledge.json', { ...p.candidate(current.records, current.digest), submission_id: 'bypass' });
   assert.equal(p.knowledge(['submit'], 1).diagnostics[0].code, 'SCOPE_REVIEW_REQUIRED');
   assert.equal(readFileSync(join(p.root, 'manual.md'), 'utf8'), manual);
+});
+
+test('同一已审核范围的并行查询保留可用结论，来源变化后仍须复核', async t => {
+  const p = project(t, { separateSources: true });
+  p.submit();
+  p.knowledge(['publish-scope', 'stock']);
+  const rule = p.scopes[0].clues[1].record.id;
+  const query = () => queryLocalKnowledge(p.root, { text: rule, locate: true });
+  for (let round = 0; round < 3; round++) {
+    for (const answer of await Promise.all(Array.from({ length: 4 }, query))) {
+      assert.ok('results' in answer && answer.results?.some(hit => hit.record.id === rule && !hit.review_required));
+      assert.ok(!('reconciliation' in answer && answer.reconciliation));
+    }
+  }
+  writeFileSync(join(p.root, 'stock.txt'), '已修改原规则\n', { flag: 'a' });
+  const changed = await query();
+  assert.ok('reconciliation' in changed && changed.reconciliation?.code === 'RECONCILE_REQUIRED');
 });
 
 test('KR-12 已映射的拒绝分支只暂停相关范围，未映射的新增写入扩大重盘', async t => {

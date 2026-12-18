@@ -9,6 +9,7 @@ type Reference = { id: string; revision: number };
 type EvidenceClaim = { id: string; key: string; perspective: EvidencePerspective; evidence_ids: string[] };
 export type Evidence = KnowledgeRecord & {
   source_id: string; source_version: string; path: string; locator: string;
+  source_commit?: string;
   sha256: string; collected_at: string; method: string; collector?: string; perspective?: EvidencePerspective;
   supports: string[]; refutes?: string[]; derived_from?: Reference[];
 };

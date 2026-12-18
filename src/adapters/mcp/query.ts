@@ -32,9 +32,10 @@ const ajv = new Ajv({ allowUnionTypes: true, ownProperties: true });
 const validQuery = ajv.compile<QueryRequest>(queryTool.inputSchema);
 export const contextTool = {
   name: 'ontowick_context',
-  description: '只读查询当前项目已登记的子问题，按各自用途返回必要检查、引用、缺口、可信等级及续查游标。',
+  description: '只读查询当前项目已登记的子问题。回答业务问题时可用 format=conclusions 获取简要结论、条件、引用及是否可采用，沿原格式续查。仅在明确要求整批严格验收时才指定 requireEvidenceMode。',
   annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string, requireEvidenceMode: { const: 'strict' } }, ['taskId', 'goal']),
+  inputSchema: fields({ taskId: string, goal: string, maxTokens: positive, cursor: string, format: { const: 'conclusions' },
+    requireEvidenceMode: { const: 'strict' } }, ['taskId', 'goal']),
 };
 const validContext = ajv.compile<TaskContextRequest>(contextTool.inputSchema);
 export async function queryToolResult(root: string, args: unknown, host?: QueryHost) {
@@ -46,11 +47,13 @@ export async function queryToolResult(root: string, args: unknown, host?: QueryH
 }
 
 export async function contextToolResult(root: string, args: unknown, host?: QueryHost) {
-  return toolResult(validContext(args) ? await readTaskContext(root, args, host)
-    : { status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供分题查询参数' });
+  if (!validContext(args)) return toolResult({ status: 'blocked', code: 'INVALID_MCP_QUERY', message: '请按工具定义提供分题查询参数' });
+  const result = await readTaskContext(root, args, host);
+  return toolResult(result, args.format === 'conclusions');
 }
 
-function toolResult(result: object) {
-  return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result,
-    isError: 'status' in result && result.status === 'blocked' };
+function toolResult(result: object, structuredOnly = false) {
+  const isError = 'status' in result && result.status === 'blocked';
+  return { content: structuredOnly && !isError ? [] : [{ type: 'text', text: JSON.stringify(result) }],
+    structuredContent: result, isError };
 }

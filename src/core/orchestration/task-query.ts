@@ -4,7 +4,7 @@ import { assessEvaluation, localEvaluationAuthority, reuseDecision } from '../kn
 import { conditionMatch, expandRequiredRelations } from '../knowledge/relation-expansion.ts';
 import { queryRevisions, readQueryChecks } from '../knowledge/store.ts';
 import { accessView, visibleForPurpose } from '../query/access.ts';
-import { compactHit } from '../query/answer.ts';
+import { compactHit, type sourceLocation } from '../query/answer.ts';
 import { cursorBinding, cursorError, paginate, validateBudget } from '../query/budget.ts';
 import { queryTaskEvidence, type QueryHost, type QueryRequest } from '../query/index.ts';
 import { judgeConfidence, runtimeVerification } from './task-confidence.ts';
@@ -22,7 +22,7 @@ export function validCheckScope(input: unknown): input is CheckScope {
 export type Question = { id: string; text: string; lookup?: string; purpose: 'development' | 'delivery' | 'runtime';
   domain?: string; time?: QueryRequest['time']; checks?: CheckScope; verify_answer?: true };
 export type KnowledgePin = { project_id: string; revision: number; digest: string } | null;
-export type TaskBudget = Pick<QueryRequest, 'maxTokens' | 'cursor'>;
+export type TaskBudget = Pick<QueryRequest, 'maxTokens' | 'cursor'> & { format?: 'conclusions' };
 type Answer = Awaited<ReturnType<typeof queryTaskEvidence>>;
 type Hit = Extract<Answer, { ambiguous: boolean }>['results'][number];
 const accessPurpose = (purpose: Question['purpose']) => purpose === 'delivery' ? 'delivery' : 'development';
@@ -254,6 +254,7 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
   };
   const seal = await cursorBinding(root, {}, host, permission && new Set(permission), pin ? [pin.digest] : [], [], at, {
     contract: 'task-questions-v1', id, goal, input, results, ...(preview && { preview }),
+    ...(options.format && { format: options.format }),
     ...(mode !== 'compatible' && { mode }),
     plans: plans.map((item, i) => [item.plan?.digest, item.coverage, questions[i].confidence]),
     permissions: host && input.map(item => [...accessView(host, accessPurpose(item.purpose))!].sort()),
@@ -282,7 +283,12 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
           ...reuseDecision(revised.level, question.confidence.assessment, question.purpose) } } : {}) };
     });
     const more_required = next < results.length;
-    return { questions: summaries, more_required, status: manual || more_required || preview?.gitHead === null || watch && watch.status !== 'checked' ||
+    const output = options.format === 'conclusions' ? summaries.map(question => {
+      if (!question.confidence) return question;
+      const { dimensions: _dimensions, ...confidence } = question.confidence;
+      return { ...question, confidence };
+    }) : summaries;
+    return { questions: output, more_required, status: manual || more_required || preview?.gitHead === null || watch && watch.status !== 'checked' ||
       summaries.some(question => question.status !== 'hit' || question.confidence?.level === 'C' || question.confidence?.level === 'D' ||
       question.confidence?.assessment.status === 'suspended' || question.confidence?.level === 'A' && !question.confidence.may_rely_on_scope ||
       question.coverage?.not_built !== 0 || question.coverage?.not_fetched !== 0 || question.coverage?.code) ? 'needs_agent' : 'completed',
@@ -295,5 +301,30 @@ export async function pageQuestions(root: string, id: string, goal: string, inpu
     ...(host && index.status !== 'ready' ? { index: { status: index.status } } : {}) };
   if (options.cursor && !results.length) return cursorError();
   // 一条规则连同条件、反例和引用作为一个分页单元。过小的预算可用原游标加大后重试。
-  return Object.assign({ status: 'needs_agent' }, paginate(summary, results, undefined, options.maxTokens, options.cursor, seal, remaining));
+  const output = options.format === 'conclusions' ? results.map(conclusionHit) : results;
+  return Object.assign({ status: 'needs_agent' }, paginate(summary, output, undefined, options.maxTokens, options.cursor, seal, remaining));
+}
+
+function conclusionHit(hit: Hit & { question_id: string; required_conditions?: unknown }) {
+  if (hit.record.kind !== 'claim') return hit;
+  const { kind, id, revision: ruleRevision, name, value, conditions, calculation, perspective, valid_time, record_time, atomic_rule, conclusion } = hit.record;
+  const { revision, question_id, required_conditions, basis, conflict, conflicting_claims, review_required, source_review } = hit;
+  return { revision, question_id, record: { id, kind, revision: ruleRevision, name, value, conditions, calculation, perspective, valid_time, record_time, atomic_rule,
+    ...(basis?.some(item => item.relation === 'supports') && typeof conclusion === 'string' ? { conclusion } : {}) },
+    required_conditions, basis: basis?.map(conclusionCitation), ...(conflict ? { conflict } : {}),
+    ...(conflicting_claims?.length ? { conflicting_claims: conflicting_claims.map(item =>
+      ({ ...item, basis: item.basis.map(conclusionCitation) })) } : {}),
+    ...('freshness' in hit ? { freshness: hit.freshness } : {}), review_required, source_review };
+}
+
+function conclusionLocation({ id, revision, path, locator, source_version, source_commit }: ReturnType<typeof sourceLocation>) {
+  return { id, revision, path, locator, evidence_version: source_version,
+    ...(source_commit ? { source_commit } : {}) };
+}
+
+function conclusionCitation(item: ReturnType<typeof sourceLocation> & {
+  relation: 'supports' | 'refutes'; roots?: ReturnType<typeof sourceLocation>[];
+}) {
+  return { ...conclusionLocation(item), relation: item.relation,
+    ...(item.roots?.length ? { roots: item.roots.map(conclusionLocation) } : {}) };
 }

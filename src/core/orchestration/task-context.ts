@@ -100,9 +100,9 @@ export function needsEvidenceReview(confidence?: QuestionConfidence) {
 
 export type TaskContextRequest = TaskBudget & { taskId: string; goal: string; requireEvidenceMode?: 'strict' };
 
-export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor, requireEvidenceMode }: TaskContextRequest, host?: QueryHost) {
+export async function readTaskContext(root: string, { taskId, goal, maxTokens, cursor, format, requireEvidenceMode }: TaskContextRequest, host?: QueryHost) {
   if (requireEvidenceMode !== undefined && (requireEvidenceMode !== 'strict' || evidenceMode() !== 'strict')) return evidenceCapabilityRequired;
-  return readQuestionContext(root, taskId, goal, host, { maxTokens, cursor }, Boolean(host));
+  return readQuestionContext(root, taskId, goal, host, { maxTokens, cursor, format }, Boolean(host));
 }
 
 export function readAuthorizedTaskContext(root: string, id: string, goal: string, authorization: QueryHost, budget?: TaskBudget) {

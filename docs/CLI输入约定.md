@@ -128,6 +128,10 @@
 
 只读分题任务可以加 `--max-tokens 1500` 分页。响应的 `questions` 保留所有题号，`results` 用 `question_id` 标出本页依据归属。看到 `more_required` 时，使用同一目标和任务编号传回 `--cursor <next_cursor>`。预算很小时会给出 `minimum_tokens`，提高预算后可从原位置继续。权限、查询输入、工作树或知识修订变化时，从第一页重新查询。分页读取直接核对已采纳知识。
 
+业务规则可以在已采纳的 `claim` 中登记 `conclusion`，用一句话写出经核验的业务事实，例如「查看上架候选需要收货查询权限 `erp:receive:query`」。只读分题时使用 `--format conclusions` 读取简要回执。MCP `ontowick_context` 与 SDK `context` 使用 `format: "conclusions"`。每条结果保留 `record.conclusion`、结构化条件和适用时间、`basis` 引用以及冲突或待复核信息。按各题的 `confidence.may_rely_on_scope` 判断能否采用。旧规则没有登记结论时，可使用已有规则字段或按引用复核。没有可见支持依据时，回执省略这句结论。续页须沿用同一格式。
+
+登记依据时，可以用 `source_commit` 另存明确取证的完整 Git 提交号。简要回执的 `basis[].evidence_version` 来自依据的资料版本，可能是快照号。只有登记了 `source_commit` 才会单列原始提交号。完整格式保留 `source_version`、摘要和可信度维度，供需要核对取证过程时使用。MCP 宿主请求简要回执时从 `structuredContent` 读取结果，工具不在普通文本中重复传输同一回执。
+
 当前会话不能写任务文件时，可运行 `ontowick context "原始目标" "第一题短词" "第二题短词" --read-only --json`，按顺序最多传 32 道题。也可逐题使用 `ontowick context "业务词" --read-only --json`，由宿主将各回执的 `q1` 对应到原问题编号。已有只读分题输入文件时，可用 `--task-id <编号>` 代替位置上的分题短词。默认输出预算为 3000，续页须沿用原目标和词序或原任务输入。回执保留实际查询词、知识修订、Git 固定情况及查询缺口。`task_id` 和 `checkpoint` 为空，会话按原问题保留引用和续查位置。登记开发任务和核验收尾继续使用已授权的固定输入。
 
 开发题可在 `questions` 的对应条目中填写 `checks`，指定已登记的范围报告编号 `report`、起始动作编号 `action`、起始阶段编号 `phase` 和业务条件 `conditions`。有独立清单时，`coverage.not_built` 是尚无规则的检查项数，`coverage.not_fetched` 是已有规则但本轮证据不足的检查项数，`coverage.not_delivered` 是本轮已取到而仍需翻页读取的依据条数。前两项为 `null` 时，需要补查清单或适用范围。受限宿主须另行核发固定到关系包摘要的检查报告授权，规则、引用及原件仍须具有本次记录授权。

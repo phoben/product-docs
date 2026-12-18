@@ -1,13 +1,14 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { captureLocalSource } from '../../adapters/sources/local.ts';
 import { gitOutput } from '../../adapters/sources/git-objects.ts';
 import { digest, distinctStagedManifest, exclusionReason, fileManifest, sourceScanRules } from '../../adapters/sources/selection.ts';
 import { readSnapshotText } from '../../adapters/sources/text.ts';
 import { documentationDirectory, knowledgeRevisionDirectories, sourceSettings } from '../config.ts';
 import { canonicalPath } from '../paths.ts';
-import { acquireWatchWriter, clearWatchGap, openWatchJournal, recordWatchGap, watchDirectory, type WatchManifest } from './journal.ts';
+import { acquireWatchWriter, clearWatchGap, openWatchJournal, recordWatchGap, watchDirectory, type readSourceWatch, type WatchManifest } from './journal.ts';
 
 export const slash = (path: string) => path.split(sep).join('/');
 export const isOutside = (path: string) => path === '..' || path.startsWith('../') || isAbsolute(path);
@@ -119,6 +120,17 @@ export async function reconcileWatch(root: string, journal: Journal, sources: Wa
   if (journal.window().sequence !== sequence) throw new Error('扫描期间收到新的来源变化');
   journal.reconcile(sequence, manifests);
   await clearWatchGap(root);
+}
+
+export async function readSettledWatch(read: () => ReturnType<typeof readSourceWatch>) {
+  const deadline = AbortSignal.timeout(5500);
+  let state = await read();
+  // 等已有的离线扫描结束，不在返回前发起另一次扫描。
+  while (state.status === 'stopped' && state.compensation === 'pending' && !deadline.aborted) {
+    await delay(50);
+    state = await read();
+  }
+  return state;
 }
 
 export async function reconcileStoppedWatch(root: string) {
