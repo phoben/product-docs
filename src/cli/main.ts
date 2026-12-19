@@ -93,7 +93,7 @@ export async function run(args: string[]) {
       '流程判断：flows [名称或编号] --operation 场景JSON。',
       '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
       '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
-      '知识分发：rag export | rag publish，使用已获准的选集和本机 RAGFlow。',
+      '知识分发：rag export | rag publish，使用已获准的选集和本机 RAGFlow，支持增量同步、明确撤回和断网补发。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '阶段回放：knowledge replay <动作编号或名称> <阶段> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',

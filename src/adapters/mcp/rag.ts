@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
@@ -48,12 +48,26 @@ async function readRagRelease(path: string) {
   return { indexed, entries, seal: digest(indexed), directory };
 }
 
+async function assertCurrentRelease(path: string, indexed: IndexedRelease) {
+  const pointer = join(dirname(dirname(path)), 'rag-current-' + digest([indexed.endpoint, indexed.dataset]).slice(0, 24) + '.json');
+  try {
+    const current: unknown = JSON.parse(await readFile(pointer, 'utf8'));
+    if (!object(current) || current.seal !== indexed.seal || current.manifest_digest !== indexed.manifest_digest ||
+        current.document !== indexed.document) throw new Error('知识分发版本已变化');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error instanceof Error ? error : new Error('知识分发版本已变化');
+  }
+}
+
 export async function ragReader(path: string) {
   if (!path || !isAbsolute(path) || !hasRagCredential()) throw new Error('请配置本机阅读服务');
   const initial = await readRagRelease(path);
+  await assertCurrentRelease(path, initial.indexed);
   return async (args: unknown) => {
     if (!object(args) || Object.keys(args).length !== 1 || typeof args.question !== 'string' ||
         !args.question.trim() || args.question.length > 600) throw new Error('请提供一个查询问题');
+    await assertCurrentRelease(path, initial.indexed);
     const result = await retrieveRag(initial.indexed, initial.entries, args.question);
     const current = await readRagRelease(path);
     if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
