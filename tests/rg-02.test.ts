@@ -555,25 +555,21 @@ test('同一知识修订的不同清单并发返回时不互相覆盖', async t 
   }
 });
 
-function legacyEntry(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'RG01-cli-'));
+function archivedEntry(t: TestContext, commit: string) {
+  const root = mkdtempSync(join(tmpdir(), 'RG-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = path('..');
   const tar = join(root, 'legacy.tar');
-  execFileSync('git', ['archive', '--format=tar', '-o', tar, '4c6ed44', 'src', 'schemas', 'package.json'], { cwd: repo });
+  execFileSync('git', ['archive', '--format=tar', '-o', tar, commit, 'src', 'schemas', 'package.json'], { cwd: repo });
   execFileSync('tar', ['-xf', tar, '-C', root]);
   symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
   return join(root, 'src', 'index.ts');
 }
 
-test('从已安装 RG-01 旧回执接续同一受管文档，旧入口拒绝历史正文', async t => {
-  const remote = await ragflow(t);
-  const f = warehouse(t, remote.endpoint);
-  f.authorize(firstThree);
-  const legacy = legacyEntry(t);
-  const runLegacy = (args: string[]) => new Promise<any>((resolve, reject) => {
-    const child = spawn(process.execPath, [legacy, ...args, '--json'], {
-      cwd: f.project, env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey },
+function runEntry(entryPath: string, project: string, args: string[]) {
+  return new Promise<any>((resolve, reject) => {
+    const child = spawn(process.execPath, [entryPath, ...args, '--json'], {
+      cwd: project, env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey },
     });
     let stdout = '';
     let stderr = '';
@@ -585,9 +581,16 @@ test('从已安装 RG-01 旧回执接续同一受管文档，旧入口拒绝历�
       catch (error) { reject(new Error(stdout + stderr + String(error))); }
     });
   });
-  const oldExport = await runLegacy(['rag', 'export']);
+}
+
+test('从已安装 RG-01 旧回执接续同一受管文档，旧入口拒绝历史正文', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  const legacy = archivedEntry(t, '4c6ed44');
+  const oldExport = await runEntry(legacy, f.project, ['rag', 'export']);
   assert.equal(oldExport.status, 'completed', JSON.stringify(oldExport));
-  const oldPublish = await runLegacy(['rag', 'publish']);
+  const oldPublish = await runEntry(legacy, f.project, ['rag', 'publish']);
   assert.equal(oldPublish.status, 'completed', JSON.stringify(oldPublish));
   const oldReceipt = JSON.parse(readFileSync(join(f.project, oldPublish.receipt), 'utf8'));
   assert.equal(readdirSync(join(f.project, '.product-docs/exports')).some(name => name.startsWith('rag-current-')), false);
@@ -607,13 +610,62 @@ test('从已安装 RG-01 旧回执接续同一受管文档，旧入口拒绝历�
   f.authorize(firstThree, { digest: next.digest, revision: next.revision, items: next.items });
   const exported = await f.exportPack();
   assert.equal(exported.status, 'completed', JSON.stringify(exported));
+  const postedAfterLegacy = remote.posted.length;
   const published = await f.publish();
   assert.equal(published.status, 'completed', JSON.stringify(published));
+  const resent = remote.posted.slice(postedAfterLegacy);
+  assert.equal(resent.length, 1, JSON.stringify(resent));
+  assert.match(resent[0], /最多超收 8%/);
+  assert.equal(remote.posted.filter(text => text.includes('最多超收 8%')).length, 1);
   const current = JSON.parse(readFileSync(join(f.project, published.receipt), 'utf8'));
   assert.equal(current.document, oldReceipt.document);
   assert.equal([...remote.docs.values()].some(doc => doc.name === 'user-notes.md'), true);
   assert.equal(remote.chunkContents().some(text => text.includes('用户自建笔记，不得删除')), true);
   assert.equal(remote.chunkContents().filter(text => text.includes('最多超收 5%')).length, 0);
+  const found = await mcpSearch(receiptPath(f.project, published), questions[firstThree[0]]);
+  assert.match(found.items.map((item: { text: string }) => item.text).join('\n'), /最多超收 8%/);
+  const stale = await mcpSearch(receiptPath(f.project, oldPublish), questions[firstThree[0]])
+    .catch((error: Error) => ({ status: 'blocked', message: error.message }));
+  assert.doesNotMatch(JSON.stringify(stale), /最多超收 5%/);
+});
+
+test('已留下 RG-01 旧文档和 RG-02 新文档时撤回旧正文且不重送未变条目', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  const legacy = archivedEntry(t, '4c6ed44');
+  const broken = archivedEntry(t, 'c7976ca');
+  assert.equal((await runEntry(legacy, f.project, ['rag', 'export'])).status, 'completed');
+  const oldPublish = await runEntry(legacy, f.project, ['rag', 'publish']);
+  assert.equal(oldPublish.status, 'completed', JSON.stringify(oldPublish));
+  const oldReceipt = JSON.parse(readFileSync(join(f.project, oldPublish.receipt), 'utf8'));
+  const unmanaged = await fetch(remote.endpoint + '/api/v1/datasets/demo-dataset/documents?type=empty', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'user-notes.md' }),
+  }).then(response => response.json()) as { data: { id: string } };
+  await fetch(remote.endpoint + '/api/v1/datasets/demo-dataset/documents/' + unmanaged.data.id + '/chunks', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: '用户自建笔记，不得删除' }),
+  });
+  const revised = '<!-- product-docs:begin body -->\n普通 A 仓允许超收时，按订单累计数量验收，最多超收 8%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  const next = await f.republishText(firstThree[0], revised);
+  f.authorize(firstThree, { digest: next.digest, revision: next.revision, items: next.items });
+  assert.equal((await runEntry(broken, f.project, ['rag', 'export'])).status, 'completed');
+  const brokenPublish = await runEntry(broken, f.project, ['rag', 'publish']);
+  assert.equal(brokenPublish.status, 'completed', JSON.stringify(brokenPublish));
+  const brokenReceipt = JSON.parse(readFileSync(join(f.project, brokenPublish.receipt), 'utf8'));
+  assert.notEqual(brokenReceipt.document, oldReceipt.document);
+  assert.equal(remote.chunkContents().some(text => text.includes('最多超收 5%')), true);
+  const postedAfterBroken = remote.posted.length;
+  const published = await f.publish();
+  assert.equal(published.status, 'completed', JSON.stringify(published));
+  const current = JSON.parse(readFileSync(join(f.project, published.receipt), 'utf8'));
+  assert.equal(current.document, brokenReceipt.document);
+  assert.equal(remote.posted.length, postedAfterBroken);
+  assert.equal(remote.chunkContents().filter(text => text.includes('最多超收 5%')).length, 0);
+  assert.equal(remote.chunkContents().filter(text => text.includes('最多超收 8%')).length, 1);
+  assert.equal([...remote.docs.values()].some(doc => doc.name === 'user-notes.md'), true);
+  assert.equal(remote.chunkContents().some(text => text.includes('用户自建笔记，不得删除')), true);
   const found = await mcpSearch(receiptPath(f.project, published), questions[firstThree[0]]);
   assert.match(found.items.map((item: { text: string }) => item.text).join('\n'), /最多超收 8%/);
   const stale = await mcpSearch(receiptPath(f.project, oldPublish), questions[firstThree[0]])
