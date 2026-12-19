@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, rename, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -180,8 +180,14 @@ async function readManagedReceipts(root: string, config: Backend) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return found;
   }
-  for (const name of names.filter(item => item.startsWith('rag-'))) {
+  for (const name of names.filter(item => /^rag-[a-f0-9]{64}$/.test(item))) {
     const directory = '.product-docs/exports/' + name;
+    try {
+      if (!(await lstat(await canonicalProjectPath(root, directory))).isDirectory()) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
     const receiptText = await readOptional(root, directory + '/ragflow-' + destKey(config) + '.json');
     const manifestText = await readOptional(root, directory + '/manifest.json');
     const entriesText = await readOptional(root, directory + '/entries.jsonl');

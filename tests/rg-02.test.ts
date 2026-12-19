@@ -279,6 +279,11 @@ test('改文后保留业务编号，用户查到新正文且未变条目不重�
   const firstExport = await f.exportPack();
   const firstPublish = await f.publish();
   assert.equal(firstPublish.status, 'completed', JSON.stringify(firstPublish));
+  const exportedNames = readdirSync(join(f.project, '.product-docs/exports'));
+  assert.equal(exportedNames.some(name => /^rag-current-[a-f0-9]{24}\.json$/.test(name)), true);
+  assert.equal(exportedNames.some(name => /^rag-ledger-[a-f0-9]{24}\.json$/.test(name)), true);
+  assert.equal(exportedNames.includes(firstExport.directory.split(/[/\\]/).at(-1)!), true);
+  assert.match(firstExport.directory.replaceAll('\\', '/'), /\.product-docs\/exports\/rag-[a-f0-9]{64}$/);
   const before = JSON.parse(readFileSync(join(f.project, firstExport.directory, 'entries.jsonl'), 'utf8').trim().split('\n')[0] === undefined
     ? '[]' : '[' + readFileSync(join(f.project, firstExport.directory, 'entries.jsonl'), 'utf8').trim().split('\n').join(',') + ']');
   const postedAfterFirst = remote.posted.length;
