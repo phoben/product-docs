@@ -426,7 +426,7 @@ ontowick locate 'src/warehouse/receipt.ts' --impact-from $runId --json
 
 在 `investigation.json` 增加 `questions_revision`，并为每个范围填写 `target_keys`。若该范围有待确认线索，用 `pending_clues` 登记。每个应有对象和待确认线索都归入一个范围，问题引用的对象同属一个范围。依赖另一个范围时使用 `requires`。审核计划中，依赖方在前置范围通过发布后才能认领。可选的 `operations` 使用 `{id, required, target}`。其中 `target` 与 `verify` 目标同格式，绑定该范围对象的修订、固定输入、角色、环境、构建、来源和断言；`required` 决定观察缺口是否阻止该范围发布。
 
-宿主在自己的 `result_input` 按原方式写 `findings`，另写 `knowledge` 和 `answers`。`knowledge` 是 2.0 结构的候选模型，所纳入对象应有调查发现引用盘点原文。已发布的前置对象可按原摘要带入。`answers` 每项形如 `{"question_id":"CQ-02","variant":"base","judgment":{"decision":"allow","total":110},"citations":["receipt-total"]}`。`citations` 填原始线索编号。已有运行观察时另写 `observations`，以计划中的操作编号对应 `verify` 返回的观察编号。
+宿主在自己的 `result_input` 按原方式写 `findings`，另写 `knowledge` 和 `answers`。`knowledge` 是 2.0 结构的候选模型，所纳入对象应有调查发现引用盘点原文。已发布的前置对象可按原摘要带入。若本次范围审核还要发布读者正文，在同一份 `knowledge` 中附上 `scopes`、`dependencies` 和 `documents`。`scopes` 必须包含当前审核范围编号，不能声明尚未审核的其他范围；字段含义与下文「评审和采纳知识」相同。未附这些字段的旧候选仍可发布，并保留已采纳正文。`answers` 每项形如 `{"question_id":"CQ-02","variant":"base","judgment":{"decision":"allow","total":110},"citations":["receipt-total"]}`。`citations` 填原始线索编号。已有运行观察时另写 `observations`，以计划中的操作编号对应 `verify` 返回的观察编号。
 
 `knowledge check <范围>` 单列答题、建模和操作核验结果，并按问题编号列出失败变体。用 `knowledge investigation <范围>` 追查宿主提交的候选及各方依据。补查时向 `investigation.json` 写 `{base_digest, answers}`，`base_digest` 取上一次审核或补查输出的 `answer_digest`。执行 `knowledge retry <范围> <问题>`，只更新该题上次失败的变体。其他题及已通过的变体继续使用原回答。修改来源和独立清单需要重新固定输入，等待业务确认的线索由盘点方记录确认后升版。
 
@@ -434,7 +434,7 @@ ontowick locate 'src/warehouse/receipt.ts' --impact-from $runId --json
 
 缺少独立应检对象时，在 `investigation.json` 写 `{base_digest, record}`，执行 `knowledge retry <范围> <应检业务键>`。检查项缺少通向规则的关系时，可写 `{base_digest, relation}` 后执行 `knowledge retry <范围> <检查项编号>`，追加该项的 `checks_rule` 关系。两种补查都使用最近一次检查或补查的 `answer_digest`，保留原始候选。模板范围或原件变化时先更新独立盘点，再建立调查计划。
 
-`knowledge publish-scope <范围>` 通过后，独立双路审核的报告和对应知识一起生效。`knowledge read` 的 `coverage_reports` 展示仍适用于当前修订的报告。`knowledge released <范围>` 读取本调查已采纳的对象。发布中断后重跑原命令，已生效的结果可原样读回。来源、盘点、检查集或工作树版本变化后，重新核对相应范围。启用独立范围审核后，旧版 `knowledge save` 和普通 `knowledge submit` 会提示使用范围发布入口。旧式盘点仍可读回调查收据，供后续复核。
+`knowledge publish-scope <范围>` 通过后，独立双路审核的报告和对应知识一起生效。候选里绑定当前审核范围的范围声明、依赖和读者 Markdown 随同一修订写入；人工稿冲突会阻止发布。`knowledge read` 的 `coverage_reports` 展示仍适用于当前修订的报告。`knowledge released <范围>` 读取本调查已采纳的对象。发布中断后重跑原命令，已生效的结果可原样读回。来源、盘点、检查集或工作树版本变化后，重新核对相应范围。启用独立范围审核后，旧版 `knowledge save` 和普通 `knowledge submit` 会提示使用范围发布入口。旧式盘点仍可读回调查收据，供后续复核。
 
 ## 固定来源与恢复任务
 
@@ -543,7 +543,7 @@ Codex 和 Claude Code 可在已配置授权 MCP 的会话中调用 `ontowick_con
 
 宿主即使关闭 Hook，也可以用此路径正常交付。只用 CLI 临时查询或本机所有者模式时，在主答复中直接交代证据缺口。SDK 接入流程和用量字段见 [SDK 查询](SDK查询.md#在正常交付时生成摘要)。
 
-受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
+受控选集沿用 `.product-docs/inputs/select.json`。授权方先撤掉同一绑定的旧授权，再在 `.product-docs/selection-grants-v2.json` 登记 `version: 2` 和 `grants`。每份授权仍绑定范围、角色、用途、语言、产品版本、知识修订和双时点，并登记正文摘要和可用配图。条目另用 `decision` 固定交付范围审核，包括 `report`、`bundleDigest`、`domain`、`action`、`phase` 和 `conditions`。审核及独立评测的用途为 `delivery`。只有当前判断允许采用、所选条目属于该范围、且正文和依据仍有效时，才会输出读者材料。独立范围发布后的 RAG 选集可用 `node fixtures/rg-01/authorize-rag-selection.mjs <CLI>` 按当前修订写入上述授权。受影响的成品批次须重新核对并预览。独立材料仍可交给外部技能制作。
 
 旧授权格式适用于尚未启用范围审核或可信回执的老项目。回退时保留第二版授权、知识修订、评测和待办，旧版程序不会读取第二版授权。如果宿主没有发现分题能力，应显示能力缺失，并重新核对所需依据。恢复新版后重新检查当前授权、评测和材料，再继续交付。此前已经交出的离线副本由交付方管理，撤权在再次查询、预览或发布时生效。
 

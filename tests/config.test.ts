@@ -39,8 +39,8 @@ test('来源就是项目根时自定义资料输出不会进入快照或触发�
     const run = await createRun(project, '.');
     assert.equal(run.source.rules_version, '3');
     assert.deepEqual(run.source.scan_rules, { version: '3',
-      excluded_directories: ['docs/knowledge/revisions', 'docs/knowledge/scope-reports', 'manual/custom'], included_directories: [] });
-    for (const dir of ['revisions', 'scope-reports']) {
+      excluded_directories: ['docs/knowledge/content', 'docs/knowledge/reliability', 'docs/knowledge/revisions', 'docs/knowledge/scope-reports', 'manual/custom'], included_directories: [] });
+    for (const dir of ['revisions', 'scope-reports', 'content', 'reliability']) {
       await mkdir(join(root, 'docs/knowledge', dir), { recursive: true });
       await writeFile(join(root, 'docs/knowledge', dir, 'generated.json'), '{"生成":true}');
     }

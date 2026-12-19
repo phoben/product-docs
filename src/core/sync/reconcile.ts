@@ -17,8 +17,7 @@ export async function watchSources(root: string) {
   root = await canonicalPath(root);
   const [output, settings] = await Promise.all([documentationDirectory(root), sourceSettings(root)]);
   const sources = [...new Map(settings.map(source => [source.path, source])).values()];
-  const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs'),
-    resolve(root, 'docs/knowledge/content'), resolve(root, 'docs/knowledge/reliability')];
+  const generated = [output, ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs')];
   return sources.map(({ path, includeDirectories }) => {
     const rules = sourceScanRules(path, { includeDirectories, excludeDirectories: generated });
     const generatedParents = new Set<string>();
