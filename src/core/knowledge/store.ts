@@ -8,7 +8,7 @@ import { validatePackage } from '../../schema/index.ts';
 import { withProjectDependencyLock } from '../../dependencies/project-lock.ts';
 import { readSourceWatch } from '../sync/journal.ts';
 import { reconcileStoppedWatch } from '../sync/reconcile.ts';
-import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type ProjectData } from '../../schema/knowledge.ts';
+import { coreModel, digest, knowledgeInstant, object, parseWorkflowTrace, validateKnowledge, type Claim, type Diagnostic, type Domain, type KnowledgeRecord, type ProjectData } from '../../schema/knowledge.ts';
 import { isWorkflowKind, workflowSchema } from '../../schema/workflow.ts';
 import type { EvidenceTrace } from '../../schema/knowledge-evidence.ts';
 import { traceOperation } from './trace.ts';
@@ -490,12 +490,42 @@ export async function publishReviewedScope(root: string, base: PublishedRevision
   const coverage_report = { ...review, models: candidateModels };
   const coverage: Coverage = { version: 1, worktree: await worktreePin(root), checkout: await coverageCheckout(root),
     reports: [...kept, coverage_report] };
-  const dependencies = base?.raw.dependencies ?? [];
-  const scopes = base?.raw.scopes ?? [];
-  const documents = base?.raw.documents;
-  if (Array.isArray(documents)) await readDocuments(root, documents as DocumentPin[]);
+  const reader = candidate as ProjectData & Record<string, unknown>;
+  const attaching = ['documents', 'scopes', 'dependencies'].some(key => Object.hasOwn(reader, key));
+  let dependencies: unknown = base?.raw.dependencies ?? [];
+  let scopes: unknown = base?.raw.scopes ?? [];
+  let documents: unknown = base?.raw.documents;
+  let blobs: Map<string, string> | undefined;
+  if (attaching) {
+    const requested = Array.isArray(reader.scopes) ? reader.scopes : [];
+    if (!requested.some(scope => object(scope) && scope.id === review.scope)) {
+      return blocked('SCOPE_DECLARATION_REQUIRED', review.scope, '/scopes', '发布读者正文或范围声明时须绑定当前审核范围');
+    }
+    const priorScopeIds = new Set((Array.isArray(base?.raw.scopes) ? base.raw.scopes : []).flatMap(scope =>
+      object(scope) && typeof scope.id === 'string' ? [scope.id] : []));
+    if (requested.some(scope => object(scope) && typeof scope.id === 'string' && scope.id !== review.scope && !priorScopeIds.has(scope.id))) {
+      return blocked('SCOPE_DECLARATION_MISMATCH', review.scope, '/scopes', '范围声明只能绑定当前审核范围或沿用已发布范围');
+    }
+    const publishedRecords = new Map<string, KnowledgeRecord>();
+    for (const record of Array.isArray(body.records) ? body.records : []) {
+      if (object(record) && typeof record.id === 'string') publishedRecords.set(record.id, record as unknown as KnowledgeRecord);
+    }
+    const meta = declarations(reader, publishedRecords, (base?.raw.scopes ?? []) as ScopeProgress[], currentModels, body.revision);
+    const markdown = await prepareMarkdown(root, reader.documents, (Array.isArray(base?.raw.documents) ? base.raw.documents : []) as DocumentPin[]);
+    if (!meta.data || meta.diagnostics.length || markdown.diagnostics.length) {
+      return rejected([...meta.diagnostics, ...markdown.diagnostics]);
+    }
+    if (markdown.reviewed.some(item => item.conflicts.length)) {
+      return blocked('MERGE_CONFLICT', review.scope, '/documents', '冲突已保留，请处理人工稿与建议后重新提交范围候选');
+    }
+    ({ dependencies, scopes } = meta.data);
+    documents = markdown.pins;
+    blobs = markdown.blobs;
+  } else if (Array.isArray(documents)) {
+    await readDocuments(root, documents as DocumentPin[]);
+  }
   const result = await publishRevision(root, { ...body, coverage_digest: digest(coverage), dependencies, scopes,
-    ...(Array.isArray(documents) ? { documents } : {}) }, undefined, undefined, { coverage, verify });
+    ...(Array.isArray(documents) ? { documents } : {}) }, blobs, undefined, { coverage, verify });
   return 'digest' in result ? { ...result, coverage_report } : result;
 }
 

@@ -121,8 +121,7 @@ export async function listKnowledgeClues(root: string, project_id: string): Prom
 }
 
 export async function knowledgeChangeFilter(root: string) {
-  const managed = [await documentationDirectory(root), ...knowledgeRevisionDirectories(root),
-    resolve(root, '.product-docs'), resolve(root, 'docs/knowledge/content'), resolve(root, 'docs/knowledge/reliability')];
+  const managed = [await documentationDirectory(root), ...knowledgeRevisionDirectories(root), resolve(root, '.product-docs')];
   return (absolute: string) => absolute !== resolve(root, 'product-docs.lock.json') &&
     !managed.some(directory => !isOutside(slash(relative(directory, absolute))));
 }

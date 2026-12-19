@@ -1,0 +1,102 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { digest, object } from '../../schema/knowledge.ts';
+import { canonicalProjectPath } from '../paths.ts';
+import { runSelection } from '../selection/index.ts';
+import { readSelectionJson } from '../selection/request.ts';
+
+const configFile = '.product-docs/rag-distribution.json';
+const exportRoot = '.product-docs/exports';
+export const blocked = (code: string) => ({ status: 'blocked' as const, code });
+const identifier = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,95}$/.test(value);
+const safeMetadata = (value: unknown): value is string => typeof value === 'string' && value.length <= 200 &&
+  value.trim() === value && value.length > 0 && !/[\x00-\x1f<>\[\]#\\/]/.test(value);
+const sha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+
+type ApprovedItem = { target: string; title: string; questions: string[] };
+type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[] };
+
+function validItem(value: unknown): value is ApprovedItem {
+  return object(value) && Object.keys(value).length === 3 && identifier(value.target) && safeMetadata(value.title) &&
+    Array.isArray(value.questions) && value.questions.length <= 8 && value.questions.every(safeMetadata);
+}
+
+function destination(value: unknown): Destination | undefined {
+  if (!object(value) || value.version !== 1 || Object.keys(value).length !== 6 || !identifier(value.project) ||
+      !identifier(value.dataset) || typeof value.endpoint !== 'string' ||
+      typeof value.knowledge_digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.knowledge_digest) ||
+      !Array.isArray(value.items) || !value.items.length || !value.items.every(validItem) ||
+      new Set(value.items.map(item => item.target)).size !== value.items.length) return;
+  const url = new URL(value.endpoint);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value.endpoint) return;
+  return { project: value.project, endpoint: url.origin, dataset: value.dataset,
+    knowledge_digest: value.knowledge_digest, items: value.items };
+}
+
+export type Entry = { id: string; content_digest: string; title: string; questions: string[]; text: string; reference: string };
+
+export async function prepareRelease(root: string) {
+  const selection = await runSelection(root, { export: false, rag: true });
+  if (!('internal' in selection) || !selection.internal || !selection.ragItems) {
+    return blocked('RAG_SELECTION_NOT_AUTHORIZED');
+  }
+  try {
+    const config = destination(await readSelectionJson(root, configFile));
+    const { scope, role, language, product_version, revision, digest: knowledgeDigest } = selection.internal;
+    if (!config || config.knowledge_digest !== knowledgeDigest) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+    const entries: Entry[] = [];
+    const approved = new Map(config.items.map(item => [item.target, item]));
+    for (const item of selection.ragItems) {
+      const meta = approved.get(item.target);
+      if (!meta) continue;
+      const id = 'rule-' + digest([config.project, scope, role, language, item.target]).slice(0, 32);
+      const { title, questions } = meta;
+      entries.push({ id, content_digest: digest({ title, questions, text: item.text }),
+        title, questions, text: item.text, reference: 'manual.md#' + id });
+    }
+    if (!entries.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+    entries.sort((a, b) => a.id.localeCompare(b.id));
+    const manual = entries.map(item => `<a id="${item.id}"></a>\n\n## ${item.title}\n\n${item.text}\n`).join('\n');
+    const jsonl = entries.map(item => JSON.stringify(item)).join('\n') + '\n';
+    const gaps = selection.internal.items.length !== entries.length || selection.status === 'partial';
+    const manifest = { schema_version: 1, project: config.project, scope, role, language, product_version, purpose: 'rag',
+      knowledge_revision: revision, knowledge_digest: knowledgeDigest, partial: gaps,
+      files: { 'manual.md': sha(manual), 'entries.jsonl': sha(jsonl) },
+      items: entries.map(({ id, content_digest, reference }) => ({ id, content_digest, reference })) };
+    return { status: 'ready' as const, config, manifest, entries, seal: digest([manifest, config]),
+      files: { 'manual.md': manual, 'entries.jsonl': jsonl, 'manifest.json': JSON.stringify(manifest, null, 2) + '\n' } };
+  } catch {
+    return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+  }
+}
+
+export type Release = Extract<Awaited<ReturnType<typeof prepareRelease>>, { status: 'ready' }>;
+
+export async function saveRelease(root: string, release: Release) {
+  const parent = await canonicalProjectPath(root, exportRoot);
+  await mkdir(parent, { recursive: true });
+  const relativePath = exportRoot + '/rag-' + digest(release.manifest);
+  const path = await canonicalProjectPath(root, relativePath);
+  const stage = await mkdtemp(join(parent, '.rag-'));
+  try {
+    for (const [name, content] of Object.entries(release.files)) await writeFile(join(stage, name), content, { flag: 'wx' });
+    try { await rename(stage, path); }
+    catch (error) {
+      const existing = await Promise.all(Object.entries(release.files).map(async ([name, content]) =>
+        await readFile(await canonicalProjectPath(root, join(path, name)), 'utf8') === content));
+      if (!existing.every(Boolean)) throw error;
+    }
+    return relativePath;
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function exportRag(root: string) {
+  const release = await prepareRelease(root);
+  if (release.status !== 'ready') return release;
+  const directory = await saveRelease(root, release);
+  return { status: release.manifest.partial ? 'partial' : 'completed', directory, items: release.entries.length,
+    knowledge_revision: release.manifest.knowledge_revision };
+}
