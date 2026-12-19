@@ -483,10 +483,44 @@ test('确认起点跨进程保留，到期后仍列出待处理条目且不重�
   assert.equal(second.status, 'pending', JSON.stringify(second));
   assert.equal(second.code, 'RAGFLOW_INDEX_TIMEOUT', JSON.stringify(second));
   assert.ok(Array.isArray(second.pending) && second.pending.length === 3, JSON.stringify(second));
-  assert.equal(remote.posted.length, 3);
+  assert.equal(remote.posted.length, 6);
+  const started = JSON.parse(readFileSync(ledgerFile(f.project), 'utf8')).started_at as string;
   const third = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '12000' });
   assert.equal(third.code, 'RAGFLOW_INDEX_TIMEOUT', JSON.stringify(third));
-  assert.equal(remote.posted.length, 3);
+  assert.ok(Array.isArray(third.pending) && third.pending.length === 3, JSON.stringify(third));
+  assert.equal(remote.posted.length, 9);
+  assert.equal(JSON.parse(readFileSync(ledgerFile(f.project), 'utf8')).started_at, started);
+});
+
+function ledgerFile(project: string) {
+  const dir = join(project, '.product-docs/exports');
+  const name = readdirSync(dir).find(file => file.startsWith('rag-ledger-') && file.endsWith('.json'));
+  return name ? join(dir, name) : '';
+}
+
+test('索引超时后同一清单重跑仍可补发丢失分块，且不改写首次起点', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  await f.exportPack();
+  remote.setHoldIndex(true);
+  const timedOut = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '1200' });
+  assert.equal(timedOut.status, 'pending', JSON.stringify(timedOut));
+  assert.equal(timedOut.code, 'RAGFLOW_INDEX_TIMEOUT', JSON.stringify(timedOut));
+  assert.ok(Array.isArray(timedOut.pending) && timedOut.pending.length === 3, JSON.stringify(timedOut));
+  const started = JSON.parse(readFileSync(ledgerFile(f.project), 'utf8')).started_at as string;
+  const postedAfterTimeout = remote.posted.length;
+  remote.setHoldIndex(false);
+  const published = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '1200' });
+  assert.equal(published.status, 'completed', JSON.stringify(published));
+  assert.equal(remote.posted.length, postedAfterTimeout + 3);
+  assert.equal(remote.chunkContents().length, 3);
+  const ledger = JSON.parse(readFileSync(ledgerFile(f.project), 'utf8'));
+  assert.equal(ledger.started_at, started);
+  assert.equal(typeof ledger.timed_out_at, 'string');
+  assert.ok(Date.now() - Date.parse(started) >= 1200);
+  const pointer = JSON.parse(readFileSync(pointerFile(f.project), 'utf8'));
+  assert.equal(pointer.started_at, started);
 });
 
 test('迟到分块出现后重跑不重复发送', async t => {

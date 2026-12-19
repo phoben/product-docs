@@ -18,6 +18,7 @@ type SyncState = {
 };
 type Ledger = {
   endpoint: string; dataset: string; document: string; manifest_digest: string; started_at: string; sent: string[];
+  timed_out_at?: string;
 };
 export type IndexedRelease = Backend & { document: string; seal: string; manifest_digest: string; knowledge_revision: number };
 
@@ -135,7 +136,8 @@ async function readLedger(root: string, config: Backend): Promise<Ledger | undef
   const value: unknown = JSON.parse(text);
   if (!object(value) || value.endpoint !== config.endpoint || value.dataset !== config.dataset ||
       !backendId(value.document) || typeof value.manifest_digest !== 'string' || typeof value.started_at !== 'string' ||
-      !Array.isArray(value.sent) || !value.sent.every(id => typeof id === 'string')) return;
+      !Array.isArray(value.sent) || !value.sent.every(id => typeof id === 'string') ||
+      value.timed_out_at !== undefined && typeof value.timed_out_at !== 'string') return;
   return value as Ledger;
 }
 
@@ -260,10 +262,12 @@ export async function publishRag(root: string) {
       const sent = new Set(ledger?.manifest_digest === manifestDigest ? ledger.sent : []);
       const receipts: ItemReceipt[] = [];
 
+      let timedOutAt = ledger?.manifest_digest === manifestDigest ? ledger.timed_out_at : undefined;
       const persistLedger = async () => {
         await writeSync(root, ledgerPath(config), {
           endpoint: config.endpoint, dataset: config.dataset, document: doc.id,
           manifest_digest: manifestDigest, started_at: started, sent: [...sent],
+          ...(timedOutAt ? { timed_out_at: timedOutAt } : {}),
         } satisfies Ledger);
       };
 
@@ -326,6 +330,7 @@ export async function publishRag(root: string) {
       const pendingResult = (pending: string[], retrievePending: string[] = []) => {
         const elapsed = Date.now() - Date.parse(started);
         const timeout = elapsed >= confirmBudgetMs();
+        if (timeout && !timedOutAt) timedOutAt = new Date().toISOString();
         const waiting = [...new Set([...pending, ...retrievePending])];
         const items = release.entries.map(entry => ({
           id: entry.id, send: receipts.find(item => item.id === entry.id)?.send ?? 'sent',
@@ -338,8 +343,8 @@ export async function publishRag(root: string) {
 
       await persistLedger();
       const remaining = () => confirmBudgetMs() - (Date.now() - Date.parse(started));
-      await sendMissing(remaining() > 0);
-      const deadline = Date.now() + Math.min(Math.max(remaining(), 0), 8000);
+      await sendMissing(true);
+      const deadline = Date.now() + Math.min(Math.max(remaining(), 0) || 8000, 8000);
       for (;;) {
         const pending = await pendingNow();
         if (!pending.length) {
@@ -360,7 +365,11 @@ export async function publishRag(root: string) {
           }
           if (retrievePending.length) {
             await persistLedger();
-            if (Date.now() >= deadline) return pendingResult([], retrievePending);
+            if (Date.now() >= deadline) {
+              const result = pendingResult([], retrievePending);
+              await persistLedger();
+              return result;
+            }
             await setTimeout(400);
             continue;
           }
@@ -384,8 +393,9 @@ export async function publishRag(root: string) {
             items: release.entries.length, knowledge_revision: indexed.knowledge_revision, targets: items };
         }
         if (Date.now() >= deadline) {
+          const result = pendingResult(pending);
           await persistLedger();
-          return pendingResult(pending);
+          return result;
         }
         await setTimeout(400);
       }
