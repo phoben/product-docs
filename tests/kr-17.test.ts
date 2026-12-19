@@ -29,7 +29,7 @@ function seal<T extends object>({ digest: _previous, ...body }: T & { digest?: s
 }
 const taskPin = (value: object) => ({ id: 'review', sha256: createHash('sha256').update(JSON.stringify(value)).digest('hex') });
 
-function project(t: TestContext) {
+function project(t: TestContext, conclusion?: string) {
   const parent = mkdtempSync(join(tmpdir(), 'KR-17 授权 '));
   const root = join(parent, 'project');
   const trust = join(parent, 'evaluations.json');
@@ -48,16 +48,21 @@ function project(t: TestContext) {
     return JSON.parse(result.stdout || result.stderr);
   };
   const cli = (...args: string[]) => call(args);
-  write('.product-docs/inputs/knowledge.json', knowledge);
+  write('.product-docs/inputs/knowledge.json', conclusion ? { ...knowledge, records: knowledge.records.map(record =>
+    record.kind === 'claim' ? { ...record, conclusion } : record.kind === 'evidence'
+      ? { ...record, source_commit: '1eaf30774d84ff316450305196858c2017546648' } : record) } : knowledge);
   cpSync(new URL('../examples/knowledge-reliability/receipt-rule.ts', import.meta.url), join(root, 'receipt-rule.ts'));
-  assert.equal(cli('knowledge', 'save').digest, reliability.baseline.digest);
+  const saved = cli('knowledge', 'save');
+  assert.equal(saved.status, 'completed');
+  const baseline = conclusion ? { ...reliability.baseline, digest: saved.digest } : reliability.baseline;
+  assert.equal(saved.digest, baseline.digest);
   const report = seal({ ...reliability.evaluations[0], status: 'validated', limits: ['内部评测明细'] });
-  const review = seal({ ...development, evaluation: { id: report.id, revision: report.revision, digest: report.digest },
+  const review = seal({ ...development, baseline, evaluation: { id: report.id, revision: report.revision, digest: report.digest },
     inventory: { ...development.inventory, independence: 'independent', candidates: development.inventory.questions,
       expected: development.inventory.questions } });
-  const bundle = seal({ ...reliability, scope_reports: [review, runtime], evaluations: [report] });
+  const bundle = seal({ ...reliability, baseline, scope_reports: [review, conclusion ? seal({ ...runtime, baseline }) : runtime], evaluations: [report] });
   write('docs/knowledge/reliability/0000000000000001.json', bundle);
-  const evaluationAuthority = { version: 1 as const, entries: [{ baseline: reliability.baseline,
+  const evaluationAuthority = { version: 1 as const, entries: [{ baseline,
     scope_digest: digest([review.scope, reliability.risks[0]]), report }] };
   writeFileSync(trust, JSON.stringify(evaluationAuthority));
   const task = { questions: [question, { ...question, id: 'ONLINE', purpose: 'runtime',
@@ -99,11 +104,46 @@ async function connect(t: TestContext, root: string, env: NodeJS.ProcessEnv, pol
   const initialized = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: '验收', version: '1' } });
   assert.equal(initialized.protocolVersion, '2025-11-25');
   send('notifications/initialized', {});
-  return async (args: object) => (await request('tools/call', { name: 'ontowick_context', arguments: args })).structuredContent;
+  const call = (args: object) => request('tools/call', { name: 'ontowick_context', arguments: args });
+  return Object.assign(async (args: object) => (await call(args)).structuredContent, { envelope: call });
 }
 
 const input = { taskId: 'review', goal, maxTokens: 20000 };
 const compare = ({ questions, results, total }: ReturnType<typeof JSON.parse>) => ({ questions, results, total });
+
+test('分题简要回执直接交付业务结论、条件和引用，且保留采用范围', async t => {
+  const conclusion = '启用超收策略时，普通 A 仓允许按订单行计划量累计超收 5%。';
+  const { root, restricted, env, policyFile, authorize, policy } = project(t, conclusion);
+  const mcp = await connect(t, root, { ...env, ONTOWICK_QUERY_POLICY_FILE: policyFile });
+  const full = await mcp(input);
+  const envelope = await mcp.envelope({ ...input, format: 'conclusions' });
+  const compact = envelope.structuredContent;
+  const cli = restricted('--format', 'conclusions', '--max-tokens', '20000');
+  assert.deepEqual(compare(compact), compare(cli));
+  const source = compact.results.find((item: { question_id: string }) => item.question_id === 'SOURCE');
+  const detailed = full.results.find((item: { question_id: string }) => item.question_id === 'SOURCE');
+  assert.equal(source.record.conclusion, conclusion);
+  assert.deepEqual(source.record.conditions, detailed.record.conditions);
+  assert.deepEqual(source.record.valid_time, detailed.record.valid_time);
+  assert.equal(source.basis[0].path, 'receipt-rule.ts');
+  assert.equal(source.basis[0].locator, detailed.basis[0].locator);
+  assert.equal(source.basis[0].source_commit, '1eaf30774d84ff316450305196858c2017546648');
+  assert.equal(source.basis[0].evidence_version, detailed.basis[0].source_version);
+  assert.equal(source.basis[0].sha256, undefined);
+  assert.deepEqual(envelope.content, []);
+  assert.deepEqual(compact.questions.map((item: { confidence: { may_rely_on_scope: boolean } }) => item.confidence.may_rely_on_scope),
+    [true, false]);
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length);
+  assert.equal(compact.questions[0].confidence.dimensions, undefined);
+  const tiny = await mcp({ ...input, format: 'conclusions', maxTokens: 1 });
+  assert.equal(tiny.code, 'QUERY_BUDGET_TOO_SMALL');
+  assert.equal((await mcp({ ...input, cursor: tiny.next_cursor })).code, 'CURSOR_INVALID');
+  const resumed = await mcp({ ...input, format: 'conclusions', cursor: tiny.next_cursor });
+  assert.equal(resumed.results[0].record.conclusion, conclusion);
+  authorize({ ...policy, permissionVersion: 'revoked', records: policy.records.filter(item => !item.id.startsWith('evidence_')) });
+  const denied = await mcp({ ...input, format: 'conclusions' });
+  assert.doesNotMatch(JSON.stringify(denied), /允许按订单行计划量累计超收|receipt-rule\.ts/);
+});
 
 test('KR-18 三个入口协商严格模式，缺少能力的范围被扣留且其余范围仍可查询', async t => {
   const { root, restricted, env, policy, authorize, policyFile, write } = project(t);

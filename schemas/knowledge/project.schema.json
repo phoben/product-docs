@@ -106,6 +106,7 @@
         "predicate": { "$ref": "#/$defs/name" },
         "model_versions": { "$ref": "#/$defs/versions" },
         "conditions": { "type": "object" },
+        "conclusion": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S" },
         "atomic_rule": {
           "type": "object",
           "required": ["phase", "severity"],
@@ -137,6 +138,7 @@
       "properties": {
         "source_id": { "$ref": "#/$defs/name" },
         "source_version": { "$ref": "#/$defs/name" },
+        "source_commit": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
         "path": { "type": "string", "pattern": "^(?!/|[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$" },
         "locator": { "$ref": "#/$defs/name" },
         "sha256": { "$ref": "#/$defs/digest" },

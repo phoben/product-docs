@@ -22,6 +22,7 @@ export const normalizeQuery = (value: string) => value.normalize('NFC').trim().t
 export const matchNames = ['id', 'name', 'alias', 'source', 'text', 'listing'] as const;
 export const businessKeyField = 6;
 export const sourceSymbolField = 7;
+export const claimConclusionField = 8;
 
 export function projectKnowledge(snapshot: PublishedRevision, documents: Document[]): Projection {
   const records = (snapshot.raw.records as KnowledgeRecord[]).filter(record => record.lifecycle === 'active')
@@ -58,6 +59,7 @@ export function projectKnowledge(snapshot: PublishedRevision, documents: Documen
         const claim = record as Claim;
         field(id, businessKeyField, claim.key);
         field(id, 3, claim.predicate);
+        if (claim.conclusion) field(id, claimConclusionField, claim.conclusion);
         edge(id, claim.subject, 'subject');
         break;
       }

@@ -34,6 +34,26 @@ test('V06 以自然表达查回普通仓超收规则及其原始依据', async t
   assert.ok('sources' in answer.results[0] && answer.results[0].sources.some(item => item.path === 'receipt-rule.ts'));
 });
 
+test('自然检索可以命中规则结论中的业务词，撤回依据后不能用结论反查', async t => {
+  const evidence = knowledge.records.find(record => record.kind === 'evidence')!;
+  const { root } = await project(t, { ...knowledge, records: knowledge.records.map(record => record.id === rule
+    ? { ...record, name: '签发数量校验', conclusion: '锁定原明细后重算可用量，申请超过可用量时拒绝。' } : record) });
+  const text = '原明细申请超过可用量怎么办';
+  const result = await read(root, text);
+  assert.ok('results' in result && result.results);
+  assert.equal(result.results[0]?.record.id, rule);
+  assert.ok(result.results[0]?.basis?.some(item => item.id === evidence.id));
+
+  const request = { text, kind: 'claim', locate: true };
+  const host = { subject: 'reader', permissionVersion: 'v1', records: knowledge.records,
+    cursorKey: Buffer.alloc(32, 6), now: () => new Date('2026-12-13T12:00:00Z') };
+  const allowed = await queryKnowledge(root, request, host);
+  assert.ok('results' in allowed && allowed.results?.some(hit => hit.record.id === rule));
+  const revoked = await queryKnowledge(root, request, { ...host, permissionVersion: 'v2',
+    records: host.records.filter(record => record !== evidence) });
+  assert.ok('results' in revoked && revoked.results?.length === 0);
+});
+
 test('V06 从点号限定源码符号反查规则，精确业务键仍可定位同一依据', async t => {
   const evidence = knowledge.records.find(record => record.kind === 'evidence')!;
   const { root } = await project(t, {

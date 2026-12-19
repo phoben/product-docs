@@ -130,10 +130,10 @@ export async function openQuery(options: OpenQueryOptions): Promise<QueryClient>
     },
     async context(request: SdkContextRequest) {
       if (closing) return closed();
-      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'requireEvidenceMode'].includes(key)) ||
-          typeof request.taskId !== 'string' || typeof request.goal !== 'string') return invalidRequest();
-      const { taskId, goal, maxTokens, cursor, requireEvidenceMode } = request;
-      const result = await tracked(current => delivery.context({ taskId, goal, maxTokens, cursor, requireEvidenceMode }, current));
+      if (!object(request) || Object.keys(request).some(key => !['taskId', 'goal', 'maxTokens', 'cursor', 'format', 'requireEvidenceMode'].includes(key)) ||
+          typeof request.taskId !== 'string' || typeof request.goal !== 'string' || request.format !== undefined && request.format !== 'conclusions') return invalidRequest();
+      const { taskId, goal, maxTokens, cursor, format, requireEvidenceMode } = request;
+      const result = await tracked(current => delivery.context({ taskId, goal, maxTokens, cursor, format, requireEvidenceMode }, current));
       if (!('result' in result)) return result;
       if (result.receipt) delivery.record({ taskId, goal }, result.receipt);
       return result.result;

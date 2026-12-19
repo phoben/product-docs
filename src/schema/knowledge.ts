@@ -20,6 +20,7 @@ export type NavigationRecord = KnowledgeRecord & {
 export type Claim = KnowledgeRecord & {
   key: string; subject: string; predicate: string; model_versions: Record<string, string>;
   value: unknown; conditions: RecordData; perspective: EvidencePerspective; valid_time: Interval | { state: 'unknown' }; record_time: Interval; evidence_ids: string[];
+  conclusion?: string;
   atomic_rule?: { phase: string; severity: 'blocking' | 'warning' | 'informational' };
 };
 type Interval = { from: string; to: string | null };

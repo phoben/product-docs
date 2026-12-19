@@ -9,7 +9,7 @@ import type { Projection } from './projection.ts';
 import { createFullText, fillFullText, searchFullText } from './full-text.ts';
 
 const cachePath = '.product-docs/cache/knowledge.sqlite';
-const indexVersion = 3;
+const indexVersion = 4;
 const fullTextTable = (snapshot: PublishedRevision) => 'fts_' + snapshot.digest;
 
 export class QueryIndexReadError extends Error {}

@@ -3,8 +3,9 @@ import type { Evidence } from '../../schema/knowledge-evidence.ts';
 import { conditionMatch } from '../knowledge/relation-expansion.ts';
 
 export function sourceLocation(record: Evidence) {
-  const { id, revision, path, locator, source_id, source_version, sha256, method, collected_at, perspective } = record;
+  const { id, revision, path, locator, source_id, source_version, source_commit, sha256, method, collected_at, perspective } = record;
   return { id, revision, path, locator, source_id, source_version, sha256, method, collected_at, perspective,
+    ...(source_commit ? { source_commit } : {}),
     original: record.derived_from === undefined };
 }
 
