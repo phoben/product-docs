@@ -16,11 +16,24 @@ const object = (value: unknown): value is Record<string, unknown> =>
 
 export async function serveMcp(args: string[]) {
   const [flag, project, mode] = args;
+  if (flag === '--rag-release') {
+    try {
+      if (args.length !== 2) throw new Error();
+      const { ragReader, ragTool } = await import('./rag.ts');
+      const query = await ragReader(project);
+      await serveMcpConnection((await packageVersion()).version, [ragTool], (_, input) => query(input));
+    } catch {
+      process.stderr.write('启动 RAG MCP 须指定可核对的发布回执绝对路径和本机检索凭据。\n');
+      process.exitCode = 1;
+    }
+    return;
+  }
   const policy = process.env.ONTOWICK_MCP_POLICY;
   const policyFile = process.env.ONTOWICK_QUERY_POLICY_FILE;
   const owner = mode === '--local-owner';
   const connectionKey = randomBytes(32);
-  let root, host, version, directory, subject;
+  let root, host, version, directory;
+  let subject: string | undefined;
   try {
     if (flag !== '--project' || !project || !isAbsolute(project) || args.length !== (owner ? 3 : 2) ||
         [owner, policy !== undefined, policyFile !== undefined].filter(Boolean).length !== 1) throw new Error();
@@ -41,7 +54,28 @@ export async function serveMcp(args: string[]) {
   };
   const delivery = owner ? undefined : createDeliverySession(root);
   const tools = [queryTool, contextTool, ...(delivery ? [summaryTool, detailsTool] : [])];
+  await serveMcpConnection(version, tools, async (name, requestArgs) => {
+    if (!await sameDirectory()) throw new Error();
+    const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
+    if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
+    let captured: { task: TaskContextRequest; receipt: ContributionQueryReceipt } | undefined;
+    const result = name === queryTool.name ? await queryToolResult(root, requestArgs, authorization)
+      : name === contextTool.name ? await contextToolResult(root, requestArgs, authorization, delivery && authorization ? async task => {
+        const { result, receipt } = await delivery.context(task, authorization);
+        if (receipt) captured = { task, receipt };
+        return result;
+      } : undefined)
+      : await deliveryToolResult(requestArgs, task => name === summaryTool.name
+        ? delivery!.prepare(task, authorization!) : delivery!.details(task, authorization!));
+    if (!await sameDirectory() || policyFile !== undefined &&
+        digest(authorization) !== digest(await fileQueryPolicy(root, policyFile, connectionKey))) throw new Error();
+    if (captured) delivery?.record(captured.task, captured.receipt);
+    return result;
+  });
+}
 
+async function serveMcpConnection(version: string, tools: { name: string }[],
+  invoke: (name: string, args: unknown) => Promise<object>) {
   let phase: 'initial' | 'awaiting' | 'ready' = 'initial';
   const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   const pending = new Set<Promise<void>>();
@@ -75,27 +109,12 @@ export async function serveMcp(args: string[]) {
     } else if (phase !== 'ready') fail(-32002, 'MCP 连接尚未完成初始化');
     else if (method === 'tools/list') respond({ tools });
     else if (method === 'tools/call') {
-      if (!object(params) || !tools.some(tool => tool.name === params.name)) { fail(-32602, '未知的 MCP 工具'); continue; }
+      if (!object(params) || typeof params.name !== 'string' || !tools.some(tool => tool.name === params.name)) {
+        fail(-32602, '未知的 MCP 工具');
+        continue;
+      }
       const { name } = params;
-      const requestArgs = params.arguments ?? {};
-      const operation = (async () => {
-        if (!await sameDirectory()) throw new Error();
-        const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
-        if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
-        let captured: { task: TaskContextRequest; receipt: ContributionQueryReceipt } | undefined;
-        const result = name === queryTool.name ? await queryToolResult(root, requestArgs, authorization)
-          : name === contextTool.name ? await contextToolResult(root, requestArgs, authorization, delivery && authorization ? async task => {
-            const { result, receipt } = await delivery.context(task, authorization);
-            if (receipt) captured = { task, receipt };
-            return result;
-          } : undefined)
-          : await deliveryToolResult(requestArgs, task => name === summaryTool.name
-            ? delivery!.prepare(task, authorization!) : delivery!.details(task, authorization!));
-        if (!await sameDirectory() || policyFile !== undefined &&
-            digest(authorization) !== digest(await fileQueryPolicy(root, policyFile, connectionKey))) throw new Error();
-        if (captured) delivery?.record(captured.task, captured.receipt);
-        return result;
-      })()
+      const operation = invoke(name, params.arguments ?? {})
         .then(result => { respond(result); }, () => { fail(-32603, '无法执行本机查询'); });
       pending.add(operation);
       void operation.finally(() => pending.delete(operation));

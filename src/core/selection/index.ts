@@ -22,7 +22,7 @@ type SelectedItem = {
   sources: ReturnType<typeof sourceLocation>[];
   images: { id: string; sha256: string; path: string }[];
 };
-type Mode = { export: boolean; sections?: boolean; production?: boolean; allowMissingImages?: boolean } | { media: string };
+type Mode = { export: boolean; sections?: boolean; production?: boolean; allowMissingImages?: boolean; rag?: boolean } | { media: string };
 
 export async function runSelection(root: string, mode: Mode) {
   try {
@@ -35,6 +35,7 @@ export async function runSelection(root: string, mode: Mode) {
 async function select(root: string, mode: Mode) {
   const request = selectionRequest(await readSelectionJson(root, selectInput).catch(() => undefined));
   if (!request) return blocked('INVALID_SELECTION_REQUEST');
+  if ('rag' in mode && mode.rag && request.binding.purpose !== 'rag') return blocked('RAG_SELECTION_NOT_AUTHORIZED');
   const authorized = await readSelectionGrant(root, request.binding);
   if (!authorized) return blocked('SELECTION_NOT_AUTHORIZED');
   const { grant, controlled } = authorized;
@@ -86,6 +87,7 @@ async function select(root: string, mode: Mode) {
   const items: SelectedItem[] = [];
   const decisionSeals: string[] = [];
   const materials: string[] = [];
+  const ragItems: { target: string; text: string }[] = [];
   const sections: { text: string; images: { path: string; sourcePath: string }[] }[] = [];
   const useSections = 'sections' in mode && mode.sections;
   const modeAllowsMissingImages = 'allowMissingImages' in mode && mode.allowMissingImages;
@@ -174,6 +176,13 @@ async function select(root: string, mode: Mode) {
       return [];
     });
     if (attachments.length !== attached.length && !modeAllowsMissingImages) continue;
+    if ('rag' in mode && mode.rag) {
+      if (attachments.length) {
+        recordDiagnostic({ target, code: 'RAG_TEXT_ONLY' });
+        continue;
+      }
+      ragItems.push({ target, text });
+    }
     if (decisionSeal) decisionSeals.push(decisionSeal);
     if (useSections) sections.push({ text, images: attachments.map(({ image, pin }) => ({ path: image.path, sourcePath: pin.path })) });
     if (!useSections || modeAllowsMissingImages) materials.push([text, ...attachments.map(({ image }) => image.label + '（' + image.path + '）')].join('\n'));
@@ -202,6 +211,7 @@ async function select(root: string, mode: Mode) {
   const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } :
     { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
+    ...(mode.rag ? { ragItems } : {}),
     ...(mode.production ? { referenceTexts } : {}),
     ...('production' in mode ? { authorizationSeal: knowledgeDigest(authorized) } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics,
