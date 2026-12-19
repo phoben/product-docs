@@ -1,15 +1,38 @@
-import { open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { canonicalProjectPath } from '../paths.ts';
 
 const ownerPattern = /^owner-([1-9]\d*)-[0-9a-f-]{36}$/;
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const windowsReleaseGap = (code?: string) =>
+  process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '');
+
+async function lockMissing(root: string, lock: string) {
+  try {
+    await lstat(await canonicalProjectPath(root, lock));
+    return false;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return true;
+    if (windowsReleaseGap(errorCode(error))) return false;
+    throw error;
+  }
+}
 
 async function removeEmpty(root: string, lock: string) {
-  try { await rmdir(await canonicalProjectPath(root, lock)); }
-  catch (error) {
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(error) ?? '')) throw error;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      await rmdir(await canonicalProjectPath(root, lock));
+      return;
+    } catch (error) {
+      const code = errorCode(error);
+      if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code ?? '')) return;
+      if (!windowsReleaseGap(code)) throw error;
+      await setTimeout(25);
+      if (await lockMissing(root, lock)) return;
+    }
   }
+  if (await lockMissing(root, lock)) return;
+  throw Object.assign(new Error('只写一次的文件锁释放未完成，停止覆盖'), { code: 'EPERM' });
 }
 
 async function removeOwner(root: string, lock: string, owner: string) {
@@ -34,11 +57,18 @@ async function recoverOwner(root: string, lock: string, owners: string[]) {
 }
 
 async function readOwners(root: string, lock: string) {
-  try { return await readdir(await canonicalProjectPath(root, lock)); }
-  catch (error) {
-    if (errorCode(error) === 'ENOENT') return;
-    throw error;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try { return await readdir(await canonicalProjectPath(root, lock)); }
+    catch (error) {
+      const code = errorCode(error);
+      if (code === 'ENOENT') return;
+      if (!windowsReleaseGap(code)) throw error;
+      await setTimeout(25);
+      if (await lockMissing(root, lock)) return;
+    }
   }
+  if (await lockMissing(root, lock)) return;
+  throw Object.assign(new Error('只写一次的文件锁状态无法确认，停止覆盖'), { code: 'EPERM' });
 }
 
 export async function withWriteOnceLock<T>(

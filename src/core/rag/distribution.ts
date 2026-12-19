@@ -15,7 +15,7 @@ const safeMetadata = (value: unknown): value is string => typeof value === 'stri
 const sha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 type ApprovedItem = { target: string; title: string; questions: string[] };
-type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[] };
+type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[]; withdrawn: string[] };
 
 function validItem(value: unknown): value is ApprovedItem {
   return object(value) && Object.keys(value).length === 3 && identifier(value.target) && safeMetadata(value.title) &&
@@ -23,16 +23,24 @@ function validItem(value: unknown): value is ApprovedItem {
 }
 
 function destination(value: unknown): Destination | undefined {
-  if (!object(value) || value.version !== 1 || Object.keys(value).length !== 6 || !identifier(value.project) ||
+  if (!object(value) || value.version !== 1 || !identifier(value.project) ||
       !identifier(value.dataset) || typeof value.endpoint !== 'string' ||
       typeof value.knowledge_digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.knowledge_digest) ||
       !Array.isArray(value.items) || !value.items.length || !value.items.every(validItem) ||
       new Set(value.items.map(item => item.target)).size !== value.items.length) return;
+  const withdrawn = value.withdrawn === undefined ? [] : value.withdrawn;
+  const allowed = new Set(['version', 'project', 'knowledge_digest', 'endpoint', 'dataset', 'items', 'withdrawn']);
+  if (Object.keys(value).some(key => !allowed.has(key)) || !Array.isArray(withdrawn) ||
+      !withdrawn.every(identifier) || new Set(withdrawn).size !== withdrawn.length ||
+      withdrawn.some(target => (value.items as ApprovedItem[]).some(item => item.target === target))) return;
   const url = new URL(value.endpoint);
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value.endpoint) return;
   return { project: value.project, endpoint: url.origin, dataset: value.dataset,
-    knowledge_digest: value.knowledge_digest, items: value.items };
+    knowledge_digest: value.knowledge_digest, items: value.items, withdrawn };
 }
+
+export const ruleId = (project: string, scope: string, role: string, language: string, target: string) =>
+  'rule-' + digest([project, scope, role, language, target]).slice(0, 32);
 
 export type Entry = { id: string; content_digest: string; title: string; questions: string[]; text: string; reference: string };
 
@@ -50,18 +58,19 @@ export async function prepareRelease(root: string) {
     for (const item of selection.ragItems) {
       const meta = approved.get(item.target);
       if (!meta) continue;
-      const id = 'rule-' + digest([config.project, scope, role, language, item.target]).slice(0, 32);
+      const id = ruleId(config.project, scope, role, language, item.target);
       const { title, questions } = meta;
       entries.push({ id, content_digest: digest({ title, questions, text: item.text }),
         title, questions, text: item.text, reference: 'manual.md#' + id });
     }
-    if (!entries.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+    const withdrawn = config.withdrawn.map(target => ruleId(config.project, scope, role, language, target)).sort();
+    if (!entries.length && !withdrawn.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
     entries.sort((a, b) => a.id.localeCompare(b.id));
     const manual = entries.map(item => `<a id="${item.id}"></a>\n\n## ${item.title}\n\n${item.text}\n`).join('\n');
-    const jsonl = entries.map(item => JSON.stringify(item)).join('\n') + '\n';
+    const jsonl = entries.map(item => JSON.stringify(item)).join('\n') + (entries.length ? '\n' : '');
     const gaps = selection.internal.items.length !== entries.length || selection.status === 'partial';
     const manifest = { schema_version: 1, project: config.project, scope, role, language, product_version, purpose: 'rag',
-      knowledge_revision: revision, knowledge_digest: knowledgeDigest, partial: gaps,
+      knowledge_revision: revision, knowledge_digest: knowledgeDigest, partial: gaps, withdrawn,
       files: { 'manual.md': sha(manual), 'entries.jsonl': sha(jsonl) },
       items: entries.map(({ id, content_digest, reference }) => ({ id, content_digest, reference })) };
     return { status: 'ready' as const, config, manifest, entries, seal: digest([manifest, config]),
