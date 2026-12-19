@@ -28,6 +28,11 @@ try {
         $promptText | codex @launch > $logPath 2> "$logPath.stderr"
     } else {
         $tools = 'Read,Glob,Grep,Bash(ontowick *),PowerShell(ontowick *),Bash(./node_modules/.bin/ontowick *),Bash(npm exec --offline *),PowerShell(npm exec --offline *),Bash(node --test *),Bash(git status *),Bash(git diff *),Bash(git rev-parse *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(cat *)'
+        # 项目内入口可能由宿主直接交给 Node。只补允只读查询和清单状态。
+        $direct = 'node ./node_modules/product-docs-workspace/dist/index.js'
+        foreach ($shellTool in 'Bash', 'PowerShell') {
+            $tools += ",${shellTool}($direct context * --read-only --json),${shellTool}($direct flow status --json),${shellTool}($direct flow status purchase --json)"
+        }
         $permission = if ($Write) { 'acceptEdits' } else { 'default' }
         $available = 'Read,Glob,Grep,Bash,PowerShell'
         if ($Write) { $tools += ',Edit,Write'; $available += ',Edit,Write' }
