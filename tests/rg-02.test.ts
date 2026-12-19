@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +47,8 @@ async function ragflow(t: TestContext) {
   const posted: string[] = [];
   let holdIndex = false;
   let holdMatch = '';
+  let holdRetrieve = false;
+  let retrieveDelay = 0;
   let offline = false;
   let next = 1;
   const server = createServer(async (request, response) => {
@@ -97,9 +100,10 @@ async function ragflow(t: TestContext) {
       }
     }
     if (request.method === 'POST' && url.pathname === '/api/v1/retrieval') {
+      if (retrieveDelay) await new Promise(resolve => setTimeout(resolve, retrieveDelay));
       const dataset = Array.isArray(body.dataset_ids) ? String(body.dataset_ids[0]) : '';
       const documentIds = Array.isArray(body.document_ids) ? body.document_ids.map(String) : [];
-      const found = documents.filter(doc => documentIds.includes(doc.id)).flatMap(doc =>
+      const found = holdRetrieve ? [] : documents.filter(doc => documentIds.includes(doc.id)).flatMap(doc =>
         doc.chunks.filter(chunk => chunk.available).map(chunk => ({
           content: chunk.content, dataset_id: dataset, document_id: doc.id,
         })));
@@ -117,10 +121,13 @@ async function ragflow(t: TestContext) {
     docs,
     setHoldIndex(value: boolean) { holdIndex = value; },
     setHoldMatch(value: string) { holdMatch = value; },
+    setHoldRetrieve(value: boolean) { holdRetrieve = value; },
+    setRetrieveDelay(value: number) { retrieveDelay = value; },
     setOffline(value: boolean) { offline = value; },
     releaseHeld() {
       holdIndex = false;
       holdMatch = '';
+      holdRetrieve = false;
       for (const content of posted) {
         for (const doc of docs.values()) {
           if (!doc.chunks.some(chunk => chunk.content === content)) {
@@ -384,6 +391,8 @@ test('单条仅确认接收时只补缺失项，重送同一清单不产生副�
   const pending = await f.publish();
   assert.equal(pending.status, 'pending', JSON.stringify(pending));
   assert.equal(pending.pending.length, 1);
+  assert.equal(remote.posted.filter(text => text.includes('必须先选定可用货架位置')).length, 1,
+    JSON.stringify(remote.posted.filter(text => text.includes('必须先选定可用货架位置'))));
   remote.releaseHeld();
   const published = await f.publish();
   assert.equal(published.status, 'completed', JSON.stringify(published));
@@ -457,4 +466,157 @@ test('索引超时列出具体待处理条目', async t => {
   const pending = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '1200' });
   assert.equal(pending.status, 'pending', JSON.stringify(pending));
   assert.ok(Array.isArray(pending.pending) && pending.pending.length === 3, JSON.stringify(pending));
+});
+
+test('确认起点跨进程保留，到期后仍列出待处理条目且不重发', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  await f.exportPack();
+  remote.setHoldIndex(true);
+  const first = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '12000' });
+  assert.equal(first.status, 'pending', JSON.stringify(first));
+  assert.equal(first.code, 'RAGFLOW_INDEX_PENDING', JSON.stringify(first));
+  assert.equal(remote.posted.length, 3);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  const second = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '12000' });
+  assert.equal(second.status, 'pending', JSON.stringify(second));
+  assert.equal(second.code, 'RAGFLOW_INDEX_TIMEOUT', JSON.stringify(second));
+  assert.ok(Array.isArray(second.pending) && second.pending.length === 3, JSON.stringify(second));
+  assert.equal(remote.posted.length, 3);
+  const third = await f.cli(['rag', 'publish'], { ONTOWICK_RAG_CONFIRM_BUDGET_MS: '12000' });
+  assert.equal(third.code, 'RAGFLOW_INDEX_TIMEOUT', JSON.stringify(third));
+  assert.equal(remote.posted.length, 3);
+});
+
+test('迟到分块出现后重跑不重复发送', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  await f.exportPack();
+  remote.setHoldMatch('必须先选定可用货架位置');
+  const pending = await f.publish();
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.equal(remote.posted.filter(text => text.includes('必须先选定可用货架位置')).length, 1);
+  remote.releaseHeld();
+  const published = await f.publish();
+  assert.equal(published.status, 'completed', JSON.stringify(published));
+  assert.equal(remote.posted.filter(text => text.includes('必须先选定可用货架位置')).length, 1);
+  assert.equal(remote.chunkContents().filter(text => text.includes('必须先选定可用货架位置')).length, 1);
+});
+
+test('索引可读但检索缺项时不报告可检索完成', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  await f.exportPack();
+  remote.setHoldRetrieve(true);
+  const published = await f.publish();
+  assert.notEqual(published.status, 'completed', JSON.stringify(published));
+  assert.equal(published.status, 'pending', JSON.stringify(published));
+  remote.releaseHeld();
+  const confirmed = await f.publish();
+  assert.equal(confirmed.status, 'completed', JSON.stringify(confirmed));
+});
+
+function pointerFile(project: string) {
+  const dir = join(project, '.product-docs/exports');
+  const name = readdirSync(dir).find(file => file.startsWith('rag-current-') && file.endsWith('.json'));
+  return name ? join(dir, name) : '';
+}
+
+test('同一知识修订的不同清单并发返回时不互相覆盖', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  await f.exportPack();
+  assert.equal((await f.publish()).status, 'completed');
+  remote.setRetrieveDelay(4000);
+  const inflight = f.publish();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const destination = f.read('.product-docs/rag-distribution.json');
+  destination.items = destination.items.map((item: { target: string; title: string; questions: string[] }) =>
+    ({ ...item, title: item.title + '改' }));
+  f.write('.product-docs/rag-distribution.json', destination);
+  const exported = await f.exportPack();
+  assert.equal(exported.status, 'completed', JSON.stringify(exported));
+  remote.setRetrieveDelay(0);
+  const winner = await f.publish();
+  const loser = await inflight;
+  assert.equal(winner.status, 'completed', JSON.stringify(winner));
+  const pointer = JSON.parse(readFileSync(pointerFile(f.project), 'utf8'));
+  const receipt = JSON.parse(readFileSync(join(f.project, winner.receipt), 'utf8'));
+  assert.equal(pointer.seal, receipt.seal, JSON.stringify({ pointer, loser, winner }));
+  assert.equal(pointer.manifest_digest, receipt.manifest_digest);
+  const stale = await mcpSearch(receiptPath(f.project, { receipt: loser.receipt ?? winner.receipt }), questions[firstThree[0]])
+    .catch((error: Error) => ({ status: 'blocked', message: error.message }));
+  if (loser.receipt && loser.receipt !== winner.receipt) {
+    assert.notEqual((stale as { status?: string }).status, 'completed');
+  }
+});
+
+function legacyEntry(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'RG01-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path('..');
+  const tar = join(root, 'legacy.tar');
+  execFileSync('git', ['archive', '--format=tar', '-o', tar, '4c6ed44', 'src', 'schemas', 'package.json'], { cwd: repo });
+  execFileSync('tar', ['-xf', tar, '-C', root]);
+  symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
+  return join(root, 'src', 'index.ts');
+}
+
+test('从已安装 RG-01 旧回执接续同一受管文档，旧入口拒绝历史正文', async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  const legacy = legacyEntry(t);
+  const runLegacy = (args: string[]) => new Promise<any>((resolve, reject) => {
+    const child = spawn(process.execPath, [legacy, ...args, '--json'], {
+      cwd: f.project, env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', () => {
+      try { resolve(JSON.parse(stdout.trim() || stderr.trim())); }
+      catch (error) { reject(new Error(stdout + stderr + String(error))); }
+    });
+  });
+  const oldExport = await runLegacy(['rag', 'export']);
+  assert.equal(oldExport.status, 'completed', JSON.stringify(oldExport));
+  const oldPublish = await runLegacy(['rag', 'publish']);
+  assert.equal(oldPublish.status, 'completed', JSON.stringify(oldPublish));
+  const oldReceipt = JSON.parse(readFileSync(join(f.project, oldPublish.receipt), 'utf8'));
+  assert.equal(readdirSync(join(f.project, '.product-docs/exports')).some(name => name.startsWith('rag-current-')), false);
+  const oldDoc = [...remote.docs.values()].find(doc => doc.id === oldReceipt.document);
+  assert.ok(oldDoc);
+  assert.match(oldDoc.name, /^ontowick-[a-f0-9]{64}\.md$/);
+  const unmanaged = await fetch(remote.endpoint + '/api/v1/datasets/demo-dataset/documents?type=empty', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'user-notes.md' }),
+  }).then(response => response.json()) as { data: { id: string } };
+  await fetch(remote.endpoint + '/api/v1/datasets/demo-dataset/documents/' + unmanaged.data.id + '/chunks', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: '用户自建笔记，不得删除' }),
+  });
+  const revised = '<!-- product-docs:begin body -->\n普通 A 仓允许超收时，按订单累计数量验收，最多超收 8%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  const next = await f.republishText(firstThree[0], revised);
+  f.authorize(firstThree, { digest: next.digest, revision: next.revision, items: next.items });
+  const exported = await f.exportPack();
+  assert.equal(exported.status, 'completed', JSON.stringify(exported));
+  const published = await f.publish();
+  assert.equal(published.status, 'completed', JSON.stringify(published));
+  const current = JSON.parse(readFileSync(join(f.project, published.receipt), 'utf8'));
+  assert.equal(current.document, oldReceipt.document);
+  assert.equal([...remote.docs.values()].some(doc => doc.name === 'user-notes.md'), true);
+  assert.equal(remote.chunkContents().some(text => text.includes('用户自建笔记，不得删除')), true);
+  assert.equal(remote.chunkContents().filter(text => text.includes('最多超收 5%')).length, 0);
+  const found = await mcpSearch(receiptPath(f.project, published), questions[firstThree[0]]);
+  assert.match(found.items.map((item: { text: string }) => item.text).join('\n'), /最多超收 8%/);
+  const stale = await mcpSearch(receiptPath(f.project, oldPublish), questions[firstThree[0]])
+    .catch((error: Error) => ({ status: 'blocked', message: error.message }));
+  assert.doesNotMatch(JSON.stringify(stale), /最多超收 5%/);
 });
