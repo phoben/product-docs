@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { setTimeout } from 'node:timers/promises';
 import { withWriteOnceLock } from '../knowledge/write-once-lock.ts';
 import { canonicalPath, canonicalProjectPath } from '../paths.ts';
 import { isVerificationEffort, type VerificationEffort } from './verification-contract.ts';
@@ -207,6 +208,22 @@ function matchesDispatch(entry: BudgetEntry, ref: MaintenanceAuthorizationRef, r
   return sameRef(entry.authorization, ref) && entry.request_hash === dispatchFingerprint(request);
 }
 
+const windowsReplaceBusy = (code?: string) =>
+  process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '');
+
+async function replaceAuthorization(temporary: string, destination: string) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      await rename(temporary, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!windowsReplaceBusy(code) || attempt === 7) throw error;
+      await setTimeout(25);
+    }
+  }
+}
+
 async function writeAuthorization(root: string, state: AuthorizationState) {
   const temporary = await canonicalProjectPath(root, stateFile + '.' + randomUUID() + '.tmp');
   try {
@@ -215,7 +232,7 @@ async function writeAuthorization(root: string, state: AuthorizationState) {
       await file.writeFile(JSON.stringify(state, null, 2) + '\n');
       await file.sync();
     } finally { await file.close(); }
-    await rename(temporary, await canonicalProjectPath(root, stateFile));
+    await replaceAuthorization(temporary, await canonicalProjectPath(root, stateFile));
   } finally { await rm(temporary, { force: true }); }
 }
 
