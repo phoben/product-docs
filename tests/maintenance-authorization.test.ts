@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -146,6 +146,128 @@ test('并发派工按稳定批次原子预留，结算重放只记一次', async
   const changed = await maintenance.finalizeMaintenanceBudget(root, { ...settlement, used_units: 6 });
   assert.equal('reason' in changed && changed.reason, 'budget_attempt_conflict');
   assert.deepEqual((await authorization(root, 'status')).budget, { limit: 10, used: 5, reserved: 0, remaining: 5 });
+});
+
+const authorizationModule = new URL('../src/core/maintenance/authorization.ts', import.meta.url).href;
+const ledgerFile = join('.product-docs', 'maintenance', 'authorization.json');
+
+function injectLedgerReplace(mode: 'once' | 'always') {
+  return `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { rename } = fs;
+    const mode = ${JSON.stringify(mode)};
+    let tripped = false;
+    let injected = 0;
+    fs.rename = async (source, target) => {
+      const dest = String(target).replaceAll('\\\\', '/');
+      const src = String(source).replaceAll('\\\\', '/');
+      if (dest.endsWith('/authorization.json') && src.includes('/authorization.json.') && src.endsWith('.tmp')) {
+        if (mode === 'always' || !tripped) {
+          tripped = true;
+          injected += 1;
+          throw Object.assign(new Error('ledger replace busy'), { code: 'EPERM' });
+        }
+      }
+      return rename(source, target);
+    };
+    syncBuiltinESMExports();
+    const maintenance = await import(${JSON.stringify(authorizationModule)});
+  `;
+}
+
+async function grantedDispatch(root: string) {
+  await prepareGrant(root, { base_revision: 0, ...policy, actions: ['dispatch'] });
+  const granted = await authorization(root, 'grant', '--yes');
+  return {
+    granted,
+    request: {
+      ...scope, model, authorization: granted.authorization, action: 'dispatch', mode: 'closeout', attempt_id: 'batch-eperm',
+    } as const,
+  };
+}
+
+test('Windows 授权台账首次替换遇到瞬时 EPERM 后仍只预留一次', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = await project(t);
+  const { granted, request } = await grantedDispatch(root);
+  const before = await readFile(join(root, ledgerFile), 'utf8');
+  const script = `
+    ${injectLedgerReplace('once')}
+    const reserved = await maintenance.reserveMaintenanceBudget(process.cwd(), ${JSON.stringify(request)}, 7);
+    const replay = await maintenance.reserveMaintenanceBudget(process.cwd(), ${JSON.stringify(request)}, 7);
+    const status = await maintenance.readMaintenanceAuthorization(process.cwd());
+    console.log(JSON.stringify({ reserved, replay, status, tripped, injected }));
+  `;
+  const ran = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.tripped, true);
+  assert.equal(output.injected, 1);
+  assert.equal(output.reserved.status, 'reserved');
+  assert.equal(output.replay.status, 'reserved');
+  assert.deepEqual(output.status.budget, { limit: 10, used: 0, reserved: 7, remaining: 3 });
+  const after = JSON.parse(await readFile(join(root, ledgerFile), 'utf8'));
+  assert.equal(after.ledger.length, 1);
+  assert.equal(after.ledger[0].attempt_id, request.attempt_id);
+  assert.equal(after.authorization.revision, granted.authorization.revision);
+  assert.notEqual(await readFile(join(root, ledgerFile), 'utf8'), before);
+  const leftovers = (await readdir(join(root, '.product-docs', 'maintenance'))).filter(name => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('Windows 授权台账替换持续 EPERM 时保留旧状态且不视为成功', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = await project(t);
+  const { request } = await grantedDispatch(root);
+  const before = await readFile(join(root, ledgerFile), 'utf8');
+  const script = `
+    ${injectLedgerReplace('always')}
+    try {
+      const reserved = await maintenance.reserveMaintenanceBudget(process.cwd(), ${JSON.stringify(request)}, 7);
+      console.log(JSON.stringify({ status: 'returned', reserved, injected }));
+    } catch (error) {
+      console.log(JSON.stringify({ status: 'stopped', code: error.code, injected }));
+    }
+  `;
+  const ran = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.status, 'stopped');
+  assert.equal(output.code, 'EPERM');
+  assert.equal(output.injected, 8);
+  assert.equal(await readFile(join(root, ledgerFile), 'utf8'), before);
+  assert.deepEqual((await authorization(root, 'status')).budget, { limit: 10, used: 0, reserved: 0, remaining: 10 });
+  const leftovers = (await readdir(join(root, '.product-docs', 'maintenance'))).filter(name => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('非 Windows 授权台账替换遇到 EPERM 时停止且不重试', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await project(t);
+  const { request } = await grantedDispatch(root);
+  const before = await readFile(join(root, ledgerFile), 'utf8');
+  const script = `
+    ${injectLedgerReplace('once')}
+    try {
+      const reserved = await maintenance.reserveMaintenanceBudget(process.cwd(), ${JSON.stringify(request)}, 7);
+      console.log(JSON.stringify({ status: 'returned', reserved, injected }));
+    } catch (error) {
+      console.log(JSON.stringify({ status: 'stopped', code: error.code, injected }));
+    }
+  `;
+  const ran = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.status, 'stopped');
+  assert.equal(output.code, 'EPERM');
+  assert.equal(output.injected, 1);
+  assert.equal(await readFile(join(root, ledgerFile), 'utf8'), before);
+  const leftovers = (await readdir(join(root, '.product-docs', 'maintenance'))).filter(name => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, []);
 });
 
 test('升级及补充额度保留已选静默模式，扩大范围需要重新确认', async t => {
