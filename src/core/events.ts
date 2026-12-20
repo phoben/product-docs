@@ -104,7 +104,7 @@ export async function recoverEventState(root: string) {
 export async function handleLifecycleEvent(root: string, event: LifecycleEvent) {
   if (!event.project_id || !event.worktree_id || !event.session_id || !['Stop', 'SessionEnd', 'SessionStart', 'manual'].includes(event.kind)) throw new Error('事件身份或类型无效');
   if (event.stop_hook_active || event.origin === 'product-docs' && event.pending_runs === undefined && event.kind !== 'SessionStart') return { status: 'ignored', reminders: [], pending_runs: [], reason: '跳过事件重入或资料自身变化' };
-  return changeState(root, state => {
+  const result = await changeState(root, state => {
     const identity = digest([event.project_id, event.worktree_id]);
     const session = digest([event.project_id, event.worktree_id, event.session_id]);
     const result: { status: string; reminders: Reminder[]; pending_runs: string[]; reason?: string } = { status: 'completed', reminders: [], pending_runs: [] };
@@ -137,6 +137,13 @@ export async function handleLifecycleEvent(root: string, event: LifecycleEvent) 
     }
     return result;
   });
+  if (event.kind === 'Stop' || event.kind === 'SessionEnd') {
+    try {
+      const { recordRagImpact } = await import('./rag/release-flow.ts');
+      await recordRagImpact(root, { session_id: event.session_id, kind: event.kind });
+    } catch { /* 会话只记录分发影响，失败时不在收尾阶段发布知识 */ }
+  }
+  return result;
 }
 
 export async function resolveReminder(root: string, id: string, reason: string, identity?: { project_id: string; worktree_id: string }) {

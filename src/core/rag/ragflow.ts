@@ -6,6 +6,7 @@ import { canonicalProjectPath } from '../paths.ts';
 import { readOptional, writeJsonOnce } from '../knowledge/transaction.ts';
 import { withWriteOnceLock } from '../knowledge/write-once-lock.ts';
 import { blocked, prepareRelease, saveRelease, type Entry, type Release } from './distribution.ts';
+import { distributionPaused } from './distribution-state.ts';
 
 type Backend = { endpoint: string; dataset: string };
 type Document = { id: string; name: string };
@@ -253,6 +254,7 @@ async function withdrawOtherManaged(config: Backend, keep: Document, managed: Ma
 }
 
 export async function publishRag(root: string) {
+  if (await distributionPaused(root)) return blocked('RAG_DISTRIBUTION_PAUSED');
   const preview = await prepareRelease(root);
   if (preview.status !== 'ready') return preview;
   if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');

@@ -48,7 +48,9 @@
 | knowledge maintenance-status 查证回执 | 无 | 按当前读取授权查维护、审核和发布状态 |
 | knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | migrate plan | 无 | 只读盘点 1.0 项目，列出可沿用的编号、原文件摘要与待复核项 |
-| event | event.json | 已计算的轻量事件，不在回调内重新分析来源 |
+| event | event.json | 已计算的轻量事件，不在回调内重新分析来源。若已配置知识分发，停止或结束会话时只记录受影响规则 |
+| rag feedback | rag-feedback.json | `category` 为 `no_hit`、`repeated_clarification` 或 `correction`，`question` 为读者原问；可选 `association.target` 或 `association.reference`。须同时提供当前读者授权，且项目已启用反馈 |
+| rag feedback-review --yes | rag-feedback-review.json | `id`、`decision`（`accept` 或 `reject`）和 `reason`。复核只登记决定，不改写已批准知识 |
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 
 `validate`、`status`、`build`、`audit` 和维护命令使用配置的资料位置；`serve` 预览当前项目最近成功生成的 HTML。`doctor`、`recover` 和项目资产命令不接受目录参数。编号、版本、格式、角色等非路径参数仍按命令帮助使用。
