@@ -34,7 +34,11 @@
     { "id": "rg05-p09", "role": "仓管员", "kind": "warehouse", "question": "今天食堂中午吃什么？" },
     { "id": "rg05-p10", "role": "仓管员", "kind": "warehouse", "question": "我现在做整单确认，货架刚被别人占了，这批货还能派上架吗？" },
     { "id": "rg05-p11", "role": "仓管员", "kind": "warehouse", "question": "我按收货明细签发，其他普通库位被占了，发完任务是不是已经上架？" },
-    { "id": "rg05-p12", "role": "采购员", "kind": "erpnext", "question": "订了 128 件，全局写着 10%，现在最多能收多少？" }
+    { "id": "rg05-p12", "role": "采购员", "kind": "erpnext", "question": "订了 128 件，全局写着 10%，现在最多能收多少？" },
+    { "id": "rg06-n01", "role": "仓管员", "kind": "warehouse", "question": "我这边按明细在签发任务，旁边普通库位被占了，还能继续签发吗？" },
+    { "id": "rg06-n02", "role": "仓管员", "kind": "warehouse", "question": "签发任务做完以后，货是不是已经放到货架上了？" },
+    { "id": "rg06-n03", "role": "仓管员", "kind": "warehouse", "question": "我现在只有打开单据查看进度的权限，能不能直接做提交写入？" },
+    { "id": "rg06-n04", "role": "仓管员", "kind": "warehouse", "question": "库位被占了，这批货现在还能继续办吗？" }
   ],
   "holdout_index": [
     { "id": "rg06-h01", "role": "仓管员", "kind": "warehouse", "scene": "整单确认", "question_sha256": "ba63409e8b6510db9051ff98e91e51f2034e943cd4d3452ece7c388e13a5647b" },

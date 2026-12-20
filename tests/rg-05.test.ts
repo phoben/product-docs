@@ -555,6 +555,117 @@ test('订购量或精度与固定样例不一致时不套用旧数量结论', { 
   assert.ok((swappedMiss.check ?? []).length > 0 || swappedMiss.status === 'pending' || swappedMiss.status === 'unknown', texts(swappedMiss));
 });
 
+test('公开合成自然题按已审操作或只读权限回答，缺入口仍追问', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  const published = await warehouse.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-wh', policy);
+
+  const dispatch = await search(mcp, '我这边按明细在签发任务，旁边普通库位被占了，还能继续签发吗？');
+  assert.equal(dispatch.status, 'completed', texts(dispatch));
+  assert.match(texts(dispatch), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(texts(dispatch), /不能继续整单确认/);
+
+  const after = await search(mcp, '签发任务做完以后，货是不是已经放到货架上了？');
+  assert.equal(after.status, 'completed', texts(after));
+  assert.match(texts(after), /任务待领取|尚未落位/);
+  assert.doesNotMatch(texts(after), /不能继续整单确认|已经落位/);
+
+  const readonly = await search(mcp, '我现在只有打开单据查看进度的权限，能不能直接做提交写入？');
+  assert.equal(readonly.status, 'completed', texts(readonly));
+  assert.match(texts(readonly), /只读/);
+  assert.match(texts(readonly), /写入权限/);
+  assert.equal(readonly.clarify, undefined, texts(readonly));
+
+  const unclear = await search(mcp, '库位被占了，这批货现在还能继续办吗？');
+  assert.equal(unclear.status, 'clarify', texts(unclear));
+  assert.equal(unclear.items.length, 0, texts(unclear));
+  assert.doesNotMatch(texts(unclear), /不能继续整单确认|不阻止签发|任务待领取/);
+});
+
+test('两个岗位的正常会话、错用目标和启动失败可区分，空结果保持缺证', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  const buying = project(t, remote.endpoint, 'erpnext', 'buying-rg05', 'ds-rg05-buy');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  remote.grant('key-rg05-buy', 'ds-rg05-buy');
+  const published = await warehouse.publish();
+  const bought = await buying.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const buyReceipt = join(buying.project, bought.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  const buyPolicy = join(buying.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  writeFileSync(buyPolicy, JSON.stringify(policyFor(buyReceipt, 'buyer-rg05')));
+
+  const start = async (target: string, key: string, policyFile: string | undefined) => {
+    const child = spawn(process.execPath, [entry, 'mcp', '--rag-release', target], {
+      env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: key, ONTOWICK_QUERY_POLICY_FILE: policyFile, ONTOWICK_MCP_POLICY: undefined },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', value => { stderr += value; });
+    const closed = once(child, 'close');
+    t.after(async () => { child.kill(); await closed; });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'rg05', version: '1' } } }) + '\n');
+    const line = await Promise.race([
+      lines.next(),
+      closed.then(() => ({ done: true, value: undefined })),
+    ]);
+    if (line.done) {
+      const [code] = await closed;
+      return { ok: false as const, stderr, code };
+    }
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    return {
+      ok: true as const,
+      call: async (question: string) => {
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ontowick_rag_search', arguments: { question } } }) + '\n');
+        const reply = await lines.next();
+        assert.ok(!reply.done, 'MCP 连接提前退出');
+        return JSON.parse(reply.value);
+      },
+    };
+  };
+
+  const clerk = await start(receipt, 'key-rg05-wh', policy);
+  assert.equal(clerk.ok, true, clerk.ok ? '' : clerk.stderr);
+  if (clerk.ok) {
+    const normal = await clerk.call('我现在做整单确认，货架刚被别人占了，这批货确认了就能派上架吗？');
+    assert.equal(normal.result.structuredContent.status, 'completed', texts(normal));
+    const empty = await clerk.call('今天食堂中午吃什么？');
+    assert.equal(empty.result.structuredContent.status, 'unknown', texts(empty));
+    assert.equal(empty.result.structuredContent.items.length, 0, texts(empty));
+  }
+
+  const buyer = await start(buyReceipt, 'key-rg05-buy', buyPolicy);
+  assert.equal(buyer.ok, true, buyer.ok ? '' : buyer.stderr);
+
+  const crossed = await start(buyReceipt, 'key-rg05-wh', policy);
+  assert.equal(crossed.ok, false);
+  if (!crossed.ok) {
+    assert.match(crossed.stderr, /RAG_QUERY_UNAUTHORIZED/);
+    assert.doesNotMatch(crossed.stderr, /key-rg05|policy\.json|Temp/);
+    assert.equal(crossed.code, 1);
+  }
+
+  const reverse = await start(receipt, 'key-rg05-buy', buyPolicy);
+  assert.equal(reverse.ok, false);
+  if (!reverse.ok) assert.match(reverse.stderr, /RAG_QUERY_UNAUTHORIZED/);
+
+  const missing = await start(receipt, 'key-rg05-wh', undefined);
+  assert.equal(missing.ok, false);
+  if (!missing.ok) {
+    assert.match(missing.stderr, /RAG_MCP_STARTUP_FAILED/);
+    assert.doesNotMatch(missing.stderr, /RAG_QUERY_UNAUTHORIZED/);
+  }
+});
+
 test('结论条件和下一步必须落在已批准正文中，口语问法不写入结论', { timeout: 120000 }, async t => {
   const remote = await ragflow(t);
   const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');

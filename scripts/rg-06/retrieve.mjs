@@ -206,7 +206,7 @@ async function probeMcp(receipt, readerKey, policyFile, question) {
       const reply = await mcp.call('ontowick_rag_search', { question });
       if (reply.error) {
         const message = String(reply.error.message ?? '');
-        if (message.includes('当前查询授权不可用') || message.includes('查询授权不可用')) {
+        if (message.includes('RAG_QUERY_UNAUTHORIZED') || message.includes('当前查询授权不可用') || message.includes('查询授权不可用')) {
           return { status: 'denied', kind: 'permission', latency_ms: Date.now() - started };
         }
         return { status: 'error', kind: 'receipt', evidence: 'insufficient', latency_ms: Date.now() - started };
@@ -218,11 +218,11 @@ async function probeMcp(receipt, readerKey, policyFile, question) {
     }
   } catch (error) {
     const stderr = String(error.stderr ?? error.message ?? '');
-    if (stderr.includes('当前查询授权不可用') || stderr.includes('查询授权不可用')) {
+    if (stderr.includes('RAG_QUERY_UNAUTHORIZED') || stderr.includes('当前查询授权不可用') || stderr.includes('查询授权不可用')) {
       return { status: 'denied', kind: 'permission', latency_ms: Date.now() - started };
     }
     return {
-      status: 'error', kind: error.startup ? 'receipt' : 'network', evidence: 'insufficient',
+      status: 'error', kind: error.startup ? 'startup' : 'network', evidence: 'insufficient',
       latency_ms: Date.now() - started,
     };
   }

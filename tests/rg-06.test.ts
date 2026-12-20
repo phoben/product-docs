@@ -125,6 +125,9 @@ test('合成负例区分明确拒绝、意外返回和证据不足', async () =>
   assert.deepEqual(helpers.classifyAccess({ ok: true, chunks: [] }), { status: 'empty', items: 0 });
   assert.deepEqual(helpers.classifyAccess({ network: true }), { status: 'error', kind: 'network' });
   assert.equal(helpers.classifyAccess({ ok: false, http: 500, code: 100 }).status, 'error');
+  const retrieve = readFileSync(path('../scripts/rg-06/retrieve.mjs'), 'utf8');
+  assert.match(retrieve, /RAG_QUERY_UNAUTHORIZED/);
+  assert.match(retrieve, /kind: error.startup \? 'startup'/);
 });
 
 test('A 组引用只取手册自身锚点，B 组按页去重到最多五条', async () => {

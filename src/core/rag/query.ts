@@ -41,11 +41,36 @@ function haystack(entry: Entry) {
     .filter(Boolean).join('\n');
 }
 
+function entryNameCovered(question: string, name: string) {
+  if (question.includes(name)) return true;
+  if (name.length >= 4 && name.length % 2 === 0) {
+    const parts = Array.from({ length: name.length / 2 }, (_, index) => name.slice(index * 2, index * 2 + 2));
+    return parts.every(part => part.length === 2 && question.includes(part));
+  }
+  return false;
+}
+
+function approvedOperationText(entry: Entry) {
+  return [entry.entry, entry.title, entry.next_action, ...(entry.aliases ?? []), ...(entry.questions ?? [])]
+    .filter((value): value is string => Boolean(value)).join('\n');
+}
+
+function asksAfterAction(question: string) {
+  return /以后|之后|完了|结束后|完成后|做完|发完/.test(question);
+}
+
+function postActionScore(question: string, entry: Entry) {
+  const approved = approvedOperationText(entry);
+  return grams(question).filter(gram => approved.includes(gram)).length;
+}
+
 function mentionedEntries(question: string, entries: Entry[]) {
   const names = new Set<string>();
   for (const entry of entries) {
     const labels = [entry.entry, ...(entry.aliases ?? [])].filter((value): value is string => Boolean(value));
-    if (labels.some(label => question.includes(label))) names.add(entry.entry ?? labels[0]);
+    if (labels.some(label => question.includes(label)) || (entry.entry && entryNameCovered(question, entry.entry))) {
+      names.add(entry.entry ?? labels[0]);
+    }
   }
   return names;
 }
@@ -76,7 +101,37 @@ function topicHit(question: string, group: Entry[]) {
 
 function uniqueEntry(question: string, group: Entry[]) {
   const mentioned = mentionedEntries(question, group);
-  return mentioned.size === 1 ? [...mentioned][0] : undefined;
+  if (mentioned.size === 1) return [...mentioned][0];
+  if (mentioned.size > 1 || !asksAfterAction(question)) return undefined;
+  const scores = new Map<string, number>();
+  for (const entry of group) {
+    if (!entry.entry) continue;
+    scores.set(entry.entry, Math.max(scores.get(entry.entry) ?? 0, postActionScore(question, entry)));
+  }
+  const ranked = [...scores.entries()]
+    .map(([label, score]) => ({ label, score }))
+    .filter(item => item.score >= 2)
+    .sort((left, right) => right.score - left.score || left.label.localeCompare(right.label));
+  return ranked.length === 1 || (ranked.length > 1 && ranked[0]!.score > ranked[1]!.score) ? ranked[0]?.label : undefined;
+}
+
+function readPermissionHit(question: string, entry: Entry) {
+  if (entry.permission !== 'read') return false;
+  const labels = [entry.title, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
+    .filter((value): value is string => Boolean(value));
+  if (labels.some(label => question.includes(label) || label.includes(question))) return true;
+  const approved = labels.join('\n');
+  const hits = grams(question).filter(gram => approved.includes(gram)).length;
+  return /只读|权限|打开|进度|查看/.test(question) && hits >= 3;
+}
+
+function uniqueReadPermission(question: string, entries: Entry[]) {
+  const matched = entries.filter(entry => readPermissionHit(question, entry));
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
+function asksWriteAuthorization(question: string) {
+  return /能不能|能否|为什么不能|可不可以|写入|提交/.test(question);
 }
 
 function localScore(question: string, entry: Entry, ragRank: number) {
@@ -170,11 +225,14 @@ export async function planRagAnswer(
   const original = question.trim();
   const allowed = new Map(entries.filter(entry => !held.has(entry.id)).map(entry => [entry.id, entry]));
   const visible = [...allowed.values()];
-  for (const group of conflictGroups(visible)) {
-    if (!uniqueEntry(original, group) && topicHit(original, group)) {
-      const labels = conflictLabels(group);
-      return { status: 'clarify', question: original, items: [],
-        clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+  const readOnly = uniqueReadPermission(original, visible);
+  if (!(readOnly && asksWriteAuthorization(original))) {
+    for (const group of conflictGroups(visible)) {
+      if (!uniqueEntry(original, group) && topicHit(original, group)) {
+        const labels = conflictLabels(group);
+        return { status: 'clarify', question: original, items: [],
+          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+      }
     }
   }
 
