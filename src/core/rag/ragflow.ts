@@ -253,16 +253,22 @@ async function withdrawOtherManaged(config: Backend, keep: Document, managed: Ma
   }
 }
 
-export async function publishRag(root: string) {
+export async function publishRag(root: string, expected?: { seal: string; manifest_digest: string }) {
   if (await distributionPaused(root)) return blocked('RAG_DISTRIBUTION_PAUSED');
   const preview = await prepareRelease(root);
   if (preview.status !== 'ready') return preview;
+  if (expected && (preview.seal !== expected.seal || digest(preview.manifest) !== expected.manifest_digest)) {
+    return blocked('RAG_RELEASE_MANIFEST_CHANGED');
+  }
   if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');
   if (preview.entries.length > 100) return blocked('RAG_BATCH_TOO_LARGE');
   try {
     return await withRagLock(root, preview.config, async () => {
       const release = await prepareRelease(root);
       if (release.status !== 'ready') return release;
+      if (expected && (release.seal !== expected.seal || digest(release.manifest) !== expected.manifest_digest)) {
+        return blocked('RAG_RELEASE_MANIFEST_CHANGED');
+      }
       if (release.entries.length > 100) return blocked('RAG_BATCH_TOO_LARGE');
       const { config } = release;
       const directory = await saveRelease(root, release);
@@ -273,7 +279,7 @@ export async function publishRag(root: string) {
       const doc = await resolveDocument(root, config, release, previous, ledger);
       await withdrawOtherManaged(config, doc, managed, release.manifest.product_version);
       const route = documentRoute(config.dataset) + '/' + doc.id + '/chunks';
-      const expected = new Map(release.entries.map(entry => [entry.id, entry]));
+      const wanted = new Map(release.entries.map(entry => [entry.id, entry]));
       const withdrawn = new Set(release.manifest.withdrawn);
       const manifestDigest = digest(release.manifest);
       const started = ledger?.manifest_digest === manifestDigest ? ledger.started_at
@@ -300,7 +306,7 @@ export async function publishRag(root: string) {
         }
         const stale: string[] = [];
         for (const [id, chunks] of byRule) {
-          const entry = expected.get(id);
+          const entry = wanted.get(id);
           if (withdrawn.has(id) || entry && chunks.some(chunk => chunk.content !== chunkText(entry)) ||
               !entry && !release.manifest.partial) {
             stale.push(...chunks.filter(chunk => !entry || chunk.content !== chunkText(entry) || withdrawn.has(id)).map(chunk => chunk.id));
@@ -332,7 +338,7 @@ export async function publishRag(root: string) {
         for (const id of withdrawn) receipts.push({ id, send: 'withdrawn', index: 'removed' });
         if (release.manifest.partial && previous) {
           for (const item of previous.items) {
-            if (!expected.has(item.id) && !withdrawn.has(item.id)) receipts.push({ id: item.id, send: 'paused', index: 'pending' });
+            if (!wanted.has(item.id) && !withdrawn.has(item.id)) receipts.push({ id: item.id, send: 'paused', index: 'pending' });
           }
         }
         await persistLedger();
@@ -373,11 +379,11 @@ export async function publishRag(root: string) {
           const items: ItemReceipt[] = [];
           const retrievePending: string[] = [];
           for (const item of receipts) {
-            if (!expected.has(item.id)) {
+            if (!wanted.has(item.id)) {
               items.push(item);
               continue;
             }
-            const entry = expected.get(item.id)!;
+            const entry = wanted.get(item.id)!;
             const hits = await retrieveRag(indexed, release.entries, entry.questions[0] ?? entry.title);
             const confirmed = hits.some(hit => hit.reference === entry.reference);
             items.push({ ...item, index: 'confirmed', retrieve: confirmed ? 'confirmed' : 'pending' });
@@ -458,7 +464,8 @@ async function readCurrentRelease(root: string, current: SyncState) {
   const receipt: unknown = JSON.parse(receiptText);
   const manifest: unknown = JSON.parse(manifestText);
   if (!object(receipt) || !object(manifest) || receipt.seal !== current.seal || receipt.document !== current.document ||
-      receipt.dataset !== current.dataset || digest(manifest) !== current.manifest_digest) {
+      receipt.dataset !== current.dataset || receipt.manifest_digest !== current.manifest_digest ||
+      receipt.knowledge_revision !== current.knowledge_revision || digest(manifest) !== current.manifest_digest) {
     throw new Error('当前发布回执不可用');
   }
   const entries = entriesText.trim() ? entriesText.trimEnd().split('\n').map(row => JSON.parse(row) as Entry) : [];
@@ -494,6 +501,60 @@ async function cleanupDecision(root: string, current: SyncState | undefined, rel
     return { state: 'mismatch' as const, permission_version: policy.permissionVersion };
   } catch {
     return { state: 'unconfirmed' as const, permission_version: null as string | null };
+  }
+}
+
+export async function inspectCurrentRelease(root: string) {
+  if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');
+  try {
+    const config = await currentDestination(root);
+    const current = await readSync(root, config);
+    if (!current) return blocked('RAG_RELEASE_REQUIRED');
+    const loaded = await readCurrentRelease(root, current);
+    const receipt = loaded.receipt;
+    if (receipt.endpoint !== config.endpoint || receipt.dataset !== config.dataset ||
+        receipt.seal !== current.seal || receipt.manifest_digest !== current.manifest_digest ||
+        receipt.document !== current.document || receipt.knowledge_revision !== current.knowledge_revision) {
+      return blocked('RAGFLOW_RECEIPT_MISMATCH');
+    }
+    const entriesText = await readOptional(root, current.directory + '/entries.jsonl');
+    if (entriesText === undefined) return blocked('RAGFLOW_NOT_CONFIRMED');
+    const entries = entriesText.trim() ? entriesText.trimEnd().split('\n').map(row => JSON.parse(row) as Entry) : [];
+    const document = await documentById(config, current.document);
+    if (!document) return blocked('RAGFLOW_NOT_CONFIRMED');
+    const chunks = await listChunks(config, document);
+    const present = new Set(chunks.map(chunk => chunk.content));
+    const indexed: IndexedRelease = {
+      endpoint: config.endpoint, dataset: config.dataset, document: current.document,
+      seal: current.seal, manifest_digest: current.manifest_digest, knowledge_revision: current.knowledge_revision,
+    };
+    const items: ItemReceipt[] = [];
+    for (const entry of entries) {
+      const index = present.has(chunkText(entry)) ? 'confirmed' as const : 'pending' as const;
+      let retrieve: 'confirmed' | 'pending' = 'pending';
+      if (index === 'confirmed') {
+        const hits = await retrieveRag(indexed, entries, entry.questions[0] ?? entry.title);
+        retrieve = hits.some(hit => hit.reference === entry.reference) ? 'confirmed' : 'pending';
+      }
+      items.push({ id: entry.id, send: 'skipped', index, retrieve });
+    }
+    const planned = Array.isArray(loaded.manifest.withdrawn)
+      ? loaded.manifest.withdrawn.filter((id): id is string => typeof id === 'string') : [];
+    const leftover = new Set(chunks.map(chunk => chunkRuleId(chunk.content)));
+    for (const other of await listDocuments(config)) {
+      if (other.id === document.id) continue;
+      for (const chunk of await listChunks(config, other)) leftover.add(chunkRuleId(chunk.content));
+    }
+    const withdrawnConfirmed = planned.filter(id => !leftover.has(id));
+    return {
+      status: 'completed' as const, endpoint: config.endpoint, dataset: config.dataset,
+      project: typeof loaded.manifest.project === 'string' ? loaded.manifest.project : '',
+      seal: current.seal, manifest_digest: current.manifest_digest,
+      knowledge_revision: current.knowledge_revision, items, withdrawnConfirmed,
+      withdrawnPending: planned.filter(id => leftover.has(id)),
+    };
+  } catch {
+    return blocked('RAGFLOW_NOT_CONFIRMED');
   }
 }
 

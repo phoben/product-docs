@@ -1,16 +1,17 @@
 import { digest, object } from '../../schema/knowledge.ts';
 import { readKnowledge } from '../knowledge/store.ts';
 import { blocked, exportRag, prepareRelease } from './distribution.ts';
-import { currentPointerPath, publishRag, ragStatus } from './ragflow.ts';
+import { inspectCurrentRelease, publishRag, ragStatus } from './ragflow.ts';
 import { distributionPaused, readProjectJson, setDistributionPaused, writeProjectJson } from './distribution-state.ts';
-import { readOptional } from '../knowledge/transaction.ts';
+import { ragPolicyConfigured, readRagReaderPolicy } from './reader-policy.ts';
+import { canonicalProjectPath } from '../paths.ts';
 
 const impactFile = '.product-docs/rag-impact.json';
 const configFile = '.product-docs/rag-distribution.json';
 
 type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: { target: string }[]; withdrawn: string[] };
 type FormalRelease = {
-  version: 1; project: string; endpoint: string; dataset: string; scope: string; role: string;
+  version: 1; phase: 'intended' | 'confirmed'; project: string; endpoint: string; dataset: string; scope: string; role: string;
   knowledge_revision: number; knowledge_digest: string; manifest_digest: string; seal: string;
   directory: string; released_at: string; receipt?: string;
 };
@@ -41,11 +42,17 @@ async function readDestination(root: string): Promise<Destination | undefined> {
 }
 
 async function readFormal(root: string, destination: Destination): Promise<FormalRelease | undefined> {
-  const value = await readProjectJson(root, releasePath(destination.endpoint, destination.dataset));
-  if (!object(value) || value.version !== 1 || value.endpoint !== destination.endpoint || value.dataset !== destination.dataset ||
-      typeof value.manifest_digest !== 'string' || typeof value.directory !== 'string' ||
-      typeof value.knowledge_digest !== 'string' || !Number.isSafeInteger(value.knowledge_revision)) return;
-  return value as FormalRelease;
+  try {
+    const value = await readProjectJson(root, releasePath(destination.endpoint, destination.dataset));
+    if (!object(value) || value.version !== 1 || value.endpoint !== destination.endpoint || value.dataset !== destination.dataset ||
+        value.project !== destination.project || typeof value.manifest_digest !== 'string' || typeof value.directory !== 'string' ||
+        typeof value.knowledge_digest !== 'string' || typeof value.seal !== 'string' ||
+        !Number.isSafeInteger(value.knowledge_revision)) return;
+    const phase = value.phase === 'intended' || value.phase === 'confirmed' ? value.phase : 'confirmed';
+    return { ...value, phase } as FormalRelease;
+  } catch {
+    return undefined;
+  }
 }
 
 async function currentKnowledge(root: string) {
@@ -80,103 +87,112 @@ export async function recordRagImpact(root: string, event?: { session_id?: strin
   return { status: 'completed' as const, distributed: false, affected: affected.length, record };
 }
 
-function countsFromTargets(targets: { id: string; send?: string; index?: string; retrieve?: string }[], withdrawn: number) {
-  const adopted = targets.filter(item => item.send !== 'withdrawn' && item.send !== 'paused').length;
-  const indexed = targets.filter(item => item.index === 'confirmed' && item.send !== 'withdrawn').length;
-  const queryable = targets.filter(item => item.retrieve === 'confirmed').length;
-  const pending = targets.filter(item => item.send !== 'withdrawn' && item.retrieve !== 'confirmed' && item.index !== 'removed').length;
-  return { adopted, indexed, queryable, withdrawn, pending };
-}
-
 export async function reconcileRag(root: string, published?: Record<string, unknown>) {
   const started = Date.now();
   const destination = await readDestination(root);
   if (!destination) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
   const preview = await prepareRelease(root);
-  const scope = preview.status === 'ready' ? preview.manifest.scope : null;
-  const role = preview.status === 'ready' ? preview.manifest.role : null;
-  const knowledgeRevision = preview.status === 'ready' ? preview.manifest.knowledge_revision : null;
   if (preview.status !== 'ready') {
     return {
-      status: 'blocked' as const, code: preview.code, confirmed: false, scope, role,
+      status: 'blocked' as const, code: preview.code, confirmed: false, scope: null, role: null,
       adopted: 0, indexed: 0, queryable: 0, withdrawn: 0, pending: 0, elapsed_ms: Date.now() - started,
       gaps: [{ reason: '无法确认当前授权范围，不扩大结果' }],
       recovery: { reason: preview.code, action: '重新核对正式知识和分发授权后再发布' },
     };
   }
-  const withdrawn = preview.manifest.withdrawn.length;
   const adopted = preview.entries.length;
-  let confirmed = false;
-  let indexed = 0;
-  let queryable = 0;
-  let pending = adopted;
+  const plannedWithdrawn = preview.manifest.withdrawn.length;
+  const formal = await readFormal(root, destination);
   const gaps: { id?: string; reason: string }[] = [];
   let recovery: { reason: string; action: string } | null = null;
-  const targets = Array.isArray(published?.targets) ? published!.targets as { id: string; send?: string; index?: string; retrieve?: string }[] : [];
-  if (published && (published.status === 'completed' || published.status === 'partial' || published.status === 'pending')) {
-    const counted = countsFromTargets(targets, withdrawn);
-    indexed = counted.indexed;
-    queryable = published.status === 'pending' ? 0 : counted.queryable;
-    pending = published.status === 'pending' ? Math.max(counted.pending, adopted - counted.queryable) : counted.pending;
-    confirmed = published.status !== 'pending' && queryable === adopted;
-    if (!confirmed) {
-      gaps.push({ reason: '索引或检索尚未全部确认，不把待核条目计为可查询' });
-      recovery = { reason: String(published.code ?? published.status), action: '按同一发布清单重跑 rag recover 或 rag release' };
-    }
-  } else {
+  const fail = (reason: string, action: string, code: string) => {
+    gaps.push({ reason });
+    recovery = { reason: code, action };
+    return {
+      status: 'pending' as const, confirmed: false, project: destination.project, scope: preview.manifest.scope,
+      role: preview.manifest.role, product_version: preview.manifest.product_version,
+      knowledge_revision: preview.manifest.knowledge_revision, adopted, indexed: 0, queryable: 0,
+      withdrawn: 0, pending: adopted + plannedWithdrawn, elapsed_ms: Date.now() - started,
+      gaps, recovery, paused: false,
+    };
+  };
+
+  if (!formal || formal.seal !== preview.seal || formal.manifest_digest !== digest(preview.manifest) ||
+      formal.knowledge_revision !== preview.manifest.knowledge_revision || formal.knowledge_digest !== destination.knowledge_digest) {
+    const report = fail('当前对账范围与正式发布意图不一致，不把旧版结果标成新版可查',
+      '完成当前清单的正式发布或按原意图恢复后再对账', formal ? 'RAG_RELEASE_MANIFEST_CHANGED' : 'RAG_RELEASE_REQUIRED');
+    report.paused = await distributionPaused(root);
+    await writeProjectJson(root, reportPath(destination.endpoint, destination.dataset), { ...report, recorded_at: new Date().toISOString() });
+    return report;
+  }
+
+  if (ragPolicyConfigured()) {
     try {
-      const pointerText = await readOptional(root, currentPointerPath({ endpoint: destination.endpoint, dataset: destination.dataset }));
-      if (!pointerText) {
-        gaps.push({ reason: '尚无已确认的当前发布指针' });
-        recovery = { reason: 'RAG_RELEASE_REQUIRED', action: '完成正式发布后再对账' };
-      } else {
-        const pointer: unknown = JSON.parse(pointerText);
-        if (!object(pointer) || !Array.isArray(pointer.items)) throw new Error('当前发布指针不可用');
-        const counted = countsFromTargets(pointer.items as { id: string; send?: string; index?: string; retrieve?: string }[], withdrawn);
-        indexed = counted.indexed;
-        queryable = counted.queryable;
-        pending = counted.pending;
-        confirmed = queryable === adopted && indexed === adopted;
-        if (!confirmed) {
-          queryable = 0;
-          gaps.push({ reason: '无法确认索引或有效范围，不扩大可查询结果' });
-          recovery = { reason: 'RAGFLOW_NOT_CONFIRMED', action: '按同一发布清单恢复后再对账' };
-        }
+      const policy = await readRagReaderPolicy(await canonicalProjectPath(root, formal.directory));
+      if (policy.project !== preview.manifest.project || policy.scope !== preview.manifest.scope ||
+          policy.role !== preview.manifest.role || policy.knowledge_revision !== preview.manifest.knowledge_revision) {
+        const report = fail('当前读者授权与正式发布范围不一致，不扩大可查询结果',
+          '按当前授权重新核对后再对账', 'RAG_QUERY_UNAUTHORIZED');
+        report.paused = await distributionPaused(root);
+        await writeProjectJson(root, reportPath(destination.endpoint, destination.dataset), { ...report, recorded_at: new Date().toISOString() });
+        return report;
       }
     } catch {
-      confirmed = false;
-      indexed = 0;
-      queryable = 0;
-      pending = adopted;
-      gaps.push({ reason: '无法确认索引或有效范围，不扩大可查询结果' });
-      recovery = { reason: 'RAGFLOW_NOT_CONFIRMED', action: '恢复本机检索服务后按同一清单对账' };
+      const report = fail('当前授权无法确认，不扩大可查询结果', '恢复读者授权后再对账', 'RAG_QUERY_UNAUTHORIZED');
+      report.paused = await distributionPaused(root);
+      await writeProjectJson(root, reportPath(destination.endpoint, destination.dataset), { ...report, recorded_at: new Date().toISOString() });
+      return report;
     }
   }
+
+  const inspected = await inspectCurrentRelease(root);
+  if (inspected.status !== 'completed' || inspected.seal !== preview.seal ||
+      inspected.manifest_digest !== digest(preview.manifest) || inspected.project !== destination.project ||
+      inspected.dataset !== destination.dataset || inspected.knowledge_revision !== preview.manifest.knowledge_revision) {
+    const code = inspected.status !== 'completed' ? inspected.code : 'RAGFLOW_RECEIPT_MISMATCH';
+    const report = fail('无法确认当前回执、索引或检索与正式发布一致，不扩大可查询结果',
+      '按同一正式发布清单执行 rag recover 后再对账', code);
+    report.paused = await distributionPaused(root);
+    await writeProjectJson(root, reportPath(destination.endpoint, destination.dataset), { ...report, recorded_at: new Date().toISOString() });
+    return report;
+  }
+
+  const indexed = inspected.items.filter(item => item.index === 'confirmed').length;
+  const queryable = inspected.items.filter(item => item.retrieve === 'confirmed').length;
+  const withdrawn = inspected.withdrawnConfirmed.length;
+  const pending = inspected.items.filter(item => item.retrieve !== 'confirmed').length + inspected.withdrawnPending.length;
+  const confirmed = queryable === adopted && indexed === adopted && withdrawn === plannedWithdrawn && pending === 0;
+  if (!confirmed) {
+    gaps.push({ reason: '索引、检索或撤回尚未全部确认，不把待核条目计为可查询或已撤回' });
+    recovery = { reason: String(published?.code ?? 'RAGFLOW_NOT_CONFIRMED'), action: '按同一发布清单重跑 rag recover 或 rag release' };
+  }
   if (preview.manifest.partial) gaps.push({ reason: '当前导出存在缺口，未返回条目保持待核' });
-  const elapsed = typeof published?.started_at === 'string' ? Date.now() - Date.parse(published.started_at) : Date.now() - started;
   const report = {
     status: confirmed ? (preview.manifest.partial ? 'partial' as const : 'completed' as const) : 'pending' as const,
     confirmed, project: destination.project, scope: preview.manifest.scope, role: preview.manifest.role,
-    product_version: preview.manifest.product_version, knowledge_revision: knowledgeRevision,
-    adopted, indexed: confirmed ? indexed : Math.min(indexed, adopted), queryable: confirmed ? queryable : 0,
-    withdrawn, pending: confirmed ? pending : Math.max(pending, adopted),
-    elapsed_ms: Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : Date.now() - started,
-    gaps, recovery, paused: await distributionPaused(root),
+    product_version: preview.manifest.product_version, knowledge_revision: preview.manifest.knowledge_revision,
+    adopted, indexed, queryable: confirmed ? queryable : 0, withdrawn, pending: confirmed ? pending : Math.max(pending, adopted),
+    elapsed_ms: Date.now() - started, gaps, recovery, paused: await distributionPaused(root),
   };
   await writeProjectJson(root, reportPath(destination.endpoint, destination.dataset), { ...report, recorded_at: new Date().toISOString() });
   return report;
 }
 
 async function rememberFormal(root: string, destination: Destination, preview: Extract<Awaited<ReturnType<typeof prepareRelease>>, { status: 'ready' }>,
-  published: Record<string, unknown>, directory: string) {
+  directory: string, phase: FormalRelease['phase'], published?: Record<string, unknown>) {
+  const previous = await readFormal(root, destination);
+  if (previous && previous.knowledge_revision > preview.manifest.knowledge_revision) {
+    return blocked('RAG_RELEASE_MANIFEST_CHANGED');
+  }
   const record: FormalRelease = {
-    version: 1, project: destination.project, endpoint: destination.endpoint, dataset: destination.dataset,
+    version: 1, phase, project: destination.project, endpoint: destination.endpoint, dataset: destination.dataset,
     scope: preview.manifest.scope, role: preview.manifest.role, knowledge_revision: preview.manifest.knowledge_revision,
     knowledge_digest: destination.knowledge_digest, manifest_digest: digest(preview.manifest), seal: preview.seal,
-    directory, released_at: new Date().toISOString(),
-    ...(typeof published.receipt === 'string' ? { receipt: published.receipt } : {}),
+    directory, released_at: previous?.released_at ?? new Date().toISOString(),
+    ...(typeof published?.receipt === 'string' ? { receipt: published.receipt } : previous?.receipt ? { receipt: previous.receipt } : {}),
   };
   await writeProjectJson(root, releasePath(destination.endpoint, destination.dataset), record);
+  return record;
 }
 
 export async function releaseRag(root: string) {
@@ -189,9 +205,13 @@ export async function releaseRag(root: string) {
   if (preview.status !== 'ready') return preview;
   const exported = await exportRag(root);
   if (exported.status !== 'completed' && exported.status !== 'partial') return exported;
-  const published = await publishRag(root) as Record<string, unknown>;
+  const intended = await rememberFormal(root, destination, preview, exported.directory, 'intended');
+  if ('status' in intended && intended.status === 'blocked') return intended;
+  const published = await publishRag(root, { seal: preview.seal, manifest_digest: digest(preview.manifest) }) as Record<string, unknown>;
   if (published.status === 'blocked') return published;
-  await rememberFormal(root, destination, preview, published, exported.directory);
+  if (published.status === 'completed' || published.status === 'partial') {
+    await rememberFormal(root, destination, preview, exported.directory, 'confirmed', published);
+  }
   const report = await reconcileRag(root, published);
   return { ...published, report };
 }
@@ -200,6 +220,8 @@ export async function recoverRagRelease(root: string) {
   if (await distributionPaused(root)) return blocked('RAG_DISTRIBUTION_PAUSED');
   const destination = await readDestination(root);
   if (!destination) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+  const knowledge = await currentKnowledge(root);
+  if (!knowledge || knowledge.digest !== destination.knowledge_digest) return blocked('RAG_KNOWLEDGE_NOT_APPROVED');
   const formal = await readFormal(root, destination);
   if (!formal) return blocked('RAG_RELEASE_REQUIRED');
   const preview = await prepareRelease(root);
@@ -207,8 +229,11 @@ export async function recoverRagRelease(root: string) {
   if (digest(preview.manifest) !== formal.manifest_digest || preview.seal !== formal.seal) {
     return blocked('RAG_RELEASE_MANIFEST_CHANGED');
   }
-  const published = await publishRag(root) as Record<string, unknown>;
+  const published = await publishRag(root, { seal: formal.seal, manifest_digest: formal.manifest_digest }) as Record<string, unknown>;
   if (published.status === 'blocked') return published;
+  if (published.status === 'completed' || published.status === 'partial') {
+    await rememberFormal(root, destination, preview, formal.directory, 'confirmed', published);
+  }
   const report = await reconcileRag(root, published);
   return { ...published, recovered: true, report };
 }
@@ -229,8 +254,12 @@ export async function ragReleaseStatus(root: string) {
   const base = await ragStatus(root);
   if (base.status !== 'completed') {
     const report = await reconcileRag(root);
-    return { ...base, report: { ...report, queryable: 0, confirmed: false } };
+    return { ...base, report: { ...'code' in report ? report : report, queryable: 0, confirmed: false } };
   }
   const report = await reconcileRag(root);
+  if (base.access !== 'authorized' && ragPolicyConfigured()) {
+    return { ...base, report: { ...report, queryable: 0, confirmed: false,
+      recovery: { reason: 'RAG_QUERY_UNAUTHORIZED', action: '按当前读者授权重新核对后再对账' } } };
+  }
   return { ...base, report };
 }

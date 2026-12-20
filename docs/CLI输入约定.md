@@ -49,7 +49,8 @@
 | knowledge replay 结论编号 | 无 | 从已采纳修订回放业务时点和记录时点，可按限定条件核对 |
 | migrate plan | 无 | 只读盘点 1.0 项目，列出可沿用的编号、原文件摘要与待复核项 |
 | event | event.json | 已计算的轻量事件，不在回调内重新分析来源。若已配置知识分发，停止或结束会话时只记录受影响规则 |
-| rag feedback | rag-feedback.json | `category` 为 `no_hit`、`repeated_clarification` 或 `correction`，`question` 为读者原问；可选 `association.target` 或 `association.reference`。须同时提供当前读者授权，且项目已启用反馈 |
+| rag feedback | rag-feedback.json | `category` 为 `no_hit`、`repeated_clarification` 或 `correction`；可选 `question` 仅用于当次提交，不写入台账；可选 `association.target` 或 `association.reference`。须同时提供当前读者授权，且项目已启用反馈 |
+| rag feedback-list | 无 | 列出待复核和已复核反馈。只返回分类、已授权业务关联和审计身份字段，不返回原问 |
 | rag feedback-review --yes | rag-feedback-review.json | `id`、`decision`（`accept` 或 `reject`）和 `reason`。复核只登记决定，不改写已批准知识 |
 | pack | pack.json | 已完成构建结果的数组；输出自动选择新的 build/product-docs/offline 子目录 |
 

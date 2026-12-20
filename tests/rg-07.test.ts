@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
@@ -382,11 +382,25 @@ test('反馈默认关闭，启用后只接受授权读者的脱敏分类', { tim
   }
   const accepted = await f.cli(['rag', 'feedback'], { ONTOWICK_QUERY_POLICY_FILE: policy });
   assert.equal(accepted.status, 'completed', JSON.stringify(accepted));
+  const listed = await f.cli(['rag', 'feedback-list']);
+  assert.equal(listed.status, 'completed', JSON.stringify(listed));
+  assert.equal(listed.pending, 2);
+  assert.equal(listed.items.length, 2);
   const ledger = f.read('.product-docs/rag-feedback/ledger.json');
+  const stored = JSON.stringify(ledger);
   assert.equal(ledger.items.length, 2);
-  assert.equal(ledger.items[1].question_redacted.includes('13800138000'), false);
-  assert.equal(ledger.items[1].question_redacted.includes('clerk@example.com'), false);
-  assert.match(ledger.items[1].question_redacted, /已脱敏/);
+  assert.equal(stored.includes('13800138000'), false);
+  assert.equal(stored.includes('clerk@example.com'), false);
+  assert.equal(stored.includes('question'), false);
+  assert.equal(ledger.items[1].category, 'no_hit');
+  assert.equal(ledger.items[1].project, 'warehouse-demo');
+  assert.equal(ledger.items[1].scope, 'receiving');
+  assert.equal(typeof ledger.items[1].role, 'string');
+  assert.equal(Number.isSafeInteger(ledger.items[1].knowledge_revision), true);
+  assert.equal(ledger.items[1].permission_version, '1');
+  assert.equal(ledger.items[1].subject, 'rg07-reader');
+  assert.equal(listed.items[1].question_redacted, undefined);
+  assert.equal(listed.items[1].question_digest, undefined);
   f.write('.product-docs/inputs/rag-feedback.json', {
     category: 'correction', question: '这条答复不对', association: { target: 'claim_not_in_scope_0001' },
   });
@@ -446,4 +460,123 @@ test('暂停分发后仍可本地查询，恢复须沿用现有授权', { timeou
   assert.equal(resumed.paused, false, JSON.stringify(resumed));
   const again = await f.cli(['rag', 'recover']);
   assert.equal(again.status, 'completed', JSON.stringify(again));
+});
+
+function formalRecord(project: string) {
+  const directory = join(project, '.product-docs/exports');
+  if (!existsSync(directory)) return undefined;
+  const name = readdirSync(directory).find(item => /^rag-formal-[a-f0-9]{24}\.json$/.test(item));
+  return name ? JSON.parse(readFileSync(join(directory, name), 'utf8')) : undefined;
+}
+
+async function waitFor(check: () => boolean, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error('等待条件超时');
+}
+
+test('等量换版未发布或撤回未确认时，不把旧版标成当前可查', { timeout: 90000 }, async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  const first = await f.cli(['rag', 'release']);
+  assert.equal(first.status, 'completed', JSON.stringify(first));
+  assert.equal(first.report.queryable, 3);
+  const revised = '<!-- product-docs:begin body -->\n普通 A 仓允许超收时，按订单累计数量验收，最多超收 8%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  const next = await f.republishText(firstThree[0], revised);
+  f.authorize(firstThree, { digest: next.digest, revision: next.revision, items: next.items });
+  const stale = await f.cli(['rag', 'status']);
+  assert.equal(stale.report.queryable, 0, JSON.stringify(stale));
+  assert.equal(stale.report.confirmed, false);
+  assert.equal(stale.remaining, 3);
+  const stillOld = await mcpSearch(receiptPath(f.project, first), questions[firstThree[0]]);
+  assert.match(stillOld.items.map((item: { text: string }) => item.text).join('\n'), /最多超收 5%/);
+  f.authorize(firstThree.slice(0, 2), { digest: next.digest, revision: next.revision, items: next.items, withdrawn: [firstThree[2]] });
+  const pendingWithdraw = await f.cli(['rag', 'status']);
+  assert.equal(pendingWithdraw.report.queryable, 0, JSON.stringify(pendingWithdraw));
+  assert.equal(pendingWithdraw.report.withdrawn, 0, JSON.stringify(pendingWithdraw));
+  assert.equal(pendingWithdraw.report.confirmed, false);
+});
+
+test('正式意图持久化后中断可恢复，未审批或清单变更仍拒绝', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  remote.setHoldIndex(true);
+  const child = spawn(process.execPath, [entry, 'rag', 'release', '--json'], {
+    cwd: f.project,
+    env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey, ONTOWICK_MCP_POLICY: undefined, ONTOWICK_RAG_CONFIRM_BUDGET_MS: '20000' },
+  });
+  child.stdout.resume();
+  child.stderr.resume();
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  await waitFor(() => formalRecord(f.project)?.phase === 'intended', 30000);
+  assert.equal(child.exitCode, null);
+  child.kill();
+  await new Promise<void>(resolve => child.on('close', () => resolve()));
+  const interrupted = formalRecord(f.project);
+  assert.equal(interrupted.phase, 'intended');
+  assert.equal(interrupted.seal.length, 64);
+  remote.releaseHeld();
+  f.write('.product-docs/selection-grants.json', { grants: [f.read('.product-docs/selection-grants.json').grants[0]] });
+  const unapproved = await f.cli(['rag', 'recover']);
+  assert.equal(unapproved.status, 'blocked', JSON.stringify(unapproved));
+  f.authorize(firstThree);
+  const recovered = await f.cli(['rag', 'recover']);
+  assert.equal(recovered.status, 'completed', JSON.stringify(recovered));
+  assert.equal(recovered.report.queryable, 3, JSON.stringify(recovered.report));
+  assert.equal(formalRecord(f.project).phase, 'confirmed');
+  const revised = '<!-- product-docs:begin body -->\n普通 A 仓允许超收时，按订单累计数量验收，最多超收 8%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  const next = await f.republishText(firstThree[0], revised);
+  f.authorize(firstThree, { digest: next.digest, revision: next.revision, items: next.items });
+  const drifted = await f.cli(['rag', 'recover']);
+  assert.equal(drifted.code, 'RAG_RELEASE_MANIFEST_CHANGED', JSON.stringify(drifted));
+});
+
+test('维护者可公开读回反馈，台账只留分类关联且损坏时不覆盖', { timeout: 90000 }, async t => {
+  const remote = await ragflow(t);
+  const f = warehouse(t, remote.endpoint);
+  f.authorize(firstThree);
+  const released = await f.cli(['rag', 'release']);
+  const receipt = receiptPath(f.project, released);
+  const policy = readerPolicy(receipt);
+  f.write('.product-docs/rag-feedback.json', { version: 1, enabled: true });
+  f.write('.product-docs/inputs/rag-feedback.json', {
+    category: 'correction', question: '原问含电话 13700137000 不可入库',
+    association: { target: firstThree[0] },
+  });
+  const submitted = await f.cli(['rag', 'feedback'], { ONTOWICK_QUERY_POLICY_FILE: policy });
+  assert.equal(submitted.status, 'completed', JSON.stringify(submitted));
+  const listed = await f.cli(['rag', 'feedback-list']);
+  assert.equal(listed.status, 'completed', JSON.stringify(listed));
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0].category, 'correction');
+  assert.equal(listed.items[0].association.target, firstThree[0]);
+  assert.equal(listed.items[0].subject, 'rg07-reader');
+  const stored = JSON.stringify(f.read('.product-docs/rag-feedback/ledger.json'));
+  assert.equal(stored.includes('13700137000'), false);
+  assert.equal(stored.includes('原问'), false);
+  assert.equal(stored.includes('question'), false);
+  f.write('.product-docs/rag-feedback/ledger.json', {
+    version: 1,
+    items: [{
+      id: 'fb-legacy', category: 'no_hit', question_digest: 'abc', question_redacted: '旧草稿原问摘要',
+      project: 'warehouse-demo', scope: 'receiving', role: listed.items[0].role,
+      knowledge_revision: listed.items[0].knowledge_revision, permission_version: '1',
+      subject: 'rg07-reader', recorded_at: listed.items[0].recorded_at,
+    }],
+  });
+  const legacy = await f.cli(['rag', 'feedback-list']);
+  assert.equal(legacy.items[0].id, 'fb-legacy');
+  assert.equal(legacy.items[0].question_redacted, undefined);
+  assert.equal(JSON.stringify(legacy).includes('旧草稿原问摘要'), false);
+  f.write('.product-docs/rag-feedback/ledger.json', '{broken');
+  const damaged = await f.cli(['rag', 'feedback-list']);
+  assert.equal(damaged.code, 'RAG_FEEDBACK_LEDGER_CORRUPT', JSON.stringify(damaged));
+  const again = await f.cli(['rag', 'feedback'], { ONTOWICK_QUERY_POLICY_FILE: policy });
+  assert.equal(again.code, 'RAG_FEEDBACK_LEDGER_CORRUPT', JSON.stringify(again));
+  assert.equal(readFileSync(join(f.project, '.product-docs/rag-feedback/ledger.json'), 'utf8'), '{broken');
 });

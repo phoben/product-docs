@@ -93,7 +93,7 @@ export async function run(args: string[]) {
       '流程判断：flows [名称或编号] --operation 场景JSON。',
       '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
       '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
-      '知识分发：rag export | rag publish | rag release | rag recover | rag impact | rag deploy | rag status | rag pause --yes | rag resume --yes | rag feedback | rag feedback-review --yes | rag cleanup --yes，使用已获准的选集和本机 RAGFlow。会话只记录影响，正式发布才分发；反馈默认关闭。',
+      '知识分发：rag export | rag publish | rag release | rag recover | rag impact | rag deploy | rag status | rag pause --yes | rag resume --yes | rag feedback | rag feedback-list | rag feedback-review --yes | rag cleanup --yes，使用已获准的选集和本机 RAGFlow。会话只记录影响，正式发布才分发；反馈默认关闭。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '阶段回放：knowledge replay <动作编号或名称> <阶段> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
@@ -316,10 +316,10 @@ export async function run(args: string[]) {
           }
           break;
         }
-        if (rest.length !== 1 || !['export', 'publish', 'deploy', 'status', 'release', 'recover', 'impact', 'feedback'].includes(rest[0])) {
-          throw new Error('请使用 rag export | rag publish | rag release | rag recover | rag impact | rag deploy | rag status | rag pause --yes | rag resume --yes | rag feedback | rag feedback-review --yes | rag cleanup --yes');
+        if (rest.length !== 1 || !['export', 'publish', 'deploy', 'status', 'release', 'recover', 'impact', 'feedback', 'feedback-list'].includes(rest[0])) {
+          throw new Error('请使用 rag export | rag publish | rag release | rag recover | rag impact | rag deploy | rag status | rag pause --yes | rag resume --yes | rag feedback | rag feedback-list | rag feedback-review --yes | rag cleanup --yes');
         }
-        if (used.has('--yes')) throw new Error('rag export、publish、release、recover、impact、deploy、status 和 feedback 不接受 --yes');
+        if (used.has('--yes')) throw new Error('rag export、publish、release、recover、impact、deploy、status、feedback 和 feedback-list 不接受 --yes');
         if (rest[0] === 'export') {
           const { exportRag } = await import('../core/rag/distribution.ts');
           result = await exportRag(root);
@@ -341,6 +341,9 @@ export async function run(args: string[]) {
         } else if (rest[0] === 'feedback') {
           const { submitRagFeedback } = await import('../core/rag/feedback.ts');
           result = await submitRagFeedback(root, await readInput('rag-feedback'));
+        } else if (rest[0] === 'feedback-list') {
+          const { listRagFeedback } = await import('../core/rag/feedback.ts');
+          result = await listRagFeedback(root);
         } else {
           const { publishRag } = await import('../core/rag/ragflow.ts');
           result = await publishRag(root);
