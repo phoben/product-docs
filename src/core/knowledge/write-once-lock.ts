@@ -1,5 +1,6 @@
 import { lstat, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
+import { resolve } from 'node:path';
 import { canonicalProjectPath } from '../paths.ts';
 
 const ownerPattern = /^owner-([1-9]\d*)-[0-9a-f-]{36}$/;
@@ -7,9 +8,35 @@ const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const windowsReleaseGap = (code?: string) =>
   process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '');
 
+function belongsToTargetLock(failed: string, lock: string) {
+  const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const target = normalize(lock);
+  const actual = normalize(resolve(failed));
+  return actual === target || actual.endsWith('/' + target) || actual.includes('/' + target + '/');
+}
+
+function windowsLockRealpathEbadf(error: unknown, lock: string) {
+  const failure = error as NodeJS.ErrnoException;
+  return process.platform === 'win32' && failure.code === 'EBADF' && failure.syscall === 'realpath' &&
+    typeof failure.path === 'string' && belongsToTargetLock(failure.path, lock);
+}
+
+async function canonicalLockPath(root: string, lock: string, candidate = lock) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      // 每次仍走完整项目路径检查；只对目标锁路径上的瞬时 realpath EBADF 重试。
+      return await canonicalProjectPath(root, candidate);
+    } catch (error) {
+      if (!windowsLockRealpathEbadf(error, lock) || attempt === 7) throw error;
+      await setTimeout(25);
+    }
+  }
+  throw Object.assign(new Error('只写一次的文件锁路径无法确认，停止覆盖'), { code: 'EBADF' });
+}
+
 async function lockMissing(root: string, lock: string) {
   try {
-    await lstat(await canonicalProjectPath(root, lock));
+    await lstat(await canonicalLockPath(root, lock));
     return false;
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return true;
@@ -21,7 +48,7 @@ async function lockMissing(root: string, lock: string) {
 async function removeEmpty(root: string, lock: string) {
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
-      await rmdir(await canonicalProjectPath(root, lock));
+      await rmdir(await canonicalLockPath(root, lock));
       return;
     } catch (error) {
       const code = errorCode(error);
@@ -36,7 +63,7 @@ async function removeEmpty(root: string, lock: string) {
 }
 
 async function removeOwner(root: string, lock: string, owner: string) {
-  try { await unlink(await canonicalProjectPath(root, lock + '/' + owner)); }
+  try { await unlink(await canonicalLockPath(root, lock, lock + '/' + owner)); }
   catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
   await removeEmpty(root, lock);
 }
@@ -58,7 +85,7 @@ async function recoverOwner(root: string, lock: string, owners: string[]) {
 
 async function readOwners(root: string, lock: string) {
   for (let attempt = 0; attempt < 8; attempt++) {
-    try { return await readdir(await canonicalProjectPath(root, lock)); }
+    try { return await readdir(await canonicalLockPath(root, lock)); }
     catch (error) {
       const code = errorCode(error);
       if (code === 'ENOENT') return;
@@ -81,7 +108,7 @@ export async function withWriteOnceLock<T>(
   for (let attempt = 0; attempt < 200; attempt++) {
     try {
       // 带归属标记的非空目录整体发布，进程中断时不会留下一个无法确认归属的活跃锁。
-      await rename(await canonicalProjectPath(root, staging), await canonicalProjectPath(root, lock));
+      await rename(await canonicalProjectPath(root, staging), await canonicalLockPath(root, lock));
     } catch (error) {
       // 校验锁路径与打开目录之间，另一进程可能已经释放；在下一次循环重新竞争。
       if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY', 'ENOENT'].includes(errorCode(error) ?? '')) throw error;
@@ -92,7 +119,7 @@ export async function withWriteOnceLock<T>(
     }
     let delegatedOwner: string | undefined;
     try {
-      return await operation(await canonicalProjectPath(root, lock + '/' + owner), pid => {
+      return await operation(await canonicalLockPath(root, lock, lock + '/' + owner), pid => {
         delegatedOwner = owner.replace(/^owner-\d+-/, `owner-${pid}-`);
       });
     } finally {
