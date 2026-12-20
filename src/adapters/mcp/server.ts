@@ -22,8 +22,15 @@ export async function serveMcp(args: string[]) {
       const { ragReader } = await import('./rag.ts');
       const reader = await ragReader(project);
       await serveMcpConnection((await packageVersion()).version, reader.tools, reader.invoke);
-    } catch {
-      process.stderr.write('启动 RAG MCP 须指定可核对的发布回执绝对路径、本机检索凭据和受信宿主授权。\n');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const denied = message === '当前查询授权不可用' || message === '查询授权不可用';
+      process.stderr.write(JSON.stringify(denied
+        ? { status: 'denied', code: 'RAG_QUERY_UNAUTHORIZED' }
+        : { status: 'failed', code: 'RAG_MCP_STARTUP_FAILED' }) + '\n');
+      process.stderr.write(denied
+        ? 'RAG MCP 授权不可用。\n'
+        : '启动 RAG MCP 须指定可核对的发布回执绝对路径、本机检索凭据和受信宿主授权。\n');
       process.exitCode = 1;
     }
     return;

@@ -205,6 +205,10 @@ export async function ragReader(path: string) {
       : planned.status === 'completed' && !items.length ? 'unknown'
       : dropped || planned.status === 'pending' ? 'pending' : planned.status;
     const lead = items[0];
+    const visibleExcluded = status === 'pending' ? (planned.excluded_examples ?? []).filter(item => {
+      const entry = allowed.get(item.reference.slice('manual.md#'.length));
+      return entry?.reference === item.reference && !missingRelation(entry, allowed, held);
+    }).slice(0, 2) : [];
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
     const page = status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
     const next = status !== 'clarify' && offset + page.length < items.length
@@ -214,6 +218,7 @@ export async function ragReader(path: string) {
       permission_version: policy.permissionVersion, items: page,
       ...(planned.clarify ? { clarify: planned.clarify } : {}),
       ...(planned.check ? { check: planned.check } : {}),
+      ...(visibleExcluded.length ? { excluded_examples: visibleExcluded } : {}),
       ...(status === 'completed' && lead?.conclusion ? { conclusion: lead.conclusion } : {}),
       ...(status === 'completed' && lead?.next_action ? { next_action: lead.next_action } : {}),
       ...(next ? { next_cursor: next } : {}) };
