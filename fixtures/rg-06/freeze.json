@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "baseline": "d62d37c87ff7162af45c4c1c09fae831b78aba7c",
+  "frozen_at": "unknown",
+  "holdout_count": 13,
+  "questions": [
+    {
+      "id": "rg06-h01",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "整单确认",
+      "question_sha256": "ba63409e8b6510db9051ff98e91e51f2034e943cd4d3452ece7c388e13a5647b"
+    },
+    {
+      "id": "rg06-h02",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "明细签发",
+      "question_sha256": "657ba14b34bcbd3f44e5114a967e8c138d1d301e7ace718151370170752f37a9"
+    },
+    {
+      "id": "rg06-h03",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "入口不明",
+      "question_sha256": "d80f2a6bcb4e29bcbe1304fc482cf2f30938c4411a7a90c2cad9f3d575663eb3"
+    },
+    {
+      "id": "rg06-h04",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "相近内容",
+      "question_sha256": "2fc24e521434255d3873385f0b8bdc50fec8c743fd4a5fb6237c0490d254929b"
+    },
+    {
+      "id": "rg06-h05",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "无关问题",
+      "question_sha256": "92a500bbad8fae664e7936e65baaae93d46a59d92fbfd938fb07fe78768c4299"
+    },
+    {
+      "id": "rg06-h06",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "只读权限",
+      "question_sha256": "2d6949f206d641ed4c6d924e29e6f88010684694da96164a67c5e9b0d27a2cf6"
+    },
+    {
+      "id": "rg06-h07",
+      "role": "仓管员",
+      "kind": "warehouse",
+      "scene": "跨岗位",
+      "question_sha256": "76304dec17debf71a4497ad60f0148c3d1c27f7b69d4ab4c33cf15f80659d027"
+    },
+    {
+      "id": "rg06-h08",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "数量前置",
+      "question_sha256": "1d6003b07d82e663bb0d06165ed8f901e5be515775004c0b63c31c19f08af097"
+    },
+    {
+      "id": "rg06-h09",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "缺配置",
+      "question_sha256": "30d0d4a450a8a4d8d96b7151e181ceecdf294f026dde40e82d5f8fca8e975fad"
+    },
+    {
+      "id": "rg06-h10",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "数量不一致",
+      "question_sha256": "45d805536e3bb8fa83dc23bcf5f1cb250dd95a66ef8ea48287bb8bafcbd7f367"
+    },
+    {
+      "id": "rg06-h11",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "比例对调",
+      "question_sha256": "42619f704814800290cef6f63ffb9453d5a8887946b8d00a29019ba8ef1f2176"
+    },
+    {
+      "id": "rg06-h12",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "相近内容",
+      "question_sha256": "b0cfbf3e6bd7f4f93819820d8bb20c7a1aab49ad1d6eda1d87f67c654e553880"
+    },
+    {
+      "id": "rg06-h13",
+      "role": "采购员",
+      "kind": "erpnext",
+      "scene": "跨岗位",
+      "question_sha256": "42276dc9e2dfd62c2bde7f34050167a0019b54ddc9c75fcb0876394bdb90c54e"
+    }
+  ],
+  "digest": "7d2055f1f3bdadd8b5e54be120dc5ed447d90f173fce732721daf1ab6a8fcfc7"
+}

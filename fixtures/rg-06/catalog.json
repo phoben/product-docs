@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "baseline": "d62d37c87ff7162af45c4c1c09fae831b78aba7c",
+  "retrieve": {
+    "page_size": 5,
+    "vector_similarity_weight": 0.4,
+    "keyword": true,
+    "include_knowledge_compilation": false,
+    "reader_page_size": 2
+  },
+  "index_questions": {
+    "warehouse": [
+      "整单确认时货架被占了还能继续吗？",
+      "按明细签发后货已经上架了吗？",
+      "我能打开收货单看进度，为什么不能勾明细派上架？",
+      "整单确认前要不要看预占？"
+    ],
+    "erpnext": [
+      "物料比例和全局比例哪个优先？",
+      "134.413 件能不能收？",
+      "什么时候才用全局超收比例？",
+      "没给配置时最多能收多少？"
+    ]
+  },
+  "public_regression": [
+    { "id": "rg05-p01", "role": "仓管员", "kind": "warehouse", "question": "我现在做整单确认，货架刚被别人占了，这批货确认了就能派上架吗？" },
+    { "id": "rg05-p02", "role": "仓管员", "kind": "warehouse", "question": "我按收货明细签发，其他普通库位被占了，这批货确认了就能派上架吗？" },
+    { "id": "rg05-p03", "role": "仓管员", "kind": "warehouse", "question": "这批货确认了就能派上架吗" },
+    { "id": "rg05-p04", "role": "仓管员", "kind": "warehouse", "question": "这批货确认了就能派上架吗？当前是按收货明细签发。" },
+    { "id": "rg05-p05", "role": "采购员", "kind": "erpnext", "question": "普通库存角色按三位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？" },
+    { "id": "rg05-p06", "role": "采购员", "kind": "erpnext", "question": "订了 128 件，现在最多能收多少？" },
+    { "id": "rg05-p07", "role": "仓管员", "kind": "warehouse", "question": "整单确认前还要核对什么？" },
+    { "id": "rg05-p08", "role": "仓管员", "kind": "warehouse", "question": "我能打开收货单看进度，为什么不能勾明细派上架？" },
+    { "id": "rg05-p09", "role": "仓管员", "kind": "warehouse", "question": "今天食堂中午吃什么？" },
+    { "id": "rg05-p10", "role": "仓管员", "kind": "warehouse", "question": "我现在做整单确认，货架刚被别人占了，这批货还能派上架吗？" },
+    { "id": "rg05-p11", "role": "仓管员", "kind": "warehouse", "question": "我按收货明细签发，其他普通库位被占了，发完任务是不是已经上架？" },
+    { "id": "rg05-p12", "role": "采购员", "kind": "erpnext", "question": "订了 128 件，全局写着 10%，现在最多能收多少？" }
+  ],
+  "holdout_index": [
+    { "id": "rg06-h01", "role": "仓管员", "kind": "warehouse", "scene": "整单确认", "question_sha256": "ba63409e8b6510db9051ff98e91e51f2034e943cd4d3452ece7c388e13a5647b" },
+    { "id": "rg06-h02", "role": "仓管员", "kind": "warehouse", "scene": "明细签发", "question_sha256": "657ba14b34bcbd3f44e5114a967e8c138d1d301e7ace718151370170752f37a9" },
+    { "id": "rg06-h03", "role": "仓管员", "kind": "warehouse", "scene": "入口不明", "question_sha256": "d80f2a6bcb4e29bcbe1304fc482cf2f30938c4411a7a90c2cad9f3d575663eb3" },
+    { "id": "rg06-h04", "role": "仓管员", "kind": "warehouse", "scene": "相近内容", "question_sha256": "2fc24e521434255d3873385f0b8bdc50fec8c743fd4a5fb6237c0490d254929b" },
+    { "id": "rg06-h05", "role": "仓管员", "kind": "warehouse", "scene": "无关问题", "question_sha256": "92a500bbad8fae664e7936e65baaae93d46a59d92fbfd938fb07fe78768c4299" },
+    { "id": "rg06-h06", "role": "仓管员", "kind": "warehouse", "scene": "只读权限", "question_sha256": "2d6949f206d641ed4c6d924e29e6f88010684694da96164a67c5e9b0d27a2cf6" },
+    { "id": "rg06-h07", "role": "仓管员", "kind": "warehouse", "scene": "跨岗位", "question_sha256": "76304dec17debf71a4497ad60f0148c3d1c27f7b69d4ab4c33cf15f80659d027" },
+    { "id": "rg06-h08", "role": "采购员", "kind": "erpnext", "scene": "数量前置", "question_sha256": "1d6003b07d82e663bb0d06165ed8f901e5be515775004c0b63c31c19f08af097" },
+    { "id": "rg06-h09", "role": "采购员", "kind": "erpnext", "scene": "缺配置", "question_sha256": "30d0d4a450a8a4d8d96b7151e181ceecdf294f026dde40e82d5f8fca8e975fad" },
+    { "id": "rg06-h10", "role": "采购员", "kind": "erpnext", "scene": "数量不一致", "question_sha256": "45d805536e3bb8fa83dc23bcf5f1cb250dd95a66ef8ea48287bb8bafcbd7f367" },
+    { "id": "rg06-h11", "role": "采购员", "kind": "erpnext", "scene": "比例对调", "question_sha256": "42619f704814800290cef6f63ffb9453d5a8887946b8d00a29019ba8ef1f2176" },
+    { "id": "rg06-h12", "role": "采购员", "kind": "erpnext", "scene": "相近内容", "question_sha256": "b0cfbf3e6bd7f4f93819820d8bb20c7a1aab49ad1d6eda1d87f67c654e553880" },
+    { "id": "rg06-h13", "role": "采购员", "kind": "erpnext", "scene": "跨岗位", "question_sha256": "42276dc9e2dfd62c2bde7f34050167a0019b54ddc9c75fcb0876394bdb90c54e" }
+  ],
+  "warehouse_items": [
+    {
+      "target": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f",
+      "title": "整单确认须重核目标位",
+      "questions": ["整单确认时货架被占了还能继续吗？"],
+      "conclusion": "目标位被占时不能继续整单确认，也不能据此派上架。",
+      "conditions": ["必须重新校验目标库位", "目标位已被占用或存在预占时不能继续整单确认"],
+      "next_action": "重新选定可用库位后再整单确认。",
+      "entry": "整单确认",
+      "aliases": ["整单选定库位后确认"],
+      "conflicts_with": ["明细签发"],
+      "relations": ["claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004"]
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002",
+      "title": "明细签发不等于实物落位",
+      "questions": ["按明细签发后货已经上架了吗？"],
+      "conclusion": "来源数量充足且有签发权限时，其他普通库位被占不阻止签发。",
+      "conditions": ["本仓来源数量仍充足", "提交人有签发权限"],
+      "next_action": "签发后任务待领取，等待作业员领取后再现场落位。",
+      "entry": "明细签发",
+      "aliases": ["按收货明细签发", "勾明细派上架"],
+      "conflicts_with": ["整单确认"]
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003",
+      "title": "只读权限不能提交",
+      "questions": ["我能打开收货单看进度，为什么不能勾明细派上架？"],
+      "conclusion": "只读查询权限不能当作提交写入权限。",
+      "conditions": ["只读候选权限不能当作提交整单确认或按明细签发的写入权限"],
+      "next_action": "向权限管理员核对签发或整单确认所需的写入权限。",
+      "permission": "read"
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004",
+      "title": "整单确认须核对预占",
+      "questions": ["整单确认前要不要看预占？"],
+      "conclusion": "预占未解除时不能完成整单确认。",
+      "conditions": ["必须核对目标库位没有预占"],
+      "next_action": "先解除或避开预占，再整单确认。",
+      "entry": "整单确认"
+    }
+  ],
+  "erpnext_items": [
+    {
+      "target": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f",
+      "title": "非零物料比例优先",
+      "questions": ["物料比例和全局比例哪个优先？"],
+      "conclusion": "物料超收比例为非零时优先于全局超收比例。",
+      "conditions": ["物料 5% 时按 5% 计算，不改用全局 10%"],
+      "next_action": "先核对该物料当前超收比例是否非零。",
+      "live_checks": ["物料超收比例", "全局超收比例"]
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002",
+      "title": "收货数量精度边界",
+      "questions": ["134.413 件能不能收？"],
+      "conclusion": "普通库存角色按三位小数收货时，订购 128 件且物料超收 5% 时，134.413 件不能通过。",
+      "conditions": ["累计收货 134.412 件可以通过", "134.413 件不能通过"],
+      "next_action": "按物料比例和数量精度核对该笔收货数量。",
+      "live_checks": ["物料超收比例", "全局超收比例", "数量精度", "订购数量", "普通库存角色"],
+      "applies": ["普通库存", "三位小数", "128件", "物料超收5%", "全局10%", "134.413件", "收货"]
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003",
+      "title": "零比例才用全局上限",
+      "questions": ["什么时候才用全局超收比例？"],
+      "conclusion": "只有物料超收比例为零或未设置时，才改用全局超收比例。",
+      "conditions": ["例外不能覆盖非零物料比例"],
+      "next_action": "先确认物料比例是否为零或未设置。"
+    },
+    {
+      "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004",
+      "title": "缺少实时配置时先核对",
+      "questions": ["没给配置时最多能收多少？"],
+      "conclusion": "未提供实时配置时不能猜测可收数量。",
+      "conditions": ["须核对物料超收比例、全局超收比例或数量精度"],
+      "next_action": "先核对物料超收比例、全局超收比例和数量精度。",
+      "live_checks": ["物料超收比例", "全局超收比例", "数量精度"]
+    }
+  ]
+}
