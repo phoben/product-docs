@@ -1,4 +1,4 @@
-import type { Entry } from './distribution.ts';
+import { appliesMatch, type Entry } from './distribution.ts';
 
 export type QueryHit = { title: string; text: string; reference: string };
 export type ReaderHit = {
@@ -36,7 +36,8 @@ function grams(question: string) {
 
 function haystack(entry: Entry) {
   return [entry.title, entry.text, entry.entry, entry.conclusion, entry.next_action,
-    ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? []), ...(entry.live_checks ?? [])]
+    ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? []),
+    ...(entry.live_checks ?? []), ...(entry.applies ?? [])]
     .filter(Boolean).join('\n');
 }
 
@@ -126,27 +127,15 @@ function percents(text: string) {
   return text.match(/\d+(?:\.\d+)?%/g) ?? [];
 }
 
-function reviewedPercents(entries: Entry[]) {
-  return new Set(entries.flatMap(entry => percents(haystack(entry))));
+function gatedEntries(entries: Entry[]) {
+  return entries.filter(entry => entry.applies?.length);
 }
 
 function missingLiveChecks(question: string, entries: Entry[]) {
-  const checks = [...new Set(entries.flatMap(entry => entry.live_checks ?? []))];
-  if (!checks.length || !asksLiveQuantity(question)) return [] as string[];
-  const missing: string[] = [];
-  const asked = percents(question);
-  const known = reviewedPercents(entries);
-  if (checks.includes('物料超收比例') &&
-      (!/物料/.test(question) || !asked.length && !/不是\s*0|非零|为零|未设置/.test(question))) {
-    missing.push('物料超收比例');
-  }
-  if (asked.some(value => !known.has(value))) missing.push('物料超收比例');
-  if (checks.includes('全局超收比例') && /能不能过|多少/.test(question) && !/全局/.test(question) && !/物料/.test(question)) {
-    missing.push('全局超收比例');
-  }
-  if (checks.includes('数量精度') && (!/\d+\.\d+/.test(question) || !/件/.test(question))) missing.push('数量精度');
-  if (/能不能过|能不能收/.test(question) && !/128/.test(question) && checks.includes('数量精度')) missing.push('订购数量');
-  return [...new Set(missing)];
+  const gated = gatedEntries(entries);
+  if (!gated.length || !asksLiveQuantity(question)) return [] as string[];
+  if (gated.some(entry => appliesMatch(question, entry))) return [] as string[];
+  return [...new Set(gated.flatMap(entry => entry.live_checks?.length ? entry.live_checks : ['适用条件']))];
 }
 
 export function missingRelation(entry: Entry, allowed: Map<string, Entry>, held: Set<string>) {
@@ -210,7 +199,7 @@ export async function planRagAnswer(
     .sort((left, right) => right.score - left.score || left.entry.id.localeCompare(right.entry.id));
 
   const chosen = uniqueEntry(original, visible);
-  let selected = ranked.map(item => item.entry);
+  let selected = ranked.map(item => item.entry).filter(entry => appliesMatch(original, entry));
   if (!missingLiveChecks(original, visible).length) {
     selected = selected.filter(entry => !/不能猜测可收数量|未提供实时配置时不能猜测/.test(entry.text + (entry.conclusion ?? '')));
   }

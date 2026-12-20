@@ -15,14 +15,15 @@ const safeMetadata = (value: unknown): value is string => typeof value === 'stri
 const sha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 const itemKeys = ['target', 'title', 'questions', 'conclusion', 'conditions', 'next_action', 'entry', 'aliases',
-  'conflicts_with', 'relations', 'live_checks', 'permission'] as const;
+  'conflicts_with', 'relations', 'live_checks', 'applies', 'permission'] as const;
 const listField = (value: unknown, ids = false) => value === undefined || Array.isArray(value) && value.length <= 8 &&
   value.every(item => ids ? identifier(item) : safeMetadata(item)) && new Set(value).size === value.length;
 
 export type ApprovedItem = {
   target: string; title: string; questions: string[];
   conclusion?: string; conditions?: string[]; next_action?: string; entry?: string; aliases?: string[];
-  conflicts_with?: string[]; relations?: string[]; live_checks?: string[]; permission?: 'read' | 'submit';
+  conflicts_with?: string[]; relations?: string[]; live_checks?: string[]; applies?: string[];
+  permission?: 'read' | 'submit';
 };
 type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[]; withdrawn: string[] };
 
@@ -35,7 +36,7 @@ function validItem(value: unknown): value is ApprovedItem {
   if (value.entry !== undefined && !safeMetadata(value.entry)) return false;
   if (value.permission !== undefined && value.permission !== 'read' && value.permission !== 'submit') return false;
   return listField(value.conditions) && listField(value.aliases) && listField(value.conflicts_with) &&
-    listField(value.relations, true) && listField(value.live_checks);
+    listField(value.relations, true) && listField(value.live_checks) && listField(value.applies);
 }
 
 export function reviewedFields(item: ApprovedItem) {
@@ -48,6 +49,7 @@ export function reviewedFields(item: ApprovedItem) {
     ...(item.conflicts_with ? { conflicts_with: item.conflicts_with } : {}),
     ...(item.relations ? { relations: item.relations } : {}),
     ...(item.live_checks ? { live_checks: item.live_checks } : {}),
+    ...(item.applies ? { applies: item.applies } : {}),
     ...(item.permission ? { permission: item.permission } : {}),
   };
 }
@@ -56,10 +58,37 @@ export function entryDigest(entry: { title: string; questions: string[]; text: s
   return digest({ title: entry.title, questions: entry.questions, text: entry.text, ...reviewedFields(entry as ApprovedItem) });
 }
 
-export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action'>) {
+export function normalizeGate(text: string) {
+  return text.replace(/\s+/g, '').replace(/％/g, '%');
+}
+
+export function tokenPresent(text: string, token: string) {
+  const hay = normalizeGate(text);
+  const needle = normalizeGate(token);
+  if (!needle) return false;
+  let from = 0;
+  while (from <= hay.length) {
+    const index = hay.indexOf(needle, from);
+    if (index < 0) return false;
+    const before = index > 0 ? hay[index - 1] : '';
+    const after = hay[index + needle.length] ?? '';
+    const startOk = !/^\d/.test(needle) || !/[\d.]/.test(before);
+    const endOk = !/(\d|%)$/.test(needle) || !/\d/.test(after);
+    if (startOk && endOk) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
+export function appliesMatch(question: string, item: Pick<ApprovedItem, 'applies'>) {
+  return !item.applies?.length || item.applies.every(token => tokenPresent(question, token));
+}
+
+export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action' | 'applies'>) {
   if (item.conclusion && !text.includes(item.conclusion)) return false;
   if (item.next_action && !text.includes(item.next_action)) return false;
-  return !item.conditions?.some(condition => !text.includes(condition));
+  if (item.conditions?.some(condition => !text.includes(condition))) return false;
+  return appliesMatch(text, item);
 }
 
 function destination(value: unknown): Destination | undefined {

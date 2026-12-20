@@ -68,10 +68,11 @@ const erpnextItems = [
   {
     target: claims[1], title: '收货数量精度边界',
     questions: ['134.413 件能不能收？'],
-    conclusion: '订购 128 件且物料超收 5% 时，134.413 件不能通过。',
+    conclusion: '普通库存角色按三位小数收货时，订购 128 件且物料超收 5% 时，134.413 件不能通过。',
     conditions: ['累计收货 134.412 件可以通过', '134.413 件不能通过'],
     next_action: '按物料比例和数量精度核对该笔收货数量。',
-    live_checks: ['物料超收比例', '数量精度'],
+    live_checks: ['物料超收比例', '全局超收比例', '数量精度', '订购数量', '普通库存角色'],
+    applies: ['普通库存', '三位小数', '128件', '5%', '10%', '134.413件', '收货'],
   },
   {
     target: claims[2], title: '零比例才用全局上限',
@@ -353,7 +354,7 @@ test('复杂数量问法保留原问数字单位否定和顺序，缺配置时�
   writeFileSync(policy, JSON.stringify(policyFor(receipt, 'buyer-rg05')));
   const mcp = await connect(t, receipt, 'key-rg05-buy', policy);
 
-  const question = '订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？';
+  const question = '普通库存角色按三位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？';
   const found = await search(mcp, question);
   assert.equal(found.status, 'completed', texts(found));
   assert.equal(found.question, question);
@@ -513,6 +514,38 @@ test('澄清问法来自审核冲突标签，采购条件不足或不一致时�
   assert.match(texts(mismatch), /134\.413/);
   assert.doesNotMatch(texts(mismatch), /134\.412 件可以通过|订购 128 件且物料超收 5%/);
   assert.ok((mismatch.check ?? []).some(item => item.includes('物料超收比例')), texts(mismatch));
+});
+
+test('订购量或精度与固定样例不一致时不套用旧数量结论', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const buying = project(t, remote.endpoint, 'erpnext', 'buying-rg05', 'ds-rg05-buy');
+  remote.grant('key-rg05-buy', 'ds-rg05-buy');
+  const published = await buying.publish();
+  const receipt = join(buying.project, published.receipt);
+  const policy = join(buying.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'buyer-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-buy', policy);
+
+  const sample = '普通库存角色按三位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？';
+  const found = await search(mcp, sample);
+  assert.equal(found.status, 'completed', texts(found));
+  assert.equal(found.question, sample);
+  assert.match(texts(found), /134\.413 件不能通过/);
+  assert.match(texts(found), /普通库存|三位小数/);
+
+  const otherQty = '普通库存角色按三位小数收货，订了 1128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？';
+  const qtyMiss = await search(mcp, otherQty);
+  assert.equal(qtyMiss.question, otherQty);
+  assert.notEqual(qtyMiss.status, 'completed', texts(qtyMiss));
+  assert.doesNotMatch(texts(qtyMiss), /134\.412 件可以通过|134\.413 件不能通过|订购 128 件且物料超收 5%/);
+  assert.ok((qtyMiss.check ?? []).length > 0 || qtyMiss.status === 'pending' || qtyMiss.status === 'unknown', texts(qtyMiss));
+
+  const twoDecimals = '普通库存角色按两位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.41 件，能不能过？';
+  const precisionMiss = await search(mcp, twoDecimals);
+  assert.equal(precisionMiss.question, twoDecimals);
+  assert.notEqual(precisionMiss.status, 'completed', texts(precisionMiss));
+  assert.doesNotMatch(texts(precisionMiss), /134\.412 件可以通过|134\.413 件不能通过|订购 128 件且物料超收 5%/);
+  assert.ok((precisionMiss.check ?? []).length > 0 || precisionMiss.status === 'pending' || precisionMiss.status === 'unknown', texts(precisionMiss));
 });
 
 test('结论条件和下一步必须落在已批准正文中，口语问法不写入结论', { timeout: 120000 }, async t => {
