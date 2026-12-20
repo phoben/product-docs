@@ -171,6 +171,7 @@ test('A 组引用只取手册自身锚点，B 组按页去重到最多五条', a
     'manual.md#a', 'manual.md#b', 'manual.md#c', 'manual.md#d', 'manual.md#e',
   ]);
   assert.match(retrieve, /next_cursor/);
+  assert.match(retrieve, /excluded_examples/);
   assert.match(retrieve, /latency_kind: 'request'/);
   assert.match(retrieve, /latency_kind: 'session'/);
 });

@@ -5,7 +5,7 @@ import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
 import { entryDigest, ruleId, type Entry } from '../../core/rag/distribution.ts';
-import { missingRelation, planRagAnswer, readerItem } from '../../core/rag/query.ts';
+import { excludedExamples, missingRelation, planRagAnswer, readerItem } from '../../core/rag/query.ts';
 import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
 import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
@@ -205,6 +205,9 @@ export async function ragReader(path: string) {
       : planned.status === 'completed' && !items.length ? 'unknown'
       : dropped || planned.status === 'pending' ? 'pending' : planned.status;
     const lead = items[0];
+    const visibleExcluded = excludedExamples(planned.question, current.entries.filter(entry =>
+      (planned.excluded_examples ?? []).some(item => item.reference === entry.reference)), allowed, held)
+      .filter(item => (planned.excluded_examples ?? []).some(plannedItem => plannedItem.reference === item.reference));
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
     const page = status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
     const next = status !== 'clarify' && offset + page.length < items.length
@@ -214,6 +217,7 @@ export async function ragReader(path: string) {
       permission_version: policy.permissionVersion, items: page,
       ...(planned.clarify ? { clarify: planned.clarify } : {}),
       ...(planned.check ? { check: planned.check } : {}),
+      ...(visibleExcluded.length ? { excluded_examples: visibleExcluded } : {}),
       ...(status === 'completed' && lead?.conclusion ? { conclusion: lead.conclusion } : {}),
       ...(status === 'completed' && lead?.next_action ? { next_action: lead.next_action } : {}),
       ...(next ? { next_cursor: next } : {}) };

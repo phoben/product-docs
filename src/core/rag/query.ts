@@ -1,10 +1,11 @@
-import { appliesMatch, type Entry } from './distribution.ts';
+import { appliesMatch, unmatchedApplies, type Entry } from './distribution.ts';
 
 export type QueryHit = { title: string; text: string; reference: string };
 export type ReaderHit = {
   title: string; text: string; reference: string; conditions: string[];
   conclusion?: string; next_action?: string;
 };
+export type ExcludedExample = { reference: string; unmatched_conditions: string[] };
 export type QueryAnswer = {
   status: 'completed' | 'unknown' | 'pending' | 'clarify';
   question: string;
@@ -13,6 +14,7 @@ export type QueryAnswer = {
   check?: string[];
   conclusion?: string;
   next_action?: string;
+  excluded_examples?: ExcludedExample[];
 };
 
 const retrieveBudget = 5;
@@ -271,6 +273,33 @@ export function readerItem(entry: Entry): ReaderHit {
   };
 }
 
+const excludedExampleLimit = 2;
+
+export function excludedExamples(
+  question: string,
+  backend: Entry[],
+  allowed: Map<string, Entry>,
+  held: Set<string>,
+): ExcludedExample[] {
+  if (!asksExecutableQuantity(question) || !backend.length) return [];
+  const found: ExcludedExample[] = [];
+  const seen = new Set<string>();
+  for (const entry of backend) {
+    if (found.length >= excludedExampleLimit) break;
+    if (seen.has(entry.id) || held.has(entry.id) || !allowed.has(entry.id)) continue;
+    if (!entry.applies?.length || appliesMatch(question, entry) || missingRelation(entry, allowed, held)) continue;
+    const unmatched = unmatchedApplies(question, entry);
+    if (!unmatched.length) continue;
+    seen.add(entry.id);
+    found.push({ reference: entry.reference, unmatched_conditions: unmatched });
+  }
+  return found;
+}
+
+function withExcluded(answer: QueryAnswer, excluded: ExcludedExample[]): QueryAnswer {
+  return excluded.length ? { ...answer, excluded_examples: excluded } : answer;
+}
+
 function clarifyAsk(labels: string[]) {
   if (labels.length === 2) return '请说明当前操作是' + labels[0] + '，还是' + labels[1] + '。';
   return '请说明当前操作是' + labels.join('、') + '中的哪一项。';
@@ -295,6 +324,7 @@ export async function planRagAnswer(
     return entry && entry.title === hit.title && entry.text === hit.text ? [entry] : [];
   });
   if (!backend.length) return { status: 'unknown', question: original, items: [] };
+  const excluded = excludedExamples(original, backend, allowed, held);
 
   const candidates = [...new Map(backend.map(entry => [entry.id, entry])).values()];
   const clarifyConflict = () => {
@@ -314,11 +344,11 @@ export async function planRagAnswer(
   let chosen = uniqueEntry(original, visible);
   if (permissionAsk && readOnly) {
     if (!candidates.some(entry => entry.id === readOnly.id)) {
-      return clarifyConflict() ?? { status: 'unknown', question: original, items: [] };
+      return withExcluded(clarifyConflict() ?? { status: 'unknown', question: original, items: [] }, excluded);
     }
   } else if (statusAsk && statusEntry) {
     if (!candidates.some(entry => entry.id === statusEntry.id)) {
-      return clarifyConflict() ?? { status: 'unknown', question: original, items: [] };
+      return withExcluded(clarifyConflict() ?? { status: 'unknown', question: original, items: [] }, excluded);
     }
     chosen = statusEntry.entry ?? chosen;
   } else {
@@ -326,13 +356,13 @@ export async function planRagAnswer(
       const unique = uniqueEntry(original, group);
       if (!unique && topicHit(original, group)) {
         const labels = conflictLabels(group);
-        return { status: 'clarify', question: original, items: [],
-          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+        return withExcluded({ status: 'clarify', question: original, items: [],
+          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } }, excluded);
       }
       if (unique && !candidates.some(entry => entry.entry === unique)) {
         const labels = conflictLabels(group);
-        return { status: 'clarify', question: original, items: [],
-          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+        return withExcluded({ status: 'clarify', question: original, items: [],
+          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } }, excluded);
       }
       if (unique) chosen = unique;
     }
@@ -373,7 +403,7 @@ export async function planRagAnswer(
     deduped.push(entry);
     for (const relation of entry.relations ?? []) {
       const related = allowed.get(relation);
-      if (related && !held.has(related.id) && !seen.has(related.id)) {
+      if (related && !held.has(related.id) && !seen.has(related.id) && appliesMatch(original, related)) {
         seen.add(related.id);
         deduped.push(related);
       }
@@ -396,18 +426,18 @@ export async function planRagAnswer(
       seenPending.add(entry.id);
       items.push(entry);
     }
-    return { status: 'pending', question: original, items, check: missing, conclusion: undefined, next_action: undefined };
+    return withExcluded({ status: 'pending', question: original, items, check: missing, conclusion: undefined, next_action: undefined }, excluded);
   }
 
   if (!safe.length || blockedEntries.length || relevantHeld) {
-    return { status: blockedEntries.length || relevantHeld ? 'pending' : 'unknown', question: original, items: [] };
+    return withExcluded({ status: blockedEntries.length || relevantHeld ? 'pending' : 'unknown', question: original, items: [] }, excluded);
   }
   const lead = safe[0];
-  return {
+  return withExcluded({
     status: 'completed',
     question: original,
     items: safe,
     ...(lead.conclusion ? { conclusion: lead.conclusion } : {}),
     ...(lead.next_action ? { next_action: lead.next_action } : {}),
-  };
+  }, excluded);
 }

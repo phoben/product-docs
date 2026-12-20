@@ -163,6 +163,9 @@ async function searchEntries(site, question) {
       cursor = payload.next_cursor;
     }
     const collected = mergeReaderPages(pages);
+    const excluded = Array.isArray(firstPayload?.excluded_examples) ? firstPayload.excluded_examples
+      .filter(item => item && typeof item.reference === 'string' && Array.isArray(item.unmatched_conditions))
+      .map(item => ({ reference: item.reference, unmatched_conditions: item.unmatched_conditions })) : [];
     const top5 = collected.slice(0, 5).map((item, index) => ({
       rank: index + 1,
       rule: item.title ?? null,
@@ -181,10 +184,12 @@ async function searchEntries(site, question) {
       latency_kind: 'session',
       query_ms,
       check: Array.isArray(firstPayload?.check) ? firstPayload.check.length : 0,
+      excluded_examples: excluded.length,
       evidence: {
         items: collected.slice(0, 5),
         ...(firstPayload?.clarify ? { clarify: firstPayload.clarify } : {}),
         ...(Array.isArray(firstPayload?.check) ? { checks: firstPayload.check } : {}),
+        ...(excluded.length ? { excluded_examples: excluded } : {}),
       },
     };
   } finally {

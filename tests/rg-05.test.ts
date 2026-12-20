@@ -503,7 +503,8 @@ test('澄清问法来自审核冲突标签，采购条件不足或不一致时�
   const partial = await search(buyMcp, '全局写着 10%，这批能不能过？');
   assert.equal(partial.question, '全局写着 10%，这批能不能过？');
   assert.notEqual(partial.status, 'completed', texts(partial));
-  assert.doesNotMatch(texts(partial), /134\.412|134\.413/);
+  assert.doesNotMatch(texts(partial.items), /134\.412|134\.413/);
+  assert.doesNotMatch(texts({ conclusion: partial.conclusion, next_action: partial.next_action }), /134\.412|134\.413/);
   assert.ok((partial.check ?? []).some(item => /物料超收比例|数量精度|订购/.test(item)), texts(partial));
 
   const mismatch = await search(buyMcp, '订了 128 件，物料超收不是 0 而是 8%，先收货再改数量到 134.413 件，能不能过？');

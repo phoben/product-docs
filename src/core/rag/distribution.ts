@@ -119,15 +119,23 @@ function boundPercentPresent(hay: string, subject: string, percent: string, subj
   return false;
 }
 
+function appliesTokenMatch(question: string, token: string, subjects: string[]) {
+  const phrase = percentPhrase(token);
+  return phrase ? boundPercentPresent(normalizeGate(question), phrase.subject, phrase.percent, subjects)
+    : tokenPresent(question, token);
+}
+
+export function unmatchedApplies(question: string, item: Pick<ApprovedItem, 'applies'>) {
+  const tokens = item.applies ?? [];
+  if (!tokens.length) return [] as string[];
+  const subjects = tokens.map(percentPhrase).flatMap(phrase => phrase ? [phrase.subject] : []);
+  return tokens.filter(token => !appliesTokenMatch(question, token, subjects));
+}
+
 export function appliesMatch(question: string, item: Pick<ApprovedItem, 'applies'>) {
   const tokens = item.applies ?? [];
   if (!tokens.length) return true;
-  const subjects = tokens.map(percentPhrase).flatMap(phrase => phrase ? [phrase.subject] : []);
-  return tokens.every(token => {
-    const phrase = percentPhrase(token);
-    return phrase ? boundPercentPresent(normalizeGate(question), phrase.subject, phrase.percent, subjects)
-      : tokenPresent(question, token);
-  });
+  return unmatchedApplies(question, item).length === 0;
 }
 
 export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action' | 'applies'>) {
