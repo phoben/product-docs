@@ -380,6 +380,18 @@ test('未通过真实检索确认时拒绝切换，普通读者保持原部署�
   const foundA = await searchAll(mcpA, questions[claims[0]]);
   assert.match(texts(foundA), /最多超收 5%/);
   assert.doesNotMatch(texts(foundA), /最多超收 10%/);
+
+  const policyBoundNew = join(site.workspace, 'policy-bound-new.json');
+  writeJson(policyBoundNew, policyFor(receiptNew, 'clerk-a', 'customer-a'));
+  const unbound = await connect(t, receiptNew, 'key-reader', policyBoundNew)
+    .then(mcp => mcp.call('ontowick_rag_search', { question: questions[claims[0]] }))
+    .catch((error: Error) => ({ error: error.message }));
+  assert.doesNotMatch(texts(unbound), /最多超收 10%/);
+  const policyPreview = join(site.workspace, 'policy-preview.json');
+  writeJson(policyPreview, { ...policyFor(receiptNew, 'preview-host', 'customer-a'), deployment: undefined });
+  const preview = await connect(t, receiptNew, 'key-reader', policyPreview);
+  const foundPreview = await searchAll(preview, questions[claims[0]]);
+  assert.match(texts(foundPreview), /最多超收 10%/);
 });
 
 test('重复投递不增状态，过期与乱序部署通知不引起版本倒退', { timeout: 180000 }, async t => {

@@ -104,7 +104,12 @@ function heldForRuntime(deployed: Awaited<ReturnType<typeof readAcceptedDeployme
   return new Set(scoped);
 }
 
-async function assertCurrentRelease(path: string, indexed: IndexedRelease, manifest: Record<string, unknown>) {
+function deploymentBound(policy: { deployment?: string }) {
+  return typeof policy.deployment === 'string';
+}
+
+async function assertCurrentRelease(path: string, indexed: IndexedRelease, manifest: Record<string, unknown>, policy?: { deployment?: string }) {
+  if (policy && deploymentBound(policy) && !ragDeploymentConfigured()) denied();
   if (ragDeploymentConfigured()) {
     const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (!deploymentPinsRelease(deployed, manifest, indexed)) throw new Error('知识分发版本已变化');
@@ -147,8 +152,9 @@ async function authorize(path: string, initial: Awaited<ReturnType<typeof readRa
   const policy = await readRagReaderPolicy(initial.directory, subject);
   const current = await readRagRelease(path);
   if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
-  await assertCurrentRelease(path, current.indexed, current.manifest);
-  if (ragDeploymentConfigured()) {
+  await assertCurrentRelease(path, current.indexed, current.manifest, policy);
+  if (deploymentBound(policy) || ragDeploymentConfigured()) {
+    if (!ragDeploymentConfigured()) denied();
     const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (policy.deployment !== deployed.deployment || policy.project !== deployed.project ||
         policy.product_version !== deployedRuntimeVersion(deployed) ||
@@ -167,14 +173,15 @@ export async function ragReader(path: string) {
   if (!path || !isAbsolute(path) || !hasRagCredential() || !ragPolicyConfigured()) throw new Error('请配置本机阅读服务');
   const initial = await readRagRelease(path);
   const started = await readRagReaderPolicy(initial.directory);
-  if (ragDeploymentConfigured()) {
+  if (deploymentBound(started) || ragDeploymentConfigured()) {
+    if (!ragDeploymentConfigured()) denied();
     const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (started.deployment !== deployed.deployment || started.project !== deployed.project ||
         started.product_version !== deployedRuntimeVersion(deployed) ||
         !deploymentPinsRelease(deployed, initial.manifest, initial.indexed) ||
         !policyAllowsDeployedRelease(started, initial.manifest, initial.indexed, deployedRuntimeVersion(deployed))) denied();
   } else if (!policyAllowsRelease(started, initial.manifest, initial.indexed)) denied();
-  await assertCurrentRelease(path, initial.indexed, initial.manifest);
+  await assertCurrentRelease(path, initial.indexed, initial.manifest, started);
   const subject = started.subject;
   const sessionKey = randomBytes(32);
   const tools = async () => {
