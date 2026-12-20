@@ -4,8 +4,9 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
-import type { Entry } from '../../core/rag/distribution.ts';
-import { policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
+import { ruleId, type Entry } from '../../core/rag/distribution.ts';
+import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
+import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
 export const ragTool = {
   name: 'ontowick_rag_search',
@@ -72,7 +73,48 @@ async function readRagRelease(path: string) {
   return { indexed, entries, manifest, seal: digest(indexed), directory };
 }
 
-async function assertCurrentRelease(path: string, indexed: IndexedRelease) {
+function projectRootFromReceipt(path: string) {
+  return dirname(dirname(dirname(dirname(path))));
+}
+
+async function currentlyWithdrawn(path: string, manifest: Record<string, unknown>, indexed: IndexedRelease) {
+  if (typeof manifest.project !== 'string' || typeof manifest.scope !== 'string' ||
+      typeof manifest.role !== 'string' || typeof manifest.language !== 'string') denied();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(join(projectRootFromReceipt(path), '.product-docs/rag-distribution.json'), 'utf8'));
+  } catch {
+    denied();
+  }
+  if (!object(raw) || raw.project !== manifest.project || raw.dataset !== indexed.dataset) denied();
+  const distribution = raw as Record<string, unknown>;
+  if (distribution.withdrawn === undefined) return [] as string[];
+  if (!Array.isArray(distribution.withdrawn) ||
+      !distribution.withdrawn.every(target => typeof target === 'string' && target.length > 0)) denied();
+  return (distribution.withdrawn as string[]).map(target =>
+    ruleId(manifest.project as string, manifest.scope as string, manifest.role as string, manifest.language as string, target));
+}
+
+function heldForRuntime(deployed: Awaited<ReturnType<typeof readAcceptedDeployment>>, entries: Entry[]) {
+  const known = new Set(entries.map(entry => entry.id));
+  const scoped = (deployed.held ?? []).filter(id => known.has(id));
+  if (deployedRuntimeVersion(deployed) !== deployed.product_version && !scoped.length) {
+    return new Set(entries.map(entry => entry.id));
+  }
+  return new Set(scoped);
+}
+
+function deploymentBound(policy: { deployment?: string }) {
+  return typeof policy.deployment === 'string';
+}
+
+async function assertCurrentRelease(path: string, indexed: IndexedRelease, manifest: Record<string, unknown>, policy?: { deployment?: string }) {
+  if (policy && deploymentBound(policy) && !ragDeploymentConfigured()) denied();
+  if (ragDeploymentConfigured()) {
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
+    if (!deploymentPinsRelease(deployed, manifest, indexed)) throw new Error('知识分发版本已变化');
+    return;
+  }
   const pointer = join(dirname(dirname(path)), 'rag-current-' + digest([indexed.endpoint, indexed.dataset]).slice(0, 24) + '.json');
   try {
     const current: unknown = JSON.parse(await readFile(pointer, 'utf8'));
@@ -110,17 +152,36 @@ async function authorize(path: string, initial: Awaited<ReturnType<typeof readRa
   const policy = await readRagReaderPolicy(initial.directory, subject);
   const current = await readRagRelease(path);
   if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
-  await assertCurrentRelease(path, current.indexed);
+  await assertCurrentRelease(path, current.indexed, current.manifest, policy);
+  if (deploymentBound(policy) || ragDeploymentConfigured()) {
+    if (!ragDeploymentConfigured()) denied();
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
+    if (policy.deployment !== deployed.deployment || policy.project !== deployed.project ||
+        policy.product_version !== deployedRuntimeVersion(deployed) ||
+        !deploymentPinsRelease(deployed, current.manifest, current.indexed) ||
+        !policyAllowsDeployedRelease(policy, current.manifest, current.indexed, deployedRuntimeVersion(deployed))) {
+      denied();
+    }
+    return { policy, current, held: new Set([...heldForRuntime(deployed, current.entries),
+      ...await currentlyWithdrawn(path, current.manifest, current.indexed)]) };
+  }
   if (!policyAllowsRelease(policy, current.manifest, current.indexed)) denied();
-  return { policy, current };
+  return { policy, current, held: new Set<string>() };
 }
 
 export async function ragReader(path: string) {
   if (!path || !isAbsolute(path) || !hasRagCredential() || !ragPolicyConfigured()) throw new Error('请配置本机阅读服务');
   const initial = await readRagRelease(path);
   const started = await readRagReaderPolicy(initial.directory);
-  if (!policyAllowsRelease(started, initial.manifest, initial.indexed)) denied();
-  await assertCurrentRelease(path, initial.indexed);
+  if (deploymentBound(started) || ragDeploymentConfigured()) {
+    if (!ragDeploymentConfigured()) denied();
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
+    if (started.deployment !== deployed.deployment || started.project !== deployed.project ||
+        started.product_version !== deployedRuntimeVersion(deployed) ||
+        !deploymentPinsRelease(deployed, initial.manifest, initial.indexed) ||
+        !policyAllowsDeployedRelease(started, initial.manifest, initial.indexed, deployedRuntimeVersion(deployed))) denied();
+  } else if (!policyAllowsRelease(started, initial.manifest, initial.indexed)) denied();
+  await assertCurrentRelease(path, initial.indexed, initial.manifest, started);
   const subject = started.subject;
   const sessionKey = randomBytes(32);
   const tools = async () => {
@@ -139,17 +200,19 @@ export async function ragReader(path: string) {
     }
     const started = await authorize(path, initial, subject);
     const found = await retrieveRag(started.current.indexed, started.current.entries, args.question, retrieveBudget);
-    const { policy, current } = await authorize(path, initial, subject);
+    const { policy, current, held } = await authorize(path, initial, subject);
     if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
     const allowed = new Map(current.entries.map(entry => [entry.reference, entry]));
-    const items = found.flatMap(hit => {
+    const hits = found.flatMap(hit => {
       const entry = allowed.get(hit.reference);
       return entry && entry.title === hit.title && entry.text === hit.text ? [entry] : [];
     });
+    const withheld = hits.some(entry => held.has(entry.id));
+    const items = hits.filter(entry => !held.has(entry.id));
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
     const page = items.slice(offset, offset + pageSize).map(readerItem);
     const next = offset + page.length < items.length ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
-    const data = { status: page.length ? 'completed' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
+    const data = { status: withheld ? 'pending' : page.length ? 'completed' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
       permission_version: policy.permissionVersion, items: page, ...(next ? { next_cursor: next } : {}) };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
   };
@@ -157,11 +220,11 @@ export async function ragReader(path: string) {
     if (!object(args) || Object.keys(args).length !== 1 || typeof args.reference !== 'string' ||
         !/^manual\.md#rule-[a-f0-9]{32}$/.test(args.reference)) throw new Error('请提供当前手册引用');
     const started = await authorize(path, initial, subject);
-    const { policy, current } = await authorize(path, initial, subject);
+    const { policy, current, held } = await authorize(path, initial, subject);
     if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
     const entry = current.entries.find(item => item.reference === args.reference);
-    if (!entry) {
-      const data = { status: 'unknown', knowledge_revision: current.indexed.knowledge_revision,
+    if (!entry || held.has(entry.id)) {
+      const data = { status: entry && held.has(entry.id) ? 'pending' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
         permission_version: policy.permissionVersion, items: [] as ReturnType<typeof readerItem>[] };
       return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
     }

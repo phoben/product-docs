@@ -170,7 +170,7 @@ async function withRagLock<T>(root: string, config: Backend, operation: () => Pr
   }
 }
 
-type ManagedDoc = { document: Document; revision: number; entries: Entry[] };
+type ManagedDoc = { document: Document; revision: number; entries: Entry[]; product_version: string };
 
 async function readManagedReceipts(root: string, config: Backend) {
   const found: ManagedDoc[] = [];
@@ -209,30 +209,42 @@ async function readManagedReceipts(root: string, config: Backend) {
     const allowed = new Set(entries.map(entry => entry.id));
     const chunks = await listChunks(config, remote);
     if (chunks.some(chunk => chunkRuleId(chunk.content) && !allowed.has(chunkRuleId(chunk.content)))) continue;
-    found.push({ document: remote, revision, entries });
+    found.push({ document: remote, revision, entries, product_version: String(manifest.product_version ?? '') });
   }
   return found.sort((left, right) => right.revision - left.revision);
 }
 
+async function previousProductVersion(root: string, previous?: SyncState) {
+  if (!previous) return;
+  const manifestText = await readOptional(root, previous.directory + '/manifest.json');
+  if (!manifestText) return;
+  const manifest: unknown = JSON.parse(manifestText);
+  return object(manifest) && typeof manifest.product_version === 'string' ? manifest.product_version : undefined;
+}
+
 async function resolveDocument(root: string, config: Backend, release: Release, previous?: SyncState, ledger?: Ledger) {
   const title = documentTitle(release);
-  for (const id of [previous?.document, ledger?.document]) {
+  const legacy = legacyTitle(digest(release.manifest));
+  const sameVersion = await previousProductVersion(root, previous) === release.manifest.product_version;
+  for (const id of [sameVersion ? previous?.document : undefined, ledger?.document]) {
     if (!id) continue;
     const found = await documentById(config, id);
-    if (found) return found;
+    if (!found) continue;
+    if (found.name === title || found.name === legacy || sameVersion && id === previous?.document) return found;
   }
   const current = await findDocument(config, title);
   if (current) return current;
-  const managed = await readManagedReceipts(root, config);
+  const managed = (await readManagedReceipts(root, config))
+    .filter(item => item.product_version === release.manifest.product_version);
   if (managed[0]) return managed[0].document;
   const data = await request(config.endpoint, 'POST', documentRoute(config.dataset) + '?type=empty', { name: title });
   if (!isDocument(data) || data.name !== title) throw new Error('无法确认远端文档');
   return data;
 }
 
-async function withdrawOtherManaged(config: Backend, keep: Document, managed: ManagedDoc[]) {
+async function withdrawOtherManaged(config: Backend, keep: Document, managed: ManagedDoc[], productVersion: string) {
   for (const item of managed) {
-    if (item.document.id === keep.id) continue;
+    if (item.document.id === keep.id || item.product_version !== productVersion) continue;
     const chunks = await listChunks(config, item.document);
     if (!chunks.length) continue;
     await request(config.endpoint, 'DELETE', documentRoute(config.dataset) + '/' + item.document.id + '/chunks',
@@ -257,7 +269,7 @@ export async function publishRag(root: string) {
       const ledger = await readLedger(root, config);
       const managed = await readManagedReceipts(root, config);
       const doc = await resolveDocument(root, config, release, previous, ledger);
-      await withdrawOtherManaged(config, doc, managed);
+      await withdrawOtherManaged(config, doc, managed, release.manifest.product_version);
       const route = documentRoute(config.dataset) + '/' + doc.id + '/chunks';
       const expected = new Map(release.entries.map(entry => [entry.id, entry]));
       const withdrawn = new Set(release.manifest.withdrawn);

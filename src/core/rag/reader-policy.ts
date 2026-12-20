@@ -22,6 +22,7 @@ export type RagReaderPolicy = {
   language: string;
   product_version: string;
   knowledge_revision: number;
+  deployment?: string;
   releases: RagReleasePin[];
   withdrawn?: RagReleasePin[];
 };
@@ -29,6 +30,7 @@ export type RagReaderPolicy = {
 const validPolicy = new Ajv({ ownProperties: true }).compile<RagReaderPolicy>(fields({
   subject: string, permissionVersion: string, project: string, scope: string, role: string, language: string,
   product_version: string, knowledge_revision: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+  deployment: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' },
   releases: { type: 'array', items: pin },
   withdrawn: { type: 'array', items: pin },
 }, ['subject', 'permissionVersion', 'project', 'scope', 'role', 'language', 'product_version', 'knowledge_revision', 'releases']));
@@ -65,22 +67,32 @@ function pinMatches(item: RagReleasePin, indexed: RagReleasePin) {
 
 function policyBindsScope(policy: RagReaderPolicy, manifest: Record<string, unknown>, knowledgeRevision: number) {
   return policy.project === manifest.project && policy.scope === manifest.scope && policy.role === manifest.role &&
-    policy.language === manifest.language && policy.product_version === manifest.product_version &&
-    policy.knowledge_revision === knowledgeRevision;
+    policy.language === manifest.language && policy.knowledge_revision === knowledgeRevision;
+}
+
+function policyBindsVersion(policy: RagReaderPolicy, manifest: Record<string, unknown>, runtimeVersion?: string) {
+  return policy.product_version === (runtimeVersion ?? manifest.product_version);
 }
 
 export function policyAllowsRelease(policy: RagReaderPolicy, manifest: Record<string, unknown>, indexed: {
   seal: string; manifest_digest: string; dataset: string; document: string; knowledge_revision: number;
 }) {
   return policy.releases.length > 0 && policyBindsScope(policy, manifest, indexed.knowledge_revision) &&
-    policy.releases.some(item => pinMatches(item, indexed));
+    policyBindsVersion(policy, manifest) && policy.releases.some(item => pinMatches(item, indexed));
+}
+
+export function policyAllowsDeployedRelease(policy: RagReaderPolicy, manifest: Record<string, unknown>, indexed: {
+  seal: string; manifest_digest: string; dataset: string; document: string; knowledge_revision: number;
+}, runtimeVersion: string) {
+  return policy.releases.length > 0 && policyBindsScope(policy, manifest, indexed.knowledge_revision) &&
+    policyBindsVersion(policy, manifest, runtimeVersion) && policy.releases.some(item => pinMatches(item, indexed));
 }
 
 export function policyWithdrawsRelease(policy: RagReaderPolicy, manifest: Record<string, unknown>, indexed: {
   seal: string; manifest_digest: string; dataset: string; document: string; knowledge_revision: number;
 }) {
   return !policyAllowsRelease(policy, manifest, indexed) && policyBindsScope(policy, manifest, indexed.knowledge_revision) &&
-    (policy.withdrawn ?? []).some(item => pinMatches(item, indexed));
+    policyBindsVersion(policy, manifest) && (policy.withdrawn ?? []).some(item => pinMatches(item, indexed));
 }
 
 export function publicPolicyView(policy: RagReaderPolicy | undefined) {
