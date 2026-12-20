@@ -411,9 +411,9 @@ export async function publishRag(root: string) {
   }
 }
 
-export async function retrieveRag(indexed: IndexedRelease, entries: Entry[], question: string) {
+export async function retrieveRag(indexed: IndexedRelease, entries: Entry[], question: string, pageSize = 5) {
   const data = await request(indexed.endpoint, 'POST', '/retrieval', {
-    question, dataset_ids: [indexed.dataset], document_ids: [indexed.document], page_size: 5,
+    question, dataset_ids: [indexed.dataset], document_ids: [indexed.document], page_size: pageSize,
     vector_similarity_weight: 0.4, keyword: true, include_knowledge_compilation: false,
   });
   if (!object(data) || !Array.isArray(data.chunks)) throw new Error('无法核对检索结果');
@@ -436,22 +436,47 @@ async function currentDestination(root: string) {
   return { endpoint: raw.endpoint, dataset: raw.dataset };
 }
 
-async function remainingManaged(root: string, config: Backend) {
-  const current = await readSync(root, config);
-  if (!current) return { current, remaining: [] as string[] };
-  const document = await documentById(config, current.document);
-  if (!document) return { current, remaining: [] as string[] };
-  const chunks = await listChunks(config, document);
-  return { current, remaining: chunks.map(chunk => chunkRuleId(chunk.content)).filter(Boolean) };
+async function readCurrentRelease(root: string, current: SyncState) {
+  const receiptText = await readOptional(root, current.receipt);
+  const manifestText = await readOptional(root, current.directory + '/manifest.json');
+  const entriesText = await readOptional(root, current.directory + '/entries.jsonl');
+  if (!receiptText || !manifestText || entriesText === undefined) throw new Error('当前发布回执不可用');
+  const receipt: unknown = JSON.parse(receiptText);
+  const manifest: unknown = JSON.parse(manifestText);
+  if (!object(receipt) || !object(manifest) || receipt.seal !== current.seal || receipt.document !== current.document ||
+      receipt.dataset !== current.dataset || digest(manifest) !== current.manifest_digest) {
+    throw new Error('当前发布回执不可用');
+  }
+  const entries = entriesText.trim() ? entriesText.trimEnd().split('\n').map(row => JSON.parse(row) as Entry) : [];
+  return { receipt, manifest, managed: new Set(entries.map(chunkText)) };
 }
 
-async function currentPermission(root: string) {
+async function remainingManaged(root: string, config: Backend) {
+  const current = await readSync(root, config);
+  if (!current) return { current, remaining: [] as Chunk[], release: undefined };
+  const release = await readCurrentRelease(root, current);
+  const document = await documentById(config, current.document);
+  if (!document) return { current, remaining: [] as Chunk[], release };
+  const chunks = await listChunks(config, document);
+  return { current, remaining: chunks.filter(chunk => release.managed.has(chunk.content)), release };
+}
+
+async function cleanupDecision(root: string, current: SyncState | undefined, release: Awaited<ReturnType<typeof readCurrentRelease>> | undefined) {
+  const { ragPolicyConfigured, readRagReaderPolicy, policyAllowsRelease, policyBindsTarget } = await import('./reader-policy.ts');
+  if (!current || !release) return { state: 'unconfirmed' as const, permission_version: null as string | null };
+  if (!ragPolicyConfigured()) return { state: 'unconfirmed' as const, permission_version: null as string | null };
   try {
-    const { ragPolicyConfigured, readRagReaderPolicy, publicPolicyView } = await import('./reader-policy.ts');
-    if (!ragPolicyConfigured()) return { permission_version: null as string | null, authorized: false };
-    return publicPolicyView(await readRagReaderPolicy(root));
+    const policy = await readRagReaderPolicy(root);
+    if (!policyBindsTarget(policy, release.manifest, { dataset: current.dataset, document: current.document })) {
+      return { state: 'mismatch' as const, permission_version: policy.permissionVersion };
+    }
+    if (policyAllowsRelease(policy, release.manifest, {
+      seal: current.seal, manifest_digest: current.manifest_digest, dataset: current.dataset,
+      document: current.document, knowledge_revision: current.knowledge_revision,
+    })) return { state: 'authorized' as const, permission_version: policy.permissionVersion };
+    return { state: 'revoked' as const, permission_version: policy.permissionVersion };
   } catch {
-    return { permission_version: null as string | null, authorized: false };
+    return { state: 'unconfirmed' as const, permission_version: null as string | null };
   }
 }
 
@@ -459,11 +484,11 @@ export async function ragStatus(root: string) {
   if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');
   try {
     const config = await currentDestination(root);
-    const { remaining } = await remainingManaged(root, config);
-    const permission = await currentPermission(root);
-    const cleanup = permission.authorized ? 'active' : remaining.length ? 'pending' : 'completed';
-    return { status: 'completed' as const, remaining: remaining.length, cleanup,
-      permission_version: permission.permission_version, knowledge_revision: (await readSync(root, config))?.knowledge_revision ?? null };
+    const { current, remaining, release } = await remainingManaged(root, config);
+    const permission = await cleanupDecision(root, current, release);
+    const cleanup = permission.state === 'authorized' ? 'active' : remaining.length ? 'pending' : 'completed';
+    return { status: 'completed' as const, remaining: remaining.length, cleanup, access: permission.state,
+      permission_version: permission.permission_version, knowledge_revision: current?.knowledge_revision ?? null };
   } catch {
     return blocked('RAGFLOW_NOT_CONFIRMED');
   }
@@ -474,21 +499,21 @@ export async function cleanupRag(root: string) {
   try {
     const config = await currentDestination(root);
     return await withRagLock(root, config, async () => {
-      const { current, remaining } = await remainingManaged(root, config);
+      const { current, remaining, release } = await remainingManaged(root, config);
+      const permission = await cleanupDecision(root, current, release);
+      if (permission.state === 'authorized') return blocked('RAG_CLEANUP_STILL_AUTHORIZED');
+      if (permission.state === 'unconfirmed') return blocked('RAG_CLEANUP_UNCONFIRMED');
+      if (permission.state === 'mismatch') return blocked('RAG_CLEANUP_TARGET_MISMATCH');
       if (current && remaining.length) {
         const document = await documentById(config, current.document);
         if (document) {
-          const chunks = await listChunks(config, document);
-          if (chunks.length) {
-            await request(config.endpoint, 'DELETE', documentRoute(config.dataset) + '/' + document.id + '/chunks',
-              { chunk_ids: chunks.map(chunk => chunk.id) });
-          }
+          await request(config.endpoint, 'DELETE', documentRoute(config.dataset) + '/' + document.id + '/chunks',
+            { chunk_ids: remaining.map(chunk => chunk.id) });
         }
       }
       const after = await remainingManaged(root, config);
-      const permission = await currentPermission(root);
       return { status: 'completed' as const, remaining: after.remaining.length,
-        cleanup: after.remaining.length ? 'pending' : 'completed',
+        cleanup: after.remaining.length ? 'pending' : 'completed', access: 'revoked',
         permission_version: permission.permission_version };
     });
   } catch {

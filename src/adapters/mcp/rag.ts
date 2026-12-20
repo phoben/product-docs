@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
@@ -13,7 +13,7 @@ export const ragTool = {
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   inputSchema: { type: 'object', properties: {
     question: { type: 'string', minLength: 1, maxLength: 600 },
-    cursor: { type: 'string', minLength: 1, maxLength: 200 },
+    cursor: { type: 'string', minLength: 1, maxLength: 800 },
   }, required: ['question'], additionalProperties: false },
 };
 
@@ -28,7 +28,8 @@ export const ragReferenceTool = {
 
 const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const pageSize = 5;
+const pageSize = 2;
+const retrieveBudget = 5;
 const denied = (): never => { throw new Error('当前查询授权不可用'); };
 
 function indexedRelease(value: unknown): value is IndexedRelease {
@@ -83,24 +84,23 @@ async function assertCurrentRelease(path: string, indexed: IndexedRelease) {
   }
 }
 
-function cursorKey(policy: RagReaderPolicy, indexed: IndexedRelease) {
-  return digest([policy.subject, policy.permissionVersion, indexed.seal, indexed.document]);
-}
-
-function encodeCursor(policy: RagReaderPolicy, indexed: IndexedRelease, question: string, offset: number) {
-  const payload = Buffer.from(JSON.stringify({ q: sha(question), o: offset }), 'utf8').toString('base64url');
-  const mac = createHmac('sha256', cursorKey(policy, indexed)).update(payload).digest('base64url');
+function encodeCursor(sessionKey: Uint8Array, policy: RagReaderPolicy, indexed: IndexedRelease, question: string, offset: number) {
+  const payload = Buffer.from(JSON.stringify({
+    q: sha(question), o: offset, v: policy.permissionVersion, s: indexed.seal,
+  }), 'utf8').toString('base64url');
+  const mac = createHmac('sha256', sessionKey).update(payload).digest('base64url');
   return payload + '.' + mac;
 }
 
-function decodeCursor(policy: RagReaderPolicy, indexed: IndexedRelease, question: string, cursor: string) {
+function decodeCursor(sessionKey: Uint8Array, policy: RagReaderPolicy, indexed: IndexedRelease, question: string, cursor: string) {
   const [payload, mac] = cursor.split('.');
   if (!payload || !mac) denied();
-  const expected = createHmac('sha256', cursorKey(policy, indexed)).update(payload).digest();
+  const expected = createHmac('sha256', sessionKey).update(payload).digest();
   const actual = Buffer.from(mac, 'base64url');
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) denied();
   const value: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-  if (!object(value) || value.q !== sha(question) || typeof value.o !== 'number' || !Number.isSafeInteger(value.o) || value.o < 0) {
+  if (!object(value) || value.q !== sha(question) || value.v !== policy.permissionVersion || value.s !== indexed.seal ||
+      typeof value.o !== 'number' || !Number.isSafeInteger(value.o) || value.o < 0) {
     throw new Error('当前查询授权不可用');
   }
   return value.o;
@@ -122,6 +122,7 @@ export async function ragReader(path: string) {
   if (!policyAllowsRelease(started, initial.manifest, initial.indexed)) denied();
   await assertCurrentRelease(path, initial.indexed);
   const subject = started.subject;
+  const sessionKey = randomBytes(32);
   const tools = async () => {
     try {
       await authorize(path, initial, subject);
@@ -133,19 +134,19 @@ export async function ragReader(path: string) {
   const search = async (args: unknown) => {
     if (!object(args) || typeof args.question !== 'string' || !args.question.trim() || args.question.length > 600 ||
         Object.keys(args).some(key => key !== 'question' && key !== 'cursor') ||
-        args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 200)) {
+        args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 800)) {
       throw new Error('请提供一个查询问题');
     }
     const { policy, current } = await authorize(path, initial, subject);
-    const found = await retrieveRag(current.indexed, current.entries, args.question);
+    const found = await retrieveRag(current.indexed, current.entries, args.question, retrieveBudget);
     const allowed = new Map(current.entries.map(entry => [entry.reference, entry]));
     const items = found.flatMap(hit => {
       const entry = allowed.get(hit.reference);
       return entry && entry.title === hit.title && entry.text === hit.text ? [entry] : [];
     });
-    const offset = typeof args.cursor === 'string' ? decodeCursor(policy, current.indexed, args.question, args.cursor) : 0;
+    const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
     const page = items.slice(offset, offset + pageSize).map(readerItem);
-    const next = offset + page.length < items.length ? encodeCursor(policy, current.indexed, args.question, offset + page.length) : undefined;
+    const next = offset + page.length < items.length ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
     const data = { status: page.length ? 'completed' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
       permission_version: policy.permissionVersion, items: page, ...(next ? { next_cursor: next } : {}) };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };

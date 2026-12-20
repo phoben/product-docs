@@ -97,13 +97,16 @@ async function ragflow(t: TestContext) {
     if (request.method === 'POST' && url.pathname === '/api/v1/retrieval') {
       const requested = Array.isArray(body.dataset_ids) ? body.dataset_ids.map(String) : [];
       const documentIds = Array.isArray(body.document_ids) ? body.document_ids.map(String) : [];
-      const visible = leak || !requested.length
-        ? [...datasets.entries()].filter(([id]) => allowed(request.headers.authorization, id) || leak)
-        : requested.filter(id => allowed(request.headers.authorization, id) || leak).map(id => [id, datasets.get(id) ?? new Map()] as const);
-      const found = visible.flatMap(([id, store]) => [...(store ?? new Map()).values()]
-        .filter(doc => leak || !documentIds.length || documentIds.includes(doc.id))
-        .flatMap(doc => doc.chunks.map(chunk => ({ content: chunk.content, dataset_id: id, document_id: doc.id }))));
-      return send(0, { chunks: found });
+      const own = (requested.length ? requested : [...datasets.keys()])
+        .filter(id => allowed(request.headers.authorization, id) || leak)
+        .flatMap(id => [...(datasets.get(id)?.values() ?? [])]
+          .filter(doc => !documentIds.length || documentIds.includes(doc.id))
+          .flatMap(doc => doc.chunks.map(chunk => ({ content: chunk.content, dataset_id: id, document_id: doc.id }))));
+      const extra = leak ? [...datasets.entries()].filter(([id]) => !requested.includes(id)).flatMap(([id, store]) =>
+        [...store.values()].flatMap(doc => doc.chunks.map(chunk => ({ content: chunk.content, dataset_id: id, document_id: doc.id })))) : [];
+      const size = Number.isSafeInteger(body.page_size) && (body.page_size as number) > 0 ? body.page_size as number : 5;
+      const page = Number.isSafeInteger(body.page) && (body.page as number) > 0 ? body.page as number : 1;
+      return send(0, { chunks: [...own, ...extra].slice((page - 1) * size, page * size) });
     }
     send(102);
   });
@@ -117,6 +120,11 @@ async function ragflow(t: TestContext) {
     setLeak(value: boolean) { leak = value; },
     remaining(dataset: string) {
       return [...(datasets.get(dataset)?.values() ?? [])].reduce((sum, doc) => sum + doc.chunks.length, 0);
+    },
+    addUnmanaged(dataset: string, content: string) {
+      const doc = [...(datasets.get(dataset)?.values() ?? [])][0];
+      if (!doc) throw new Error('缺少受管文档');
+      doc.chunks.push({ id: 'chunk' + next++, content });
     },
   };
 }
@@ -293,9 +301,16 @@ test('撤权后旧连接、续页和旧引用立即失效，其他读者保持�
   const mcpA = await connect(t, receiptA, 'key-a-clerk', policyA);
   const first = await mcpA.call('ontowick_rag_search', { question: '收货' });
   assert.equal(first.result.structuredContent.status, 'completed', texts(first));
-  const cursor = first.result.structuredContent.next_cursor ?? 'revoked-cursor';
+  assert.equal(first.result.structuredContent.items.length, 2, texts(first));
+  assert.equal(typeof first.result.structuredContent.next_cursor, 'string', texts(first));
+  const cursor = first.result.structuredContent.next_cursor as string;
+  const continued = await mcpA.call('ontowick_rag_search', { question: '收货', cursor });
+  assert.equal(continued.result.structuredContent.status, 'completed', texts(continued));
   const reference = first.result.structuredContent.items[0].reference;
   const mcpB = await connect(t, receiptB, 'key-b-clerk', policyB);
+  const stillAllowed = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(stillAllowed.code, 'RAG_CLEANUP_STILL_AUTHORIZED', texts(stillAllowed));
+  assert.ok(remote.remaining('ds-a-clerk') > 0);
   writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '8'), releases: [] });
   const listed = await mcpA.list();
   assert.deepEqual(listed.result.tools, []);
@@ -308,18 +323,29 @@ test('撤权后旧连接、续页和旧引用立即失效，其他读者保持�
   assert.ok(remote.remaining('ds-a-clerk') > 0);
   const pending = await clerkA.cli(['rag', 'status'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(pending.cleanup, 'pending', texts(pending));
+  assert.equal(pending.access, 'revoked', texts(pending));
   assert.equal(pending.permission_version, '8');
   assert.doesNotMatch(texts(pending), /key-a-clerk|rg03-maintainer/);
+  const crossed = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyB });
+  assert.equal(crossed.code, 'RAG_CLEANUP_TARGET_MISMATCH', texts(crossed));
+  assert.ok(remote.remaining('ds-a-clerk') > 0);
   rmSync(policyA);
   const missing = await mcpA.call('ontowick_rag_search', { question: questions[claims[0]] });
   assert.doesNotMatch(texts(missing), /最多超收 5%/);
   const unavailable = await clerkA.cli(['rag', 'status'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(unavailable.cleanup, 'pending', texts(unavailable));
-  const cleaned = await clerkA.cli(['rag', 'cleanup', '--yes']);
+  assert.equal(unavailable.access, 'unconfirmed', texts(unavailable));
+  const blockedCleanup = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(blockedCleanup.code, 'RAG_CLEANUP_UNCONFIRMED', texts(blockedCleanup));
+  assert.ok(remote.remaining('ds-a-clerk') > 0);
+  writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '8'), releases: [] });
+  remote.addUnmanaged('ds-a-clerk', '独立文档分块');
+  const cleaned = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(cleaned.remaining, 0, texts(cleaned));
-  const done = await clerkA.cli(['rag', 'status']);
+  const done = await clerkA.cli(['rag', 'status'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(done.cleanup, 'completed', texts(done));
   assert.equal(done.remaining, 0);
+  assert.equal(remote.remaining('ds-a-clerk'), 1);
   assert.ok(remote.remaining('ds-b-clerk') > 0);
 });
 

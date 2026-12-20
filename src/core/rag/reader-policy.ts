@@ -61,6 +61,14 @@ export function policyAllowsRelease(policy: RagReaderPolicy, manifest: Record<st
       item.dataset === indexed.dataset && item.document === indexed.document);
 }
 
+export function policyBindsTarget(policy: RagReaderPolicy, manifest: Record<string, unknown>, indexed: {
+  dataset: string; document: string;
+}) {
+  return policy.project === manifest.project && policy.scope === manifest.scope && policy.role === manifest.role &&
+    policy.language === manifest.language && policy.product_version === manifest.product_version &&
+    (policy.releases.length === 0 || policy.releases.every(item => item.dataset === indexed.dataset && item.document === indexed.document));
+}
+
 export function publicPolicyView(policy: RagReaderPolicy | undefined) {
   if (!policy) return { permission_version: null, authorized: false };
   return { permission_version: policy.permissionVersion, authorized: policy.releases.length > 0,
