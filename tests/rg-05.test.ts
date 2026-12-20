@@ -587,6 +587,60 @@ test('公开合成自然题按已审操作或只读权限回答，缺入口仍�
   assert.doesNotMatch(texts(unclear), /不能继续整单确认|不阻止签发|任务待领取/);
 });
 
+test('检索候选参与澄清判断，定量样例不匹配时待核并保留通则', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  const buying = project(t, remote.endpoint, 'erpnext', 'buying-rg05', 'ds-rg05-buy');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  remote.grant('key-rg05-buy', 'ds-rg05-buy');
+  const published = await warehouse.publish();
+  const bought = await buying.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const buyReceipt = join(buying.project, bought.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  const buyPolicy = join(buying.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  writeFileSync(buyPolicy, JSON.stringify(policyFor(buyReceipt, 'buyer-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-wh', policy);
+  const buyMcp = await connect(t, buyReceipt, 'key-rg05-buy', buyPolicy);
+
+  const dispatch = await search(mcp, '收货单上的明细我准备派上架，旁边普通格子被占着，还能继续派吗？');
+  assert.equal(dispatch.status, 'completed', texts(dispatch));
+  assert.match(texts(dispatch), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(texts(dispatch), /不能继续整单确认/);
+
+  const after = await search(mcp, '上架任务已经派出去了，货现在是不是已经放到架子上？');
+  assert.equal(after.status, 'completed', texts(after));
+  assert.match(texts(after), /任务待领取|尚未落位/);
+  assert.doesNotMatch(texts(after), /不能继续整单确认|已经落位/);
+
+  const readonly = await search(mcp, '账号只能查阅单据，现在能不能直接执行提交？');
+  assert.equal(readonly.status, 'completed', texts(readonly));
+  assert.match(texts(readonly), /只读/);
+  assert.match(texts(readonly), /写入权限/);
+  assert.equal(readonly.clarify, undefined, texts(readonly));
+
+  const nearby = await search(mcp, '这批货旁边位置被占了，现在还能接着处理吗？');
+  assert.equal(nearby.status, 'clarify', texts(nearby));
+  assert.equal(nearby.items.length, 0, texts(nearby));
+  assert.doesNotMatch(texts(nearby), /不能继续整单确认|不阻止签发|任务待领取/);
+
+  const mismatch = await search(buyMcp, '普通库存按三位小数收，订了 96 件，物料超收 5%，全局 10%，收到 101.2 件，这票能不能入账？');
+  assert.equal(mismatch.status, 'pending', texts(mismatch));
+  assert.ok((mismatch.check ?? []).length > 0, texts(mismatch));
+  assert.doesNotMatch(texts(mismatch), /134\.413 件不能通过|134\.412 件可以通过|订购 128 件且物料超收 5%/);
+  assert.equal(mismatch.conclusion, undefined, texts(mismatch));
+
+  const alt = await search(buyMcp, '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，准备收 101.2 件，按这个数记账行不行？');
+  assert.equal(alt.status, 'pending', texts(alt));
+  assert.doesNotMatch(texts(alt), /134\.413 件不能通过|134\.412 件可以通过/);
+
+  const rule = await search(buyMcp, '物料超收比例和全局超收比例，眼下该先看哪一个？');
+  assert.equal(rule.status, 'completed', texts(rule));
+  assert.match(texts(rule), /优先/);
+  assert.doesNotMatch(texts(rule), /134\.413 件不能通过/);
+});
+
 test('两个岗位的正常会话、错用目标和启动失败可区分，空结果保持缺证', { timeout: 120000 }, async t => {
   const remote = await ragflow(t);
   const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');

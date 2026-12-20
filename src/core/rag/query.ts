@@ -59,16 +59,38 @@ function asksAfterAction(question: string) {
   return /以后|之后|完了|结束后|完成后|做完|发完/.test(question);
 }
 
+function asksIssuedCargoStatus(question: string) {
+  const issued = asksAfterAction(question) ||
+    /已经.{0,8}(派|发出|签发|下发)|((派|签发).{0,6}(出去了|发出了|派完|发完))|任务已经(派|发|签发)/.test(question);
+  const cargo = /(货|实物).{0,16}(上架|落位|架子|放到|在哪)|(是不是|有没有|了吗|了没).{0,10}(上架|落位|放到)/.test(question);
+  return issued && cargo;
+}
+
+function reviewedStatusEntry(entries: Entry[]) {
+  const matched = entries.filter(entry =>
+    /待领取|尚未落位|现场落位/.test([entry.text, entry.conclusion, entry.next_action].filter(Boolean).join('\n')));
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
 function postActionScore(question: string, entry: Entry) {
   const approved = approvedOperationText(entry);
   return grams(question).filter(gram => approved.includes(gram)).length;
+}
+
+function aliasCovered(question: string, alias: string) {
+  if (!alias) return false;
+  if (question.includes(alias) || entryNameCovered(question, alias)) return true;
+  const keys = ['收货明细', '明细', '签发', '整单确认', '整单', '派上架', '选定库位']
+    .filter(key => alias.includes(key));
+  return keys.length >= 2 && keys.every(key => question.includes(key));
 }
 
 function mentionedEntries(question: string, entries: Entry[]) {
   const names = new Set<string>();
   for (const entry of entries) {
     const labels = [entry.entry, ...(entry.aliases ?? [])].filter((value): value is string => Boolean(value));
-    if (labels.some(label => question.includes(label)) || (entry.entry && entryNameCovered(question, entry.entry))) {
+    if (labels.some(label => question.includes(label) || aliasCovered(question, label)) ||
+        (entry.entry && entryNameCovered(question, entry.entry))) {
       names.add(entry.entry ?? labels[0]);
     }
   }
@@ -117,12 +139,13 @@ function uniqueEntry(question: string, group: Entry[]) {
 
 function readPermissionHit(question: string, entry: Entry) {
   if (entry.permission !== 'read') return false;
-  const labels = [entry.title, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
+  const labels = [entry.title, entry.text, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
     .filter((value): value is string => Boolean(value));
   if (labels.some(label => question.includes(label) || label.includes(question))) return true;
   const approved = labels.join('\n');
   const hits = grams(question).filter(gram => approved.includes(gram)).length;
-  return /只读|权限|打开|进度|查看/.test(question) && hits >= 3;
+  if (/只读|权限|打开|进度|查看/.test(question) && hits >= 3) return true;
+  return /只读|只能查阅|只能查看|只能打开|只能看|只有.{0,10}(查阅|查看|打开|权限)|仅(能|可).{0,8}(查阅|查看|打开)/.test(question);
 }
 
 function uniqueReadPermission(question: string, entries: Entry[]) {
@@ -131,7 +154,7 @@ function uniqueReadPermission(question: string, entries: Entry[]) {
 }
 
 function asksWriteAuthorization(question: string) {
-  return /能不能|能否|为什么不能|可不可以|写入|提交/.test(question);
+  return /能不能|能否|为什么不能|可不可以|可否|写入|提交|执行/.test(question);
 }
 
 function localScore(question: string, entry: Entry, ragRank: number) {
@@ -178,6 +201,13 @@ function asksLiveQuantity(question: string) {
   return /多少|能不能过|能不能收|最多能收/.test(question);
 }
 
+function asksExecutableQuantity(question: string) {
+  if (asksLiveQuantity(question)) return true;
+  const quantity = /\d/.test(question) || /收货|超收|数量|精度|小数|入账|入库|记账|过账/.test(question);
+  const judgment = /能不能|能否|可不可以|可否|行不行|入账|入库|记账|过账|通过/.test(question);
+  return quantity && judgment;
+}
+
 function percents(text: string) {
   return text.match(/\d+(?:\.\d+)?%/g) ?? [];
 }
@@ -188,7 +218,7 @@ function gatedEntries(entries: Entry[]) {
 
 function missingLiveChecks(question: string, entries: Entry[]) {
   const gated = gatedEntries(entries);
-  if (!gated.length || !asksLiveQuantity(question)) return [] as string[];
+  if (!gated.length || !asksExecutableQuantity(question)) return [] as string[];
   if (gated.some(entry => appliesMatch(question, entry))) return [] as string[];
   return [...new Set(gated.flatMap(entry => entry.live_checks?.length ? entry.live_checks : ['适用条件']))];
 }
@@ -225,16 +255,6 @@ export async function planRagAnswer(
   const original = question.trim();
   const allowed = new Map(entries.filter(entry => !held.has(entry.id)).map(entry => [entry.id, entry]));
   const visible = [...allowed.values()];
-  const readOnly = uniqueReadPermission(original, visible);
-  if (!(readOnly && asksWriteAuthorization(original))) {
-    for (const group of conflictGroups(visible)) {
-      if (!uniqueEntry(original, group) && topicHit(original, group)) {
-        const labels = conflictLabels(group);
-        return { status: 'clarify', question: original, items: [],
-          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
-      }
-    }
-  }
 
   const queries = [original, ...rewrites(original, visible)];
   const ragHits: QueryHit[] = [];
@@ -246,18 +266,66 @@ export async function planRagAnswer(
   });
   if (!backend.length) return { status: 'unknown', question: original, items: [] };
 
+  const candidates = [...new Map(backend.map(entry => [entry.id, entry])).values()];
+  const clarifyConflict = () => {
+    const group = conflictGroups(visible).find(item => topicHit(original, item) ||
+      item.some(entry => candidates.some(candidate => candidate.id === entry.id)));
+    if (!group) return undefined;
+    const labels = conflictLabels(group);
+    return { status: 'clarify' as const, question: original, items: [] as Entry[],
+      clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+  };
+
+  const readOnly = uniqueReadPermission(original, visible);
+  const permissionAsk = Boolean(readOnly && asksWriteAuthorization(original));
+  const statusAsk = asksIssuedCargoStatus(original);
+  const statusEntry = statusAsk ? reviewedStatusEntry(visible) : undefined;
+  let chosen = uniqueEntry(original, visible);
+  if (permissionAsk && readOnly) {
+    if (!candidates.some(entry => entry.id === readOnly.id)) {
+      return clarifyConflict() ?? { status: 'unknown', question: original, items: [] };
+    }
+  } else if (statusAsk && statusEntry) {
+    if (!candidates.some(entry => entry.id === statusEntry.id)) {
+      return clarifyConflict() ?? { status: 'unknown', question: original, items: [] };
+    }
+    chosen = statusEntry.entry ?? chosen;
+  } else {
+    for (const group of conflictGroups(visible)) {
+      const unique = uniqueEntry(original, group);
+      if (!unique && topicHit(original, group)) {
+        const labels = conflictLabels(group);
+        return { status: 'clarify', question: original, items: [],
+          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+      }
+      if (unique && !candidates.some(entry => entry.entry === unique)) {
+        const labels = conflictLabels(group);
+        return { status: 'clarify', question: original, items: [],
+          clarify: { ask: clarifyAsk(labels), missing: ['操作入口'] } };
+      }
+      if (unique) chosen = unique;
+    }
+  }
+
   const ragOrder = new Map<string, number>();
   backend.forEach((entry, index) => {
     if (!ragOrder.has(entry.reference)) ragOrder.set(entry.reference, index);
   });
-  const ranked = [...new Map(backend.map(entry => [entry.id, entry])).values()]
-    .filter(entry => relevantHit(original, entry))
+  const ranked = candidates
+    .filter(entry => relevantHit(original, entry) || (permissionAsk && entry.id === readOnly?.id) ||
+      (statusAsk && entry.id === statusEntry?.id))
     .map(entry => ({ entry, score: localScore(original, entry, ragOrder.get(entry.reference) ?? -1) }))
-    .filter(item => item.score > 0)
+    .filter(item => item.score > 0 || (permissionAsk && item.entry.id === readOnly?.id) ||
+      (statusAsk && item.entry.id === statusEntry?.id))
     .sort((left, right) => right.score - left.score || left.entry.id.localeCompare(right.entry.id));
 
-  const chosen = uniqueEntry(original, visible);
   let selected = ranked.map(item => item.entry).filter(entry => appliesMatch(original, entry));
+  if (permissionAsk && readOnly) {
+    selected = [readOnly, ...selected.filter(entry => entry.id !== readOnly.id && entry.permission !== 'read')];
+  } else if (statusAsk && statusEntry) {
+    selected = [statusEntry, ...selected.filter(entry => entry.id !== statusEntry.id &&
+      (!entry.entry || entry.entry === statusEntry.entry))];
+  }
   if (!missingLiveChecks(original, visible).length) {
     selected = selected.filter(entry => !/不能猜测可收数量|未提供实时配置时不能猜测/.test(entry.text + (entry.conclusion ?? '')));
   }
@@ -287,8 +355,17 @@ export async function planRagAnswer(
   const missing = missingLiveChecks(original, visible);
   if (missing.length) {
     const guide = visible.find(entry => entry.live_checks?.length && /不能猜测|须核对/.test(entry.text + (entry.conclusion ?? '')));
-    return { status: 'pending', question: original, items: guide && backend.some(entry => entry.id === guide.id) ? [guide] : [],
-      check: missing, conclusion: undefined, next_action: undefined };
+    const general = ranked.map(item => item.entry).filter(entry =>
+      appliesMatch(original, entry) && !entry.applies?.length &&
+      !/不能猜测可收数量|未提供实时配置时不能猜测/.test(entry.text + (entry.conclusion ?? '')));
+    const items: Entry[] = [];
+    const seenPending = new Set<string>();
+    for (const entry of [...(guide && backend.some(item => item.id === guide.id) ? [guide] : []), ...general]) {
+      if (seenPending.has(entry.id)) continue;
+      seenPending.add(entry.id);
+      items.push(entry);
+    }
+    return { status: 'pending', question: original, items, check: missing, conclusion: undefined, next_action: undefined };
   }
 
   if (!safe.length || blockedEntries.length || relevantHeld) {

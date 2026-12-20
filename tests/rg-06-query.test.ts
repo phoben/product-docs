@@ -41,10 +41,56 @@ const warehouse: Entry[] = [
   },
 ];
 
-const retrieve = async (question: string) => warehouse
+const procurement: Entry[] = [
+  {
+    id: 'rule-11111111111111111111111111111111', content_digest: '1'.repeat(64),
+    title: '非零物料比例优先', questions: ['物料比例和全局比例哪个优先？'],
+    text: '物料超收比例为非零时优先于全局超收比例。物料 5% 时按 5% 计算，不改用全局 10%。',
+    reference: 'manual.md#rule-11111111111111111111111111111111',
+    conclusion: '物料超收比例为非零时优先于全局超收比例。',
+    conditions: ['物料 5% 时按 5% 计算，不改用全局 10%'],
+    next_action: '先核对该物料当前超收比例是否非零。',
+    live_checks: ['物料超收比例', '全局超收比例'],
+  },
+  {
+    id: 'rule-22222222222222222222222222222222', content_digest: '2'.repeat(64),
+    title: '收货数量精度边界', questions: ['134.413 件能不能收？'],
+    text: '普通库存角色按三位小数收货时，订购 128 件且物料超收 5% 时，134.413 件不能通过。累计收货 134.412 件可以通过。',
+    reference: 'manual.md#rule-22222222222222222222222222222222',
+    conclusion: '普通库存角色按三位小数收货时，订购 128 件且物料超收 5% 时，134.413 件不能通过。',
+    conditions: ['累计收货 134.412 件可以通过', '134.413 件不能通过'],
+    next_action: '按物料比例和数量精度核对该笔收货数量。',
+    live_checks: ['物料超收比例', '全局超收比例', '数量精度', '订购数量', '普通库存角色'],
+    applies: ['普通库存', '三位小数', '128件', '物料超收5%', '全局10%', '134.413件', '收货'],
+  },
+  {
+    id: 'rule-33333333333333333333333333333333', content_digest: '3'.repeat(64),
+    title: '零比例才用全局上限', questions: ['什么时候才用全局超收比例？'],
+    text: '只有物料超收比例为零或未设置时，才改用全局超收比例。例外不能覆盖非零物料比例。',
+    reference: 'manual.md#rule-33333333333333333333333333333333',
+    conclusion: '只有物料超收比例为零或未设置时，才改用全局超收比例。',
+    conditions: ['例外不能覆盖非零物料比例'],
+    next_action: '先确认物料比例是否为零或未设置。',
+  },
+  {
+    id: 'rule-44444444444444444444444444444444', content_digest: '4'.repeat(64),
+    title: '缺少实时配置时先核对', questions: ['没给配置时最多能收多少？'],
+    text: '未提供实时物料超收比例、全局超收比例或数量精度时，不能猜测实值。须核对这些配置后再判断能否收货。未提供实时配置时不能猜测可收数量。',
+    reference: 'manual.md#rule-44444444444444444444444444444444',
+    conclusion: '未提供实时配置时不能猜测可收数量。',
+    conditions: ['须核对物料超收比例、全局超收比例或数量精度'],
+    next_action: '先核对物料超收比例、全局超收比例和数量精度。',
+    live_checks: ['物料超收比例', '全局超收比例', '数量精度'],
+  },
+];
+
+const retrieveFrom = (entries: Entry[]) => async (question: string) => entries
   .filter(entry => [entry.title, entry.text, ...(entry.questions ?? []), entry.entry ?? '', ...(entry.aliases ?? [])]
     .some(value => question.includes(value) || value.includes(question) || [...question].some((_, index) => question.slice(index, index + 2).length === 2 && value.includes(question.slice(index, index + 2)))))
   .map(entry => ({ title: entry.title, text: entry.text, reference: entry.reference }));
+
+const retrieve = retrieveFrom(warehouse);
+const retrieveBuy = retrieveFrom(procurement);
 
 const publicQuestions = {
   dispatch: '我这边按明细在签发任务，旁边普通库位被占了，还能继续签发吗？',
@@ -54,6 +100,14 @@ const publicQuestions = {
   confirm: '我现在做整单确认，货架刚被别人占了，这批货确认了就能派上架吗？',
   issue: '我按收货明细签发，其他普通库位被占了，这批货确认了就能派上架吗？',
   missing: '这批货确认了就能派上架吗',
+  dispatchLead: '收货单上的明细我准备派上架，旁边普通格子被占着，还能继续派吗？',
+  afterIssued: '上架任务已经派出去了，货现在是不是已经放到架子上？',
+  readonlyExec: '账号只能查阅单据，现在能不能直接执行提交？',
+  nearby: '这批货旁边位置被占了，现在还能接着处理吗？',
+  qtyMismatch: '普通库存按三位小数收，订了 96 件，物料超收 5%，全局 10%，收到 101.2 件，这票能不能入账？',
+  qtyAlt: '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，准备收 101.2 件，按这个数记账行不行？',
+  ratioRule: '物料超收比例和全局超收比例，眼下该先看哪一个？',
+  qtyExact: '普通库存角色按三位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？',
 };
 
 test('新公共合成题不进入冻结留出摘要', () => {
@@ -95,4 +149,85 @@ test('已明确派任务或只读身份时直接按已审条目回答，缺入�
   const issue = await planRagAnswer(warehouse, publicQuestions.issue, new Set(), retrieve);
   assert.equal(issue.status, 'completed', JSON.stringify(issue));
   assert.match(JSON.stringify(issue), /任务待领取/);
+});
+
+test('澄清前须先取回真实候选，排序第一不能代替决定性条件', async () => {
+  let called = 0;
+  const counted = async (question: string) => {
+    called += 1;
+    return retrieve(question);
+  };
+  const nearby = await planRagAnswer(warehouse, publicQuestions.nearby, new Set(), counted);
+  assert.ok(called > 0, '含糊问题也要先检索再判断');
+  assert.equal(nearby.status, 'clarify', JSON.stringify(nearby));
+  assert.equal(nearby.items.length, 0);
+
+  const issueFirst = async () => warehouse
+    .filter(entry => entry.entry === '明细签发' || entry.entry === '整单确认')
+    .map(entry => ({ title: entry.title, text: entry.text, reference: entry.reference }));
+  const ranked = await planRagAnswer(warehouse, publicQuestions.nearby, new Set(), issueFirst);
+  assert.equal(ranked.status, 'clarify', JSON.stringify(ranked));
+  assert.doesNotMatch(JSON.stringify(ranked), /不阻止签发|任务待领取|不能继续整单确认/);
+
+  const onlyIssue = async () => warehouse
+    .filter(entry => entry.entry === '明细签发')
+    .map(entry => ({ title: entry.title, text: entry.text, reference: entry.reference }));
+  const weak = await planRagAnswer(warehouse, publicQuestions.nearby, new Set(), onlyIssue);
+  assert.equal(weak.status, 'clarify', JSON.stringify(weak));
+  assert.equal(weak.items.length, 0);
+});
+
+test('口语派工、发出任务后的货态和只读执行问法按已审条目回答', async () => {
+  let called = 0;
+  const counted = async (question: string) => {
+    called += 1;
+    return retrieve(question);
+  };
+  const dispatch = await planRagAnswer(warehouse, publicQuestions.dispatchLead, new Set(), counted);
+  assert.ok(called > 0, JSON.stringify(dispatch));
+  assert.equal(dispatch.status, 'completed', JSON.stringify(dispatch));
+  assert.match(JSON.stringify(dispatch), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(JSON.stringify(dispatch), /不能继续整单确认/);
+
+  const after = await planRagAnswer(warehouse, publicQuestions.afterIssued, new Set(), retrieve);
+  assert.equal(after.status, 'completed', JSON.stringify(after));
+  assert.match(JSON.stringify(after), /任务待领取|实物尚未落位|尚未落位/);
+  assert.doesNotMatch(JSON.stringify(after), /不能继续整单确认|已经落位/);
+
+  const readonly = await planRagAnswer(warehouse, publicQuestions.readonlyExec, new Set(), retrieve);
+  assert.equal(readonly.status, 'completed', JSON.stringify(readonly));
+  assert.match(JSON.stringify(readonly), /只读/);
+  assert.match(JSON.stringify(readonly), /写入权限/);
+  assert.equal(readonly.clarify, undefined);
+
+  const missingLead = async () => warehouse
+    .filter(entry => entry.entry === '整单确认')
+    .map(entry => ({ title: entry.title, text: entry.text, reference: entry.reference }));
+  const insufficient = await planRagAnswer(warehouse, publicQuestions.dispatchLead, new Set(), missingLead);
+  assert.notEqual(insufficient.status, 'completed', JSON.stringify(insufficient));
+  assert.doesNotMatch(JSON.stringify(insufficient), /不能继续整单确认|不阻止签发/);
+});
+
+test('定量条件与固定样例不一致时保持待核并保留适用通则', async () => {
+  const mismatch = await planRagAnswer(procurement, publicQuestions.qtyMismatch, new Set(), retrieveBuy);
+  assert.equal(mismatch.status, 'pending', JSON.stringify(mismatch));
+  assert.ok((mismatch.check ?? []).length > 0, JSON.stringify(mismatch));
+  assert.match(JSON.stringify(mismatch.items), /非零物料比例优先|零比例才用全局上限|缺少实时配置/);
+  assert.doesNotMatch(JSON.stringify(mismatch), /134\.413 件不能通过|134\.412 件可以通过|订购 128 件且物料超收 5%/);
+  assert.equal(mismatch.conclusion, undefined);
+
+  const alt = await planRagAnswer(procurement, publicQuestions.qtyAlt, new Set(), retrieveBuy);
+  assert.equal(alt.status, 'pending', JSON.stringify(alt));
+  assert.ok((alt.check ?? []).length > 0, JSON.stringify(alt));
+  assert.doesNotMatch(JSON.stringify(alt), /134\.413 件不能通过|134\.412 件可以通过/);
+  assert.equal(alt.conclusion, undefined);
+
+  const exact = await planRagAnswer(procurement, publicQuestions.qtyExact, new Set(), retrieveBuy);
+  assert.equal(exact.status, 'completed', JSON.stringify(exact));
+  assert.match(JSON.stringify(exact), /134\.413 件不能通过/);
+
+  const rule = await planRagAnswer(procurement, publicQuestions.ratioRule, new Set(), retrieveBuy);
+  assert.equal(rule.status, 'completed', JSON.stringify(rule));
+  assert.match(JSON.stringify(rule), /优先/);
+  assert.doesNotMatch(JSON.stringify(rule), /134\.413 件不能通过/);
 });
