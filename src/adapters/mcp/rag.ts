@@ -5,7 +5,7 @@ import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
 import { entryDigest, ruleId, type Entry } from '../../core/rag/distribution.ts';
-import { excludedExamples, missingRelation, planRagAnswer, readerItem } from '../../core/rag/query.ts';
+import { missingRelation, planRagAnswer, readerItem } from '../../core/rag/query.ts';
 import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
 import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
@@ -205,9 +205,10 @@ export async function ragReader(path: string) {
       : planned.status === 'completed' && !items.length ? 'unknown'
       : dropped || planned.status === 'pending' ? 'pending' : planned.status;
     const lead = items[0];
-    const visibleExcluded = excludedExamples(planned.question, current.entries.filter(entry =>
-      (planned.excluded_examples ?? []).some(item => item.reference === entry.reference)), allowed, held)
-      .filter(item => (planned.excluded_examples ?? []).some(plannedItem => plannedItem.reference === item.reference));
+    const visibleExcluded = status === 'pending' ? (planned.excluded_examples ?? []).filter(item => {
+      const entry = allowed.get(item.reference.slice('manual.md#'.length));
+      return entry?.reference === item.reference && !missingRelation(entry, allowed, held);
+    }).slice(0, 2) : [];
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
     const page = status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
     const next = status !== 'clarify' && offset + page.length < items.length
