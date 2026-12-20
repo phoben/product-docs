@@ -53,7 +53,15 @@
     { "id": "rg06-n16", "role": "仓管员", "kind": "warehouse", "question": "现在去做提交写入，这一步是否成立？" },
     { "id": "rg06-n17", "role": "采购员", "kind": "erpnext", "question": "普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，这次收到 101.2 件，请判断该数量是否落在允许范围。" },
     { "id": "rg06-n18", "role": "采购员", "kind": "erpnext", "question": "请核对这批普通库存、三位小数、订购 80 件、物料超收 5%、全局 10%、拟收 90.125 件是否超出当前上限。" },
-    { "id": "rg06-n19", "role": "采购员", "kind": "erpnext", "question": "物料超收比例不是零的时候，计算时先看哪一个比例？" }
+    { "id": "rg06-n19", "role": "采购员", "kind": "erpnext", "question": "物料超收比例不是零的时候，计算时先看哪一个比例？" },
+    { "id": "rg06-n20", "role": "仓管员", "kind": "warehouse", "question": "打开这批之后是否还能继续办理？" },
+    { "id": "rg06-n21", "role": "仓管员", "kind": "warehouse", "question": "请查看这批是否还能继续办理？" },
+    { "id": "rg06-n22", "role": "采购员", "kind": "erpnext", "question": "物料超收比例为空时是否改用默认规则？" },
+    { "id": "rg06-n23", "role": "采购员", "kind": "erpnext", "question": "未配置物料超收比例时是否采用全局默认？" },
+    { "id": "rg06-n24", "role": "仓管员", "kind": "warehouse", "question": "我选择收货行并生成上架任务，旁边位置被占了还能提交吗？" },
+    { "id": "rg06-n25", "role": "仓管员", "kind": "warehouse", "question": "按行填本次生成数量后派任务，普通库位被占是否挡住？" },
+    { "id": "rg06-n26", "role": "仓管员", "kind": "warehouse", "question": "选择整组生成上架任务，旁边普通位置被占了还能提交吗？" },
+    { "id": "rg06-n27", "role": "仓管员", "kind": "warehouse", "question": "我勾选了几项，现在还能继续吗？" }
   ],
   "holdout_index": [
     { "id": "rg06-h01", "role": "仓管员", "kind": "warehouse", "scene": "整单确认", "question_sha256": "ba63409e8b6510db9051ff98e91e51f2034e943cd4d3452ece7c388e13a5647b" },
@@ -91,7 +99,7 @@
       "conditions": ["本仓来源数量仍充足", "提交人有签发权限"],
       "next_action": "签发后任务待领取，等待作业员领取后再现场落位。",
       "entry": "明细签发",
-      "aliases": ["按收货明细签发", "勾明细派上架"],
+      "aliases": ["按收货明细签发", "勾明细派上架", "选择收货行并生成上架任务", "按行填生成数量后派任务", "选择整组生成上架任务"],
       "conflicts_with": ["整单确认"]
     },
     {
@@ -101,7 +109,8 @@
       "conclusion": "只读查询权限不能当作提交写入权限。",
       "conditions": ["只读候选权限不能当作提交整单确认或按明细签发的写入权限"],
       "next_action": "向权限管理员核对签发或整单确认所需的写入权限。",
-      "permission": "read"
+      "permission": "read",
+      "aliases": ["打开收货单查看进度", "只读查看单据"]
     },
     {
       "target": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004",

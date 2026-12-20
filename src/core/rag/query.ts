@@ -50,11 +50,6 @@ function entryNameCovered(question: string, name: string) {
   return false;
 }
 
-function approvedOperationText(entry: Entry) {
-  return [entry.entry, entry.title, entry.next_action, ...(entry.aliases ?? []), ...(entry.questions ?? [])]
-    .filter((value): value is string => Boolean(value)).join('\n');
-}
-
 function asksAfterAction(question: string) {
   return /以后|之后|完了|结束后|完成后|做完|发完/.test(question);
 }
@@ -72,60 +67,51 @@ function reviewedStatusEntry(entries: Entry[]) {
   return matched.length === 1 ? matched[0] : undefined;
 }
 
-function postActionScore(question: string, entry: Entry) {
-  const approved = approvedOperationText(entry);
-  return grams(question).filter(gram => approved.includes(gram)).length;
-}
-
-function aliasCovered(question: string, alias: string) {
-  if (!alias) return false;
-  if (question.includes(alias) || entryNameCovered(question, alias)) return true;
-  const keys = ['收货明细', '明细', '签发', '整单确认', '整单', '派上架', '选定库位']
-    .filter(key => alias.includes(key));
-  return keys.length >= 2 && keys.every(key => question.includes(key));
-}
-
 function compactText(value: string) {
   return value.replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-function approvedFragments(entry: Entry) {
-  const labels = [entry.entry, ...(entry.aliases ?? [])].filter((value): value is string => Boolean(value));
+function labelGrams(label: string, size: number) {
+  const compact = compactText(label);
   const found = new Set<string>();
-  for (const label of labels) {
-    const compact = compactText(label);
-    for (let size = 4; size <= compact.length; size++) {
-      for (let index = 0; index <= compact.length - size; index++) found.add(compact.slice(index, index + size));
-    }
-  }
+  for (let index = 0; index <= compact.length - size; index++) found.add(compact.slice(index, index + size));
   return found;
 }
 
-function uniqueApprovedCue(question: string, group: Entry[]) {
-  const compact = compactText(question);
-  const hits = new Set<string>();
-  for (const entry of group) {
-    if (!entry.entry) continue;
-    const mine = approvedFragments(entry);
-    const others = new Set(group.filter(item => item.entry !== entry.entry).flatMap(item => [...approvedFragments(item)]));
-    if ([...mine].some(fragment => fragment.length >= 4 && compact.includes(fragment) && !others.has(fragment))) {
-      hits.add(entry.entry);
-    }
+function uniqueLabelGrams(label: string, entry: Entry, group: Entry[], size: number) {
+  const mine = labelGrams(label, size);
+  const others = new Set(group.filter(item => item.id !== entry.id)
+    .flatMap(item => [item.entry, ...(item.aliases ?? [])].filter((value): value is string => Boolean(value))
+      .flatMap(item => [...labelGrams(item, size)])));
+  return [...mine].filter(gram => !others.has(gram));
+}
+
+function aliasCovered(question: string, alias: string, entry: Entry, group: Entry[]) {
+  if (!alias) return false;
+  if (question.includes(alias) || entryNameCovered(question, alias)) return true;
+  const compactQuestion = compactText(question);
+  const compactAlias = compactText(alias);
+  const uniqueFour = uniqueLabelGrams(alias, entry, group, 4).filter(gram => compactQuestion.includes(gram));
+  if (uniqueFour.length >= 2) return true;
+  const uniqueTwo = new Set(uniqueLabelGrams(alias, entry, group, 2).filter(gram => compactQuestion.includes(gram)));
+  const covered = new Set<number>();
+  for (let index = 0; index <= compactAlias.length - 2; index++) {
+    if (!uniqueTwo.has(compactAlias.slice(index, index + 2))) continue;
+    covered.add(index);
+    covered.add(index + 1);
   }
-  return hits.size === 1 ? [...hits][0] : undefined;
+  return covered.size >= 4 && covered.size / compactAlias.length >= 0.5;
 }
 
 function mentionedEntries(question: string, entries: Entry[]) {
   const names = new Set<string>();
   for (const entry of entries) {
     const labels = [entry.entry, ...(entry.aliases ?? [])].filter((value): value is string => Boolean(value));
-    if (labels.some(label => question.includes(label) || aliasCovered(question, label)) ||
+    if (labels.some(label => question.includes(label) || aliasCovered(question, label, entry, entries)) ||
         (entry.entry && entryNameCovered(question, entry.entry))) {
       names.add(entry.entry ?? labels[0]);
     }
   }
-  const cue = uniqueApprovedCue(question, entries);
-  if (cue) names.add(cue);
   return names;
 }
 
@@ -155,44 +141,37 @@ function topicHit(question: string, group: Entry[]) {
 
 function uniqueEntry(question: string, group: Entry[]) {
   const mentioned = mentionedEntries(question, group);
-  if (mentioned.size === 1) return [...mentioned][0];
-  if (mentioned.size > 1 || !asksAfterAction(question)) return undefined;
-  const scores = new Map<string, number>();
-  for (const entry of group) {
-    if (!entry.entry) continue;
-    scores.set(entry.entry, Math.max(scores.get(entry.entry) ?? 0, postActionScore(question, entry)));
-  }
-  const ranked = [...scores.entries()]
-    .map(([label, score]) => ({ label, score }))
-    .filter(item => item.score >= 2)
-    .sort((left, right) => right.score - left.score || left.label.localeCompare(right.label));
-  return ranked.length === 1 || (ranked.length > 1 && ranked[0]!.score > ranked[1]!.score) ? ranked[0]?.label : undefined;
-}
-
-function reviewedPermissionText(entry: Entry) {
-  return [entry.title, entry.text, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
-    .filter((value): value is string => Boolean(value)).join('\n');
+  return mentioned.size === 1 ? [...mentioned][0] : undefined;
 }
 
 function discussesCapability(question: string) {
   return /是否|能否|可否|允许|成立|能不能|可不可以|为什么不能|行不行/.test(question);
 }
 
-function readPermissionHit(question: string, entry: Entry) {
+function readOnlyCapability(question: string) {
+  return /只读|只能查阅|只能查看|只能打开|只能看|只有.{0,12}(查阅|查看|打开|浏览|权限)|仅(能|可).{0,8}(查阅|查看|打开|浏览)|只具备.{0,10}(浏览|查阅|查看|权限)/.test(question);
+}
+
+function readPermissionHit(question: string, entry: Entry, others: Entry[] = []) {
   if (entry.permission !== 'read') return false;
-  const labels = reviewedPermissionText(entry);
-  if (labels.split('\n').some(label => question.includes(label) || label.includes(question))) return true;
-  const hits = grams(question).filter(gram => labels.includes(gram)).length;
-  if (/只读|权限|打开|进度|查看/.test(question) && hits >= 3) return true;
-  if (/只读|只能查阅|只能查看|只能打开|只能看|只有.{0,10}(查阅|查看|打开|权限)|仅(能|可).{0,8}(查阅|查看|打开)/.test(question)) {
+  const labels = [entry.title, ...(entry.questions ?? []), ...(entry.aliases ?? [])]
+    .filter((value): value is string => Boolean(value));
+  if (labels.some(label => question.includes(label))) return true;
+  if ((/权限/.test(question) || readOnlyCapability(question)) &&
+      [entry.title, entry.conclusion, ...(entry.conditions ?? [])].some(value => /权限|只读/.test(value ?? ''))) {
     return true;
   }
-  const scope = grams(question).filter(gram => labels.includes(gram) && !/提交|写入|签发|确认|明细|整单/.test(gram));
-  return discussesCapability(question) && ((question.includes('权限') && scope.length >= 1) || scope.length >= 2);
+  const compact = compactText(question);
+  const otherText = others.filter(item => item.id !== entry.id).map(item =>
+    [item.entry, item.title, ...(item.aliases ?? [])].filter(Boolean).join('\n')).join('\n');
+  const unique = [...(entry.aliases ?? []), entry.title].filter((value): value is string => Boolean(value))
+    .flatMap(label => [...labelGrams(label, 4)])
+    .filter(gram => compact.includes(gram) && !otherText.includes(gram));
+  return unique.length >= 1 && (discussesCapability(question) || /权限|只读/.test(question) || readOnlyCapability(question));
 }
 
 function uniqueReadPermission(question: string, entries: Entry[]) {
-  const matched = entries.filter(entry => readPermissionHit(question, entry));
+  const matched = entries.filter(entry => readPermissionHit(question, entry, entries));
   return matched.length === 1 ? matched[0] : undefined;
 }
 
@@ -244,17 +223,19 @@ function asksLiveQuantity(question: string) {
   return /多少|能不能过|能不能收|最多能收/.test(question);
 }
 
+function hasCandidateQuantity(question: string) {
+  return /\d+(?:\.\d+)?\s*件/.test(question);
+}
+
 function asksGeneralRule(question: string) {
-  return /哪个|哪一个|什么时候|何时|优先|先看/.test(question) && !/\d+(?:\.\d+)?\s*件/.test(question);
+  return !hasCandidateQuantity(question) &&
+    /哪个|哪一个|哪条|什么时候|何时|优先|先看|默认|为空|未设置|没有配置|未配置/.test(question);
 }
 
 function asksExecutableQuantity(question: string) {
   if (asksLiveQuantity(question)) return true;
-  if (asksGeneralRule(question)) return false;
-  if (/\d+(?:\.\d+)?\s*件/.test(question)) return true;
-  const quantity = /\d/.test(question) || /收货|超收|数量|精度|小数|入账|入库|记账|过账/.test(question);
-  const judgment = /能不能|能否|可不可以|可否|行不行|入账|入库|记账|过账|通过|判断|核对|是否|超出|上限|允许|范围/.test(question);
-  return quantity && judgment;
+  if (asksGeneralRule(question) || !hasCandidateQuantity(question)) return false;
+  return /判断|核对|是否|超出|上限|允许|范围|能不能|能否|可不可以|可否|行不行|入账|入库|记账|过账|通过|收/.test(question);
 }
 
 function percents(text: string) {

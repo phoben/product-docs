@@ -27,7 +27,7 @@ const warehouse: Entry[] = [
     reference: 'manual.md#rule-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     conclusion: '来源数量充足且有签发权限时，其他普通库位被占不阻止签发。',
     conditions: ['提交人有签发权限'], next_action: '签发后任务待领取，等待作业员领取后再现场落位。',
-    entry: '明细签发', aliases: ['按收货明细签发', '勾明细派上架'], conflicts_with: ['整单确认'],
+    entry: '明细签发', aliases: ['按收货明细签发', '勾明细派上架', '选择收货行并生成上架任务', '按行填生成数量后派任务', '选择整组生成上架任务'], conflicts_with: ['整单确认'],
   },
   {
     id: 'rule-cccccccccccccccccccccccccccccccc', content_digest: 'c'.repeat(64),
@@ -37,7 +37,7 @@ const warehouse: Entry[] = [
     conclusion: '只读查询权限不能当作提交写入权限。',
     conditions: ['只读候选权限不能当作提交整单确认或按明细签发的写入权限'],
     next_action: '向权限管理员核对签发或整单确认所需的写入权限。',
-    permission: 'read',
+    permission: 'read', aliases: ['打开收货单查看进度', '只读查看单据'],
   },
 ];
 
@@ -116,6 +116,14 @@ const publicQuestions = {
   qtyJudge: '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，这次收到 101.2 件，请判断该数量是否落在允许范围。',
   qtyAudit: '请核对这批普通库存、三位小数、订购 80 件、物料超收 5%、全局 10%、拟收 90.125 件是否超出当前上限。',
   ratioAlt: '物料超收比例不是零的时候，计算时先看哪一个比例？',
+  missingAfter: '打开这批之后是否还能继续办理？',
+  missingView: '请查看这批是否还能继续办理？',
+  ratioEmpty: '物料超收比例为空时是否改用默认规则？',
+  ratioUnset: '未配置物料超收比例时是否采用全局默认？',
+  generateLine: '我选择收货行并生成上架任务，旁边位置被占了还能提交吗？',
+  fillQty: '按行填本次生成数量后派任务，普通库位被占是否挡住？',
+  wholeGroup: '选择整组生成上架任务，旁边普通位置被占了还能提交吗？',
+  onlyCheck: '我勾选了几项，现在还能继续吗？',
 };
 
 test('新公共合成题不进入冻结留出摘要', () => {
@@ -289,4 +297,59 @@ test('只读能力问法、已审操作线索和数量决策用公开正反例�
   const ratio = await planRagAnswer(procurement, publicQuestions.ratioAlt, new Set(), retrieveBuy);
   assert.equal(ratio.status, 'completed', JSON.stringify(ratio));
   assert.match(JSON.stringify(ratio), /优先/);
+});
+
+test('缺入口、通则默认规则、只读证据和受审复合别名保持公开正反例', async () => {
+  const missingAfter = await planRagAnswer(warehouse, publicQuestions.missingAfter, new Set(), retrieve);
+  assert.equal(missingAfter.status, 'clarify', JSON.stringify(missingAfter));
+  assert.equal(missingAfter.items.length, 0);
+  assert.doesNotMatch(JSON.stringify(missingAfter), /不能继续整单确认|不阻止签发|只读查询权限/);
+
+  const missingView = await planRagAnswer(warehouse, publicQuestions.missingView, new Set(), retrieve);
+  assert.equal(missingView.status, 'clarify', JSON.stringify(missingView));
+  assert.equal(missingView.items.length, 0);
+
+  const ratioEmpty = await planRagAnswer(procurement, publicQuestions.ratioEmpty, new Set(), retrieveBuy);
+  assert.equal(ratioEmpty.status, 'completed', JSON.stringify(ratioEmpty));
+  assert.match(JSON.stringify(ratioEmpty), /全局|默认|为零|未设置/);
+  assert.equal(ratioEmpty.check, undefined);
+
+  const ratioUnset = await planRagAnswer(procurement, publicQuestions.ratioUnset, new Set(), retrieveBuy);
+  assert.equal(ratioUnset.status, 'completed', JSON.stringify(ratioUnset));
+  assert.equal(ratioUnset.check, undefined);
+
+  const generate = await planRagAnswer(warehouse, publicQuestions.generateLine, new Set(), retrieve);
+  assert.equal(generate.status, 'completed', JSON.stringify(generate));
+  assert.match(JSON.stringify(generate), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(JSON.stringify(generate), /不能继续整单确认/);
+
+  const fill = await planRagAnswer(warehouse, publicQuestions.fillQty, new Set(), retrieve);
+  assert.equal(fill.status, 'completed', JSON.stringify(fill));
+  assert.match(JSON.stringify(fill), /任务待领取|不阻止签发/);
+
+  const group = await planRagAnswer(warehouse, publicQuestions.wholeGroup, new Set(), retrieve);
+  assert.equal(group.status, 'completed', JSON.stringify(group));
+  assert.match(JSON.stringify(group), /任务待领取|不阻止签发/);
+  assert.doesNotMatch(JSON.stringify(group), /不能继续整单确认/);
+
+  const onlyCheck = await planRagAnswer(warehouse, publicQuestions.onlyCheck, new Set(), retrieve);
+  assert.equal(onlyCheck.status, 'clarify', JSON.stringify(onlyCheck));
+
+  const readonly = await planRagAnswer(warehouse, publicQuestions.readonly, new Set(), retrieve);
+  assert.equal(readonly.status, 'completed', JSON.stringify(readonly));
+  assert.match(JSON.stringify(readonly), /只读/);
+
+  const zero = await planRagAnswer(warehouse, publicQuestions.missingAfter, new Set(), async () => []);
+  assert.equal(zero.status, 'unknown', JSON.stringify(zero));
+
+  const legacy = warehouse.map(entry => entry.entry === '明细签发'
+    ? { ...entry, aliases: ['按收货明细签发', '勾明细派上架'] }
+    : entry.permission === 'read' ? { ...entry, aliases: undefined } : entry);
+  const retrieveLegacy = retrieveFrom(legacy);
+  const legacyGenerate = await planRagAnswer(legacy, publicQuestions.generateLine, new Set(), retrieveLegacy);
+  assert.equal(legacyGenerate.status, 'clarify', JSON.stringify(legacyGenerate));
+  const legacyMissing = await planRagAnswer(legacy, publicQuestions.missingAfter, new Set(), retrieveLegacy);
+  assert.equal(legacyMissing.status, 'clarify', JSON.stringify(legacyMissing));
+  const legacyLine = await planRagAnswer(legacy, publicQuestions.lineApproved, new Set(), retrieveLegacy);
+  assert.equal(legacyLine.status, 'completed', JSON.stringify(legacyLine));
 });
