@@ -1,21 +1,36 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
 import type { Entry } from '../../core/rag/distribution.ts';
+import { policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
 
 export const ragTool = {
   name: 'ontowick_rag_search',
-  description: '在当前获准的产品知识版本中检索业务说明，返回正文及同版手册引用。',
+  description: '在当前获准的产品知识版本中检索业务说明，返回正文、必要条件和同版手册引用。',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 600 } },
-    required: ['question'], additionalProperties: false },
+  inputSchema: { type: 'object', properties: {
+    question: { type: 'string', minLength: 1, maxLength: 600 },
+    cursor: { type: 'string', minLength: 1, maxLength: 800 },
+  }, required: ['question'], additionalProperties: false },
+};
+
+export const ragReferenceTool = {
+  name: 'ontowick_rag_reference',
+  description: '按当前授权打开同版手册引用，只返回获准条目的正文和必要条件。',
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  inputSchema: { type: 'object', properties: {
+    reference: { type: 'string', minLength: 1, maxLength: 80 },
+  }, required: ['reference'], additionalProperties: false },
 };
 
 const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const pageSize = 2;
+const retrieveBudget = 5;
+const denied = (): never => { throw new Error('当前查询授权不可用'); };
 
 function indexedRelease(value: unknown): value is IndexedRelease {
   return object(value) && localEndpoint(value.endpoint) && backendId(value.dataset) && backendId(value.document) &&
@@ -27,6 +42,15 @@ function readerEntry(value: unknown): value is Entry {
     typeof value.title === 'string' && typeof value.text === 'string' && Array.isArray(value.questions) &&
     value.questions.every(q => typeof q === 'string') && value.reference === 'manual.md#' + value.id &&
     value.content_digest === digest({ title: value.title, questions: value.questions, text: value.text });
+}
+
+function conditionsOf(text: string) {
+  return text.split(/[。；\n]/).map(part => part.trim()).filter(part =>
+    part.length > 0 && /必须|最多|上限|先选定|向下取整|暂缓|联系/.test(part));
+}
+
+function readerItem(entry: Entry) {
+  return { title: entry.title, text: entry.text, reference: entry.reference, conditions: conditionsOf(entry.text) };
 }
 
 async function readRagRelease(path: string) {
@@ -45,7 +69,7 @@ async function readRagRelease(path: string) {
       digest(entries.map(({ id, content_digest, reference }) => ({ id, content_digest, reference }))) !== digest(manifest.items)) {
     throw new Error('知识包条目与清单不一致');
   }
-  return { indexed, entries, seal: digest(indexed), directory };
+  return { indexed, entries, manifest, seal: digest(indexed), directory };
 }
 
 async function assertCurrentRelease(path: string, indexed: IndexedRelease) {
@@ -60,19 +84,93 @@ async function assertCurrentRelease(path: string, indexed: IndexedRelease) {
   }
 }
 
+function encodeCursor(sessionKey: Uint8Array, policy: RagReaderPolicy, indexed: IndexedRelease, question: string, offset: number) {
+  const payload = Buffer.from(JSON.stringify({
+    q: sha(question), o: offset, v: policy.permissionVersion, s: indexed.seal,
+  }), 'utf8').toString('base64url');
+  const mac = createHmac('sha256', sessionKey).update(payload).digest('base64url');
+  return payload + '.' + mac;
+}
+
+function decodeCursor(sessionKey: Uint8Array, policy: RagReaderPolicy, indexed: IndexedRelease, question: string, cursor: string) {
+  const [payload, mac] = cursor.split('.');
+  if (!payload || !mac) denied();
+  const expected = createHmac('sha256', sessionKey).update(payload).digest();
+  const actual = Buffer.from(mac, 'base64url');
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) denied();
+  const value: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  if (!object(value) || value.q !== sha(question) || value.v !== policy.permissionVersion || value.s !== indexed.seal ||
+      typeof value.o !== 'number' || !Number.isSafeInteger(value.o) || value.o < 0) {
+    throw new Error('当前查询授权不可用');
+  }
+  return value.o;
+}
+
+async function authorize(path: string, initial: Awaited<ReturnType<typeof readRagRelease>>, subject: string) {
+  const policy = await readRagReaderPolicy(initial.directory, subject);
+  const current = await readRagRelease(path);
+  if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
+  await assertCurrentRelease(path, current.indexed);
+  if (!policyAllowsRelease(policy, current.manifest, current.indexed)) denied();
+  return { policy, current };
+}
+
 export async function ragReader(path: string) {
-  if (!path || !isAbsolute(path) || !hasRagCredential()) throw new Error('请配置本机阅读服务');
+  if (!path || !isAbsolute(path) || !hasRagCredential() || !ragPolicyConfigured()) throw new Error('请配置本机阅读服务');
   const initial = await readRagRelease(path);
+  const started = await readRagReaderPolicy(initial.directory);
+  if (!policyAllowsRelease(started, initial.manifest, initial.indexed)) denied();
   await assertCurrentRelease(path, initial.indexed);
-  return async (args: unknown) => {
-    if (!object(args) || Object.keys(args).length !== 1 || typeof args.question !== 'string' ||
-        !args.question.trim() || args.question.length > 600) throw new Error('请提供一个查询问题');
-    await assertCurrentRelease(path, initial.indexed);
-    const result = await retrieveRag(initial.indexed, initial.entries, args.question);
-    const current = await readRagRelease(path);
-    if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
-    const data = { status: result.length ? 'completed' : 'unknown',
-      knowledge_revision: current.indexed.knowledge_revision, items: result };
+  const subject = started.subject;
+  const sessionKey = randomBytes(32);
+  const tools = async () => {
+    try {
+      await authorize(path, initial, subject);
+      return [ragTool, ragReferenceTool];
+    } catch {
+      return [];
+    }
+  };
+  const search = async (args: unknown) => {
+    if (!object(args) || typeof args.question !== 'string' || !args.question.trim() || args.question.length > 600 ||
+        Object.keys(args).some(key => key !== 'question' && key !== 'cursor') ||
+        args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 800)) {
+      throw new Error('请提供一个查询问题');
+    }
+    const started = await authorize(path, initial, subject);
+    const found = await retrieveRag(started.current.indexed, started.current.entries, args.question, retrieveBudget);
+    const { policy, current } = await authorize(path, initial, subject);
+    if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
+    const allowed = new Map(current.entries.map(entry => [entry.reference, entry]));
+    const items = found.flatMap(hit => {
+      const entry = allowed.get(hit.reference);
+      return entry && entry.title === hit.title && entry.text === hit.text ? [entry] : [];
+    });
+    const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
+    const page = items.slice(offset, offset + pageSize).map(readerItem);
+    const next = offset + page.length < items.length ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
+    const data = { status: page.length ? 'completed' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
+      permission_version: policy.permissionVersion, items: page, ...(next ? { next_cursor: next } : {}) };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
+  };
+  const reference = async (args: unknown) => {
+    if (!object(args) || Object.keys(args).length !== 1 || typeof args.reference !== 'string' ||
+        !/^manual\.md#rule-[a-f0-9]{32}$/.test(args.reference)) throw new Error('请提供当前手册引用');
+    const started = await authorize(path, initial, subject);
+    const { policy, current } = await authorize(path, initial, subject);
+    if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
+    const entry = current.entries.find(item => item.reference === args.reference);
+    if (!entry) {
+      const data = { status: 'unknown', knowledge_revision: current.indexed.knowledge_revision,
+        permission_version: policy.permissionVersion, items: [] as ReturnType<typeof readerItem>[] };
+      return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
+    }
+    const data = { status: 'completed', knowledge_revision: current.indexed.knowledge_revision,
+      permission_version: policy.permissionVersion, items: [readerItem(entry)] };
+    return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
+  };
+  return {
+    tools,
+    invoke: async (name: string, args: unknown) => name === ragReferenceTool.name ? reference(args) : search(args),
   };
 }

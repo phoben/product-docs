@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -107,7 +108,8 @@ async function ragflow(t: TestContext) {
         doc.chunks.filter(chunk => chunk.available).map(chunk => ({
           content: chunk.content, dataset_id: dataset, document_id: doc.id,
         })));
-      return send(0, { chunks: found });
+      const size = Number.isSafeInteger(body.page_size) && (body.page_size as number) > 0 ? body.page_size as number : 5;
+      return send(0, { chunks: found.slice(0, size) });
     }
     send(102);
   });
@@ -215,28 +217,50 @@ function warehouse(t: TestContext, endpoint: string) {
   return { project, prepared, cli, read, write, authorize, publish, exportPack, grantFor, original, binding, digest, items, republishText };
 }
 
+function readerPolicy(receipt: string) {
+  const directory = dirname(receipt);
+  const manifest = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'));
+  const indexed = JSON.parse(readFileSync(receipt, 'utf8'));
+  const policyFile = join(dirname(dirname(dirname(dirname(receipt)))), 'rag-policy.json');
+  writeFileSync(policyFile, JSON.stringify({
+    subject: 'rg02-reader', permissionVersion: '1', project: manifest.project, scope: manifest.scope, role: manifest.role,
+    language: manifest.language, product_version: manifest.product_version, knowledge_revision: indexed.knowledge_revision,
+    releases: [{ seal: indexed.seal, manifest_digest: indexed.manifest_digest, dataset: indexed.dataset, document: indexed.document }],
+  }));
+  return policyFile;
+}
+
 async function mcpSearch(receipt: string, question: string) {
-  const sequence = [
-    { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
-      clientInfo: { name: 'rg02', version: '1.0.0' } } },
-    { method: 'notifications/initialized' },
-    { id: 2, method: 'tools/call', params: { name: 'ontowick_rag_search', arguments: { question } } },
-  ];
-  const input = sequence.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n';
-  const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(process.execPath, [entry, 'mcp', '--rag-release', receipt], {
-      env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey },
-    });
-    let out = '';
-    let err = '';
-    child.stdout.on('data', chunk => { out += chunk; });
-    child.stderr.on('data', chunk => { err += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(err || out)));
-    child.stdin.end(input);
+  const child = spawn(process.execPath, [entry, 'mcp', '--rag-release', receipt], {
+    env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey, ONTOWICK_QUERY_POLICY_FILE: readerPolicy(receipt), ONTOWICK_MCP_POLICY: undefined },
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
-  const messages = new Map(stdout.trim().split('\n').map(row => JSON.parse(row)).map(message => [message.id, message]));
-  return messages.get(2)?.result?.structuredContent;
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  const request = async (method: string, params: object) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+    const line = await lines.next();
+    if (line.done) throw new Error('MCP 连接提前退出');
+    return JSON.parse(line.value);
+  };
+  try {
+    await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rg02', version: '1.0.0' } });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const items: unknown[] = [];
+    let cursor: string | undefined;
+    let last: { items?: unknown[]; next_cursor?: string } | undefined;
+    for (;;) {
+      const reply = await request('tools/call', { name: 'ontowick_rag_search', arguments: cursor ? { question, cursor } : { question } });
+      last = reply.result?.structuredContent;
+      if (!last) return last;
+      items.push(...(last.items ?? []));
+      cursor = last.next_cursor;
+      if (!cursor) return { ...last, items };
+    }
+  } finally {
+    child.stdin.end();
+    child.kill();
+  }
 }
 
 function receiptPath(project: string, published: { receipt: string }) {

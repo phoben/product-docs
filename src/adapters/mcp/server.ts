@@ -19,11 +19,11 @@ export async function serveMcp(args: string[]) {
   if (flag === '--rag-release') {
     try {
       if (args.length !== 2) throw new Error();
-      const { ragReader, ragTool } = await import('./rag.ts');
-      const query = await ragReader(project);
-      await serveMcpConnection((await packageVersion()).version, [ragTool], (_, input) => query(input));
+      const { ragReader } = await import('./rag.ts');
+      const reader = await ragReader(project);
+      await serveMcpConnection((await packageVersion()).version, reader.tools, reader.invoke);
     } catch {
-      process.stderr.write('启动 RAG MCP 须指定可核对的发布回执绝对路径和本机检索凭据。\n');
+      process.stderr.write('启动 RAG MCP 须指定可核对的发布回执绝对路径、本机检索凭据和受信宿主授权。\n');
       process.exitCode = 1;
     }
     return;
@@ -54,7 +54,7 @@ export async function serveMcp(args: string[]) {
   };
   const delivery = owner ? undefined : createDeliverySession(root);
   const tools = [queryTool, contextTool, ...(delivery ? [summaryTool, detailsTool] : [])];
-  await serveMcpConnection(version, tools, async (name, requestArgs) => {
+    await serveMcpConnection(version, async () => tools, async (name, requestArgs) => {
     if (!await sameDirectory()) throw new Error();
     const authorization = policyFile === undefined ? host : await fileQueryPolicy(root, policyFile, connectionKey);
     if (policyFile !== undefined && authorization?.subject !== subject) throw new Error();
@@ -74,7 +74,7 @@ export async function serveMcp(args: string[]) {
   });
 }
 
-async function serveMcpConnection(version: string, tools: { name: string }[],
+async function serveMcpConnection(version: string, tools: () => Promise<{ name: string }[]>,
   invoke: (name: string, args: unknown) => Promise<object>) {
   let phase: 'initial' | 'awaiting' | 'ready' = 'initial';
   const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -107,9 +107,10 @@ async function serveMcpConnection(version: string, tools: { name: string }[],
       respond({ protocolVersion: versions.has(params.protocolVersion) ? params.protocolVersion : '2025-11-25',
         capabilities: { tools: {} }, serverInfo: { name: 'ontowick', version } });
     } else if (phase !== 'ready') fail(-32002, 'MCP 连接尚未完成初始化');
-    else if (method === 'tools/list') respond({ tools });
+    else if (method === 'tools/list') respond({ tools: await tools() });
     else if (method === 'tools/call') {
-      if (!object(params) || typeof params.name !== 'string' || !tools.some(tool => tool.name === params.name)) {
+      const available = await tools();
+      if (!object(params) || typeof params.name !== 'string' || !available.some(tool => tool.name === params.name)) {
         fail(-32602, '未知的 MCP 工具');
         continue;
       }
