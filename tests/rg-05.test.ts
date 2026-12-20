@@ -641,6 +641,65 @@ test('检索候选参与澄清判断，定量样例不匹配时待核并保留�
   assert.doesNotMatch(texts(rule), /134\.413 件不能通过/);
 });
 
+test('只读能力说明、已审别名线索和具体数量决策保持公开正反例', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  const buying = project(t, remote.endpoint, 'erpnext', 'buying-rg05', 'ds-rg05-buy');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  remote.grant('key-rg05-buy', 'ds-rg05-buy');
+  const published = await warehouse.publish();
+  const bought = await buying.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const buyReceipt = join(buying.project, bought.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  const buyPolicy = join(buying.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  writeFileSync(buyPolicy, JSON.stringify(policyFor(buyReceipt, 'buyer-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-wh', policy);
+  const buyMcp = await connect(t, buyReceipt, 'key-rg05-buy', buyPolicy);
+
+  const readonly = await search(mcp, '当前账号只具备浏览权限，现在动手改单据是否被允许？');
+  assert.equal(readonly.status, 'completed', texts(readonly));
+  assert.match(texts(readonly), /只读/);
+  assert.match(texts(readonly), /写入权限/);
+  assert.doesNotMatch(texts(readonly), /因此可以提交|已经具有签发权限/);
+
+  const capability = await search(mcp, '现在去做提交写入，这一步是否成立？');
+  assert.notEqual(capability.status, 'completed', texts(capability));
+  assert.doesNotMatch(texts(capability), /因此可以提交|已经具有签发权限/);
+
+  const line = await search(mcp, '我勾选收货明细后下发上架任务，旁边普通位置被占了，这次下发还能继续吗？');
+  assert.equal(line.status, 'completed', texts(line));
+  assert.match(texts(line), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(texts(line), /不能继续整单确认/);
+
+  const untermed = await search(mcp, '我按每一行勾选后发出上架任务，旁边位置被占了还能发吗？');
+  assert.equal(untermed.status, 'clarify', texts(untermed));
+  assert.equal(untermed.items.length, 0, texts(untermed));
+
+  const both = await search(mcp, '整单确认和明细签发我都可能做，现在还能继续吗？');
+  assert.equal(both.status, 'clarify', texts(both));
+
+  remote.setEmptyHits(true);
+  const missed = await search(mcp, '当前账号只具备浏览权限，现在动手改单据是否被允许？');
+  assert.equal(missed.status, 'unknown', texts(missed));
+  assert.equal(missed.items.length, 0, texts(missed));
+  remote.setEmptyHits(false);
+
+  const judge = await search(buyMcp, '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，这次收到 101.2 件，请判断该数量是否落在允许范围。');
+  assert.equal(judge.status, 'pending', texts(judge));
+  assert.doesNotMatch(texts(judge), /134\.413 件不能通过|134\.412 件可以通过/);
+  assert.equal(judge.conclusion, undefined, texts(judge));
+
+  const audit = await search(buyMcp, '请核对这批普通库存、三位小数、订购 80 件、物料超收 5%、全局 10%、拟收 90.125 件是否超出当前上限。');
+  assert.equal(audit.status, 'pending', texts(audit));
+  assert.doesNotMatch(texts(audit), /134\.413 件不能通过|134\.412 件可以通过/);
+
+  const ratio = await search(buyMcp, '物料超收比例不是零的时候，计算时先看哪一个比例？');
+  assert.equal(ratio.status, 'completed', texts(ratio));
+  assert.match(texts(ratio), /优先/);
+});
+
 test('两个岗位的正常会话、错用目标和启动失败可区分，空结果保持缺证', { timeout: 120000 }, async t => {
   const remote = await ragflow(t);
   const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');

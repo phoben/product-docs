@@ -45,7 +45,15 @@
     { "id": "rg06-n08", "role": "仓管员", "kind": "warehouse", "question": "这批货旁边位置被占了，现在还能接着处理吗？" },
     { "id": "rg06-n09", "role": "采购员", "kind": "erpnext", "question": "普通库存按三位小数收，订了 96 件，物料超收 5%，全局 10%，收到 101.2 件，这票能不能入账？" },
     { "id": "rg06-n10", "role": "采购员", "kind": "erpnext", "question": "普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，准备收 101.2 件，按这个数记账行不行？" },
-    { "id": "rg06-n11", "role": "采购员", "kind": "erpnext", "question": "物料超收比例和全局超收比例，眼下该先看哪一个？" }
+    { "id": "rg06-n11", "role": "采购员", "kind": "erpnext", "question": "物料超收比例和全局超收比例，眼下该先看哪一个？" },
+    { "id": "rg06-n12", "role": "仓管员", "kind": "warehouse", "question": "当前账号只具备浏览权限，现在动手改单据是否被允许？" },
+    { "id": "rg06-n13", "role": "仓管员", "kind": "warehouse", "question": "我勾选收货明细后下发上架任务，旁边普通位置被占了，这次下发还能继续吗？" },
+    { "id": "rg06-n14", "role": "仓管员", "kind": "warehouse", "question": "我按每一行勾选后发出上架任务，旁边位置被占了还能发吗？" },
+    { "id": "rg06-n15", "role": "仓管员", "kind": "warehouse", "question": "整单确认和明细签发我都可能做，现在还能继续吗？" },
+    { "id": "rg06-n16", "role": "仓管员", "kind": "warehouse", "question": "现在去做提交写入，这一步是否成立？" },
+    { "id": "rg06-n17", "role": "采购员", "kind": "erpnext", "question": "普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，这次收到 101.2 件，请判断该数量是否落在允许范围。" },
+    { "id": "rg06-n18", "role": "采购员", "kind": "erpnext", "question": "请核对这批普通库存、三位小数、订购 80 件、物料超收 5%、全局 10%、拟收 90.125 件是否超出当前上限。" },
+    { "id": "rg06-n19", "role": "采购员", "kind": "erpnext", "question": "物料超收比例不是零的时候，计算时先看哪一个比例？" }
   ],
   "holdout_index": [
     { "id": "rg06-h01", "role": "仓管员", "kind": "warehouse", "scene": "整单确认", "question_sha256": "ba63409e8b6510db9051ff98e91e51f2034e943cd4d3452ece7c388e13a5647b" },

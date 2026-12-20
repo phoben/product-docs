@@ -85,6 +85,36 @@ function aliasCovered(question: string, alias: string) {
   return keys.length >= 2 && keys.every(key => question.includes(key));
 }
 
+function compactText(value: string) {
+  return value.replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function approvedFragments(entry: Entry) {
+  const labels = [entry.entry, ...(entry.aliases ?? [])].filter((value): value is string => Boolean(value));
+  const found = new Set<string>();
+  for (const label of labels) {
+    const compact = compactText(label);
+    for (let size = 4; size <= compact.length; size++) {
+      for (let index = 0; index <= compact.length - size; index++) found.add(compact.slice(index, index + size));
+    }
+  }
+  return found;
+}
+
+function uniqueApprovedCue(question: string, group: Entry[]) {
+  const compact = compactText(question);
+  const hits = new Set<string>();
+  for (const entry of group) {
+    if (!entry.entry) continue;
+    const mine = approvedFragments(entry);
+    const others = new Set(group.filter(item => item.entry !== entry.entry).flatMap(item => [...approvedFragments(item)]));
+    if ([...mine].some(fragment => fragment.length >= 4 && compact.includes(fragment) && !others.has(fragment))) {
+      hits.add(entry.entry);
+    }
+  }
+  return hits.size === 1 ? [...hits][0] : undefined;
+}
+
 function mentionedEntries(question: string, entries: Entry[]) {
   const names = new Set<string>();
   for (const entry of entries) {
@@ -94,6 +124,8 @@ function mentionedEntries(question: string, entries: Entry[]) {
       names.add(entry.entry ?? labels[0]);
     }
   }
+  const cue = uniqueApprovedCue(question, entries);
+  if (cue) names.add(cue);
   return names;
 }
 
@@ -137,15 +169,26 @@ function uniqueEntry(question: string, group: Entry[]) {
   return ranked.length === 1 || (ranked.length > 1 && ranked[0]!.score > ranked[1]!.score) ? ranked[0]?.label : undefined;
 }
 
+function reviewedPermissionText(entry: Entry) {
+  return [entry.title, entry.text, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
+    .filter((value): value is string => Boolean(value)).join('\n');
+}
+
+function discussesCapability(question: string) {
+  return /是否|能否|可否|允许|成立|能不能|可不可以|为什么不能|行不行/.test(question);
+}
+
 function readPermissionHit(question: string, entry: Entry) {
   if (entry.permission !== 'read') return false;
-  const labels = [entry.title, entry.text, entry.conclusion, ...(entry.questions ?? []), ...(entry.aliases ?? []), ...(entry.conditions ?? [])]
-    .filter((value): value is string => Boolean(value));
-  if (labels.some(label => question.includes(label) || label.includes(question))) return true;
-  const approved = labels.join('\n');
-  const hits = grams(question).filter(gram => approved.includes(gram)).length;
+  const labels = reviewedPermissionText(entry);
+  if (labels.split('\n').some(label => question.includes(label) || label.includes(question))) return true;
+  const hits = grams(question).filter(gram => labels.includes(gram)).length;
   if (/只读|权限|打开|进度|查看/.test(question) && hits >= 3) return true;
-  return /只读|只能查阅|只能查看|只能打开|只能看|只有.{0,10}(查阅|查看|打开|权限)|仅(能|可).{0,8}(查阅|查看|打开)/.test(question);
+  if (/只读|只能查阅|只能查看|只能打开|只能看|只有.{0,10}(查阅|查看|打开|权限)|仅(能|可).{0,8}(查阅|查看|打开)/.test(question)) {
+    return true;
+  }
+  const scope = grams(question).filter(gram => labels.includes(gram) && !/提交|写入|签发|确认|明细|整单/.test(gram));
+  return discussesCapability(question) && ((question.includes('权限') && scope.length >= 1) || scope.length >= 2);
 }
 
 function uniqueReadPermission(question: string, entries: Entry[]) {
@@ -154,7 +197,7 @@ function uniqueReadPermission(question: string, entries: Entry[]) {
 }
 
 function asksWriteAuthorization(question: string) {
-  return /能不能|能否|为什么不能|可不可以|可否|写入|提交|执行/.test(question);
+  return /能不能|能否|为什么不能|可不可以|可否|写入|提交|执行/.test(question) || discussesCapability(question);
 }
 
 function localScore(question: string, entry: Entry, ragRank: number) {
@@ -201,10 +244,16 @@ function asksLiveQuantity(question: string) {
   return /多少|能不能过|能不能收|最多能收/.test(question);
 }
 
+function asksGeneralRule(question: string) {
+  return /哪个|哪一个|什么时候|何时|优先|先看/.test(question) && !/\d+(?:\.\d+)?\s*件/.test(question);
+}
+
 function asksExecutableQuantity(question: string) {
   if (asksLiveQuantity(question)) return true;
+  if (asksGeneralRule(question)) return false;
+  if (/\d+(?:\.\d+)?\s*件/.test(question)) return true;
   const quantity = /\d/.test(question) || /收货|超收|数量|精度|小数|入账|入库|记账|过账/.test(question);
-  const judgment = /能不能|能否|可不可以|可否|行不行|入账|入库|记账|过账|通过/.test(question);
+  const judgment = /能不能|能否|可不可以|可否|行不行|入账|入库|记账|过账|通过|判断|核对|是否|超出|上限|允许|范围/.test(question);
   return quantity && judgment;
 }
 
@@ -277,7 +326,8 @@ export async function planRagAnswer(
   };
 
   const readOnly = uniqueReadPermission(original, visible);
-  const permissionAsk = Boolean(readOnly && asksWriteAuthorization(original));
+  const permissionAsk = Boolean(readOnly && asksWriteAuthorization(original) &&
+    candidates.some(entry => entry.id === readOnly.id));
   const statusAsk = asksIssuedCargoStatus(original);
   const statusEntry = statusAsk ? reviewedStatusEntry(visible) : undefined;
   let chosen = uniqueEntry(original, visible);

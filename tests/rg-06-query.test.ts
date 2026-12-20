@@ -108,6 +108,14 @@ const publicQuestions = {
   qtyAlt: '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，准备收 101.2 件，按这个数记账行不行？',
   ratioRule: '物料超收比例和全局超收比例，眼下该先看哪一个？',
   qtyExact: '普通库存角色按三位小数收货，订了 128 件，物料超收不是 0 而是 5%，全局写着 10%，先收货再改数量到 134.413 件，能不能过？',
+  readonlyBrowse: '当前账号只具备浏览权限，现在动手改单据是否被允许？',
+  lineApproved: '我勾选收货明细后下发上架任务，旁边普通位置被占了，这次下发还能继续吗？',
+  lineNoTerm: '我按每一行勾选后发出上架任务，旁边位置被占了还能发吗？',
+  bothOps: '整单确认和明细签发我都可能做，现在还能继续吗？',
+  capabilityOnly: '现在去做提交写入，这一步是否成立？',
+  qtyJudge: '普通库存三位小数，订购 96 件，物料超收 5%，全局 10%，这次收到 101.2 件，请判断该数量是否落在允许范围。',
+  qtyAudit: '请核对这批普通库存、三位小数、订购 80 件、物料超收 5%、全局 10%、拟收 90.125 件是否超出当前上限。',
+  ratioAlt: '物料超收比例不是零的时候，计算时先看哪一个比例？',
 };
 
 test('新公共合成题不进入冻结留出摘要', () => {
@@ -230,4 +238,55 @@ test('定量条件与固定样例不一致时保持待核并保留适用通则',
   assert.equal(rule.status, 'completed', JSON.stringify(rule));
   assert.match(JSON.stringify(rule), /优先/);
   assert.doesNotMatch(JSON.stringify(rule), /134\.413 件不能通过/);
+});
+
+test('只读能力问法、已审操作线索和数量决策用公开正反例收口', async () => {
+  const readonly = await planRagAnswer(warehouse, publicQuestions.readonlyBrowse, new Set(), retrieve);
+  assert.equal(readonly.status, 'completed', JSON.stringify(readonly));
+  assert.match(JSON.stringify(readonly), /只读/);
+  assert.match(JSON.stringify(readonly), /写入权限/);
+  assert.doesNotMatch(JSON.stringify(readonly), /因此可以提交|已经具有签发权限|可以写入/);
+  assert.equal(readonly.clarify, undefined);
+
+  const capability = await planRagAnswer(warehouse, publicQuestions.capabilityOnly, new Set(), retrieve);
+  assert.notEqual(capability.status, 'completed', JSON.stringify(capability));
+  assert.doesNotMatch(JSON.stringify(capability), /因此可以提交|已经具有签发权限/);
+
+  const line = await planRagAnswer(warehouse, publicQuestions.lineApproved, new Set(), retrieve);
+  assert.equal(line.status, 'completed', JSON.stringify(line));
+  assert.match(JSON.stringify(line), /不阻止签发|任务待领取/);
+  assert.doesNotMatch(JSON.stringify(line), /不能继续整单确认/);
+
+  const untermed = await planRagAnswer(warehouse, publicQuestions.lineNoTerm, new Set(), retrieve);
+  assert.equal(untermed.status, 'clarify', JSON.stringify(untermed));
+  assert.equal(untermed.items.length, 0);
+
+  const both = await planRagAnswer(warehouse, publicQuestions.bothOps, new Set(), retrieve);
+  assert.equal(both.status, 'clarify', JSON.stringify(both));
+  assert.doesNotMatch(JSON.stringify(both), /不能继续整单确认|不阻止签发/);
+
+  const issueFirst = async () => warehouse
+    .filter(entry => entry.entry === '明细签发' || entry.entry === '整单确认')
+    .map(entry => ({ title: entry.title, text: entry.text, reference: entry.reference }));
+  const ranked = await planRagAnswer(warehouse, publicQuestions.lineNoTerm, new Set(), issueFirst);
+  assert.equal(ranked.status, 'clarify', JSON.stringify(ranked));
+
+  const zero = await planRagAnswer(warehouse, publicQuestions.readonlyBrowse, new Set(), async () => []);
+  assert.equal(zero.status, 'unknown', JSON.stringify(zero));
+  assert.equal(zero.items.length, 0);
+
+  const judge = await planRagAnswer(procurement, publicQuestions.qtyJudge, new Set(), retrieveBuy);
+  assert.equal(judge.status, 'pending', JSON.stringify(judge));
+  assert.ok((judge.check ?? []).length > 0, JSON.stringify(judge));
+  assert.match(JSON.stringify(judge.items), /非零物料比例优先|零比例才用全局上限|缺少实时配置/);
+  assert.doesNotMatch(JSON.stringify(judge), /134\.413 件不能通过|134\.412 件可以通过/);
+  assert.equal(judge.conclusion, undefined);
+
+  const audit = await planRagAnswer(procurement, publicQuestions.qtyAudit, new Set(), retrieveBuy);
+  assert.equal(audit.status, 'pending', JSON.stringify(audit));
+  assert.doesNotMatch(JSON.stringify(audit), /134\.413 件不能通过|134\.412 件可以通过/);
+
+  const ratio = await planRagAnswer(procurement, publicQuestions.ratioAlt, new Set(), retrieveBuy);
+  assert.equal(ratio.status, 'completed', JSON.stringify(ratio));
+  assert.match(JSON.stringify(ratio), /优先/);
 });
