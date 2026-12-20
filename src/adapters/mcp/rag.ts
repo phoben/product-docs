@@ -5,7 +5,7 @@ import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
 import { entryDigest, ruleId, type Entry } from '../../core/rag/distribution.ts';
-import { planRagAnswer, readerItem } from '../../core/rag/query.ts';
+import { missingRelation, planRagAnswer, readerItem } from '../../core/rag/query.ts';
 import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
 import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
@@ -197,19 +197,25 @@ export async function ragReader(path: string) {
     const allowed = new Map(current.entries.filter(entry => !held.has(entry.id)).map(entry => [entry.id, entry]));
     const items = planned.items.flatMap(entry => {
       const currentEntry = allowed.get(entry.id);
-      return currentEntry && currentEntry.title === entry.title && currentEntry.text === entry.text ? [currentEntry] : [];
+      return currentEntry && currentEntry.title === entry.title && currentEntry.text === entry.text &&
+        !missingRelation(currentEntry, allowed, held) ? [currentEntry] : [];
     });
+    const dropped = items.length !== planned.items.length;
+    const status = planned.status === 'clarify' ? 'clarify'
+      : planned.status === 'completed' && !items.length ? 'unknown'
+      : dropped || planned.status === 'pending' ? 'pending' : planned.status;
+    const lead = items[0];
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
-    const page = planned.status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
-    const next = planned.status !== 'clarify' && offset + page.length < items.length
+    const page = status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
+    const next = status !== 'clarify' && offset + page.length < items.length
       ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
-    const data = { status: planned.status === 'completed' && !page.length ? 'unknown' : planned.status,
+    const data = { status: status === 'completed' && !page.length ? 'unknown' : status,
       question: planned.question, knowledge_revision: current.indexed.knowledge_revision,
       permission_version: policy.permissionVersion, items: page,
       ...(planned.clarify ? { clarify: planned.clarify } : {}),
       ...(planned.check ? { check: planned.check } : {}),
-      ...(planned.conclusion ? { conclusion: planned.conclusion } : {}),
-      ...(planned.next_action ? { next_action: planned.next_action } : {}),
+      ...(status === 'completed' && lead?.conclusion ? { conclusion: lead.conclusion } : {}),
+      ...(status === 'completed' && lead?.next_action ? { next_action: lead.next_action } : {}),
       ...(next ? { next_cursor: next } : {}) };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
   };
@@ -219,9 +225,11 @@ export async function ragReader(path: string) {
     const started = await authorize(path, initial, subject);
     const { policy, current, held } = await authorize(path, initial, subject);
     if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
+    const allowed = new Map(current.entries.filter(item => !held.has(item.id)).map(item => [item.id, item]));
     const entry = current.entries.find(item => item.reference === args.reference);
-    if (!entry || held.has(entry.id)) {
-      const data = { status: entry && held.has(entry.id) ? 'pending' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
+    if (!entry || held.has(entry.id) || missingRelation(entry, allowed, held)) {
+      const data = { status: entry && (held.has(entry.id) || missingRelation(entry, allowed, held)) ? 'pending' : 'unknown',
+        knowledge_revision: current.indexed.knowledge_revision,
         permission_version: policy.permissionVersion, items: [] as ReturnType<typeof readerItem>[] };
       return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
     }

@@ -56,6 +56,12 @@ export function entryDigest(entry: { title: string; questions: string[]; text: s
   return digest({ title: entry.title, questions: entry.questions, text: entry.text, ...reviewedFields(entry as ApprovedItem) });
 }
 
+export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action'>) {
+  if (item.conclusion && !text.includes(item.conclusion)) return false;
+  if (item.next_action && !text.includes(item.next_action)) return false;
+  return !item.conditions?.some(condition => !text.includes(condition));
+}
+
 function destination(value: unknown): Destination | undefined {
   if (!object(value) || value.version !== 1 || !identifier(value.project) ||
       !identifier(value.dataset) || typeof value.endpoint !== 'string' ||
@@ -96,6 +102,7 @@ export async function prepareRelease(root: string) {
       if (!meta) continue;
       const id = ruleId(config.project, scope, role, language, item.target);
       const { title, questions } = meta;
+      if (!factsBoundToText(item.text, meta)) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
       const reviewed = reviewedFields(meta);
       const relations = meta.relations?.map(target => ruleId(config.project, scope, role, language, target));
       const entry = { title, questions, text: item.text, ...reviewed, ...(relations ? { relations } : {}) };

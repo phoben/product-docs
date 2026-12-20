@@ -115,6 +115,8 @@ async function ragflow(t: TestContext) {
   const datasets = new Map<string, Map<string, Doc>>();
   const keys = new Map<string, Set<string>>([[maintainerKey, new Set(['*'])]]);
   const asked: string[] = [];
+  let emptyHits = false;
+  let noiseOnly = false;
   let next = 1;
   const allowed = (key: string | undefined, dataset: string) => {
     const token = key?.replace(/^Bearer /, '') ?? '';
@@ -182,6 +184,10 @@ async function ragflow(t: TestContext) {
         return score(right.content) - score(left.content);
       });
       const size = Number.isSafeInteger(body.page_size) && (body.page_size as number) > 0 ? body.page_size as number : 5;
+      if (emptyHits) return send(0, { chunks: [] });
+      if (noiseOnly) {
+        return send(0, { chunks: ranked.slice(0, size).map(chunk => ({ ...chunk, content: '无关噪音分块\nrule-ffffffffffffffffffffffffffffffff' })) });
+      }
       return send(0, { chunks: ranked.slice(0, size) });
     }
     send(102);
@@ -194,6 +200,8 @@ async function ragflow(t: TestContext) {
     endpoint: 'http://127.0.0.1:' + address.port,
     grant(key: string, dataset: string) { keys.set(key, new Set([dataset])); },
     asked,
+    setEmptyHits(value: boolean) { emptyHits = value; },
+    setNoiseOnly(value: boolean) { noiseOnly = value; },
   };
 }
 
@@ -408,4 +416,124 @@ test('关联条件按稳定条目补齐并去重，无关问题和越界请求�
   const leaked = await search(holdMcp, '整单确认时货架被占了还能继续吗？');
   assert.equal(leaked.status, 'pending', texts(leaked));
   assert.doesNotMatch(texts(leaked), /内部扣留说明|必须核对目标库位没有预占|预占未解除时不能完成整单确认/);
+});
+
+test('后端零命中或仅有低相关噪音时不给出正式结论', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  const published = await warehouse.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-wh', policy);
+
+  remote.setEmptyHits(true);
+  const missed = await search(mcp, '整单确认时货架被占了还能继续吗？');
+  assert.equal(missed.status, 'unknown', texts(missed));
+  assert.equal(missed.items.length, 0, texts(missed));
+  assert.equal(missed.conclusion, undefined, texts(missed));
+  assert.equal(missed.next_action, undefined, texts(missed));
+  assert.doesNotMatch(texts(missed), /不能继续整单确认|重新选定可用库位/);
+
+  remote.setEmptyHits(false);
+  remote.setNoiseOnly(true);
+  const noise = await search(mcp, '整单确认时货架被占了还能继续吗？');
+  assert.notEqual(noise.status, 'completed', texts(noise));
+  assert.equal(noise.items.length, 0, texts(noise));
+  assert.doesNotMatch(texts(noise), /不能继续整单确认|重新选定可用库位/);
+});
+
+test('决定性关系不足时搜索和引用都不覆述结论，独立条目仍可查', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const withheld = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05-hold', 'ds-rg05-hold', claims[3]);
+  remote.grant('key-rg05-hold', 'ds-rg05-hold');
+  const held = await withheld.publish();
+  const heldReceipt = join(withheld.project, held.receipt);
+  const heldPolicy = join(withheld.workspace, 'policy.json');
+  writeFileSync(heldPolicy, JSON.stringify(policyFor(heldReceipt, 'clerk-hold')));
+  const exported = JSON.parse(readFileSync(join(withheld.project, held.directory, 'entries.jsonl'), 'utf8').trim().split('\n')
+    .find(line => line.includes('整单选定库位后确认'))!);
+  const holdMcp = await connect(t, heldReceipt, 'key-rg05-hold', heldPolicy);
+
+  const leaked = await search(holdMcp, '整单确认时货架被占了还能继续吗？');
+  assert.equal(leaked.status, 'pending', texts(leaked));
+  assert.equal(leaked.conclusion, undefined, texts(leaked));
+  assert.equal(leaked.next_action, undefined, texts(leaked));
+  assert.equal(leaked.items.length, 0, texts(leaked));
+  assert.doesNotMatch(texts(leaked), /不能继续整单确认|重新选定可用库位|目标位被占时不能继续整单确认/);
+
+  const opened = await holdMcp.call('ontowick_rag_reference', { reference: exported.reference });
+  assert.equal(opened.result.structuredContent.status, 'pending', texts(opened));
+  assert.equal(opened.result.structuredContent.items.length, 0, texts(opened));
+  assert.doesNotMatch(texts(opened), /不能继续整单确认|重新选定可用库位/);
+
+  const independent = await search(holdMcp, '我按收货明细签发，其他普通库位被占了，这批货确认了就能派上架吗？');
+  assert.equal(independent.status, 'completed', texts(independent));
+  assert.match(texts(independent), /任务待领取/);
+});
+
+test('澄清问法来自审核冲突标签，采购条件不足或不一致时不贴预置数量结论', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  const buying = project(t, remote.endpoint, 'erpnext', 'buying-rg05', 'ds-rg05-buy');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  remote.grant('key-rg05-buy', 'ds-rg05-buy');
+  const published = await warehouse.publish();
+  const bought = await buying.publish();
+  const receipt = join(warehouse.project, published.receipt);
+  const buyReceipt = join(buying.project, bought.receipt);
+  const policy = join(warehouse.workspace, 'policy.json');
+  const buyPolicy = join(buying.workspace, 'policy.json');
+  writeFileSync(policy, JSON.stringify(policyFor(receipt, 'clerk-rg05')));
+  writeFileSync(buyPolicy, JSON.stringify(policyFor(buyReceipt, 'buyer-rg05')));
+  const mcp = await connect(t, receipt, 'key-rg05-wh', policy);
+  const buyMcp = await connect(t, buyReceipt, 'key-rg05-buy', buyPolicy);
+
+  const unclear = await search(mcp, '这批货确认了就能派上架吗');
+  assert.equal(unclear.status, 'clarify', texts(unclear));
+  assert.match(unclear.clarify?.ask ?? '', /整单确认/);
+  assert.match(unclear.clarify?.ask ?? '', /明细签发/);
+
+  const unrelated = await search(mcp, '今天食堂中午吃什么？');
+  assert.equal(unrelated.status, 'unknown', texts(unrelated));
+  assert.equal(unrelated.clarify, undefined, texts(unrelated));
+
+  const partial = await search(buyMcp, '全局写着 10%，这批能不能过？');
+  assert.equal(partial.question, '全局写着 10%，这批能不能过？');
+  assert.notEqual(partial.status, 'completed', texts(partial));
+  assert.doesNotMatch(texts(partial), /134\.412|134\.413/);
+  assert.ok((partial.check ?? []).some(item => /物料超收比例|数量精度|订购/.test(item)), texts(partial));
+
+  const mismatch = await search(buyMcp, '订了 128 件，物料超收不是 0 而是 8%，先收货再改数量到 134.413 件，能不能过？');
+  assert.equal(mismatch.question, '订了 128 件，物料超收不是 0 而是 8%，先收货再改数量到 134.413 件，能不能过？');
+  assert.match(texts(mismatch), /128/);
+  assert.match(texts(mismatch), /8%/);
+  assert.match(texts(mismatch), /不是 0/);
+  assert.match(texts(mismatch), /134\.413/);
+  assert.doesNotMatch(texts(mismatch), /134\.412 件可以通过|订购 128 件且物料超收 5%/);
+  assert.ok((mismatch.check ?? []).some(item => item.includes('物料超收比例')), texts(mismatch));
+});
+
+test('结论条件和下一步必须落在已批准正文中，口语问法不写入结论', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const warehouse = project(t, remote.endpoint, 'warehouse', 'warehouse-rg05', 'ds-rg05-wh');
+  remote.grant('key-rg05-wh', 'ds-rg05-wh');
+  const destination = JSON.parse(readFileSync(join(warehouse.project, '.product-docs/rag-distribution.json'), 'utf8'));
+  destination.items[0].conclusion = '这段结论没有出现在已批准正文里。';
+  writeFileSync(join(warehouse.project, '.product-docs/rag-distribution.json'), JSON.stringify(destination));
+  const rejected = await warehouse.cli(['rag', 'export']);
+  assert.equal(rejected.status, 'blocked', JSON.stringify(rejected));
+
+  destination.items[0].conclusion = warehouseItems[0].conclusion;
+  destination.items[0].questions = ['没写进正文的口语问法能不能当结论？'];
+  writeFileSync(join(warehouse.project, '.product-docs/rag-distribution.json'), JSON.stringify(destination));
+  const exported = await warehouse.cli(['rag', 'export']);
+  assert.equal(exported.status, 'completed', JSON.stringify(exported));
+  const chunk = JSON.parse(readFileSync(join(warehouse.project, exported.directory, 'entries.jsonl'), 'utf8').trim().split('\n')
+    .find((line: string) => line.includes(warehouseItems[0].title))!);
+  assert.equal(chunk.conclusion, warehouseItems[0].conclusion);
+  assert.match(chunk.text, new RegExp(warehouseItems[0].conclusion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.deepEqual(chunk.questions, ['没写进正文的口语问法能不能当结论？']);
+  assert.doesNotMatch(chunk.text, /没写进正文的口语问法能不能当结论/);
 });

@@ -21,16 +21,16 @@ const claims = knowledge.records.filter(record => record.kind === 'claim');
 const block = text => '<!-- product-docs:begin body -->\n' + text + '\n<!-- product-docs:end body -->\n';
 
 const warehouseTexts = {
-  'claim_eb128569-8afa-4d77-8fea-d6f47126a08f': block('整单选定库位后确认时，必须重新校验目标库位。目标位已被占用或存在预占时，不能继续整单确认，也不能据此派上架。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002': block('按收货明细签发上架任务时，若本仓来源数量仍充足且提交人有签发权限，其他普通库位被占本身不阻止签发。签发成功后任务待领取，实物尚未落位。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003': block('能够打开收货单查看进度，只说明具有只读查询权限。只读候选权限不能当作提交整单确认或按明细签发的写入权限。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004': block('整单确认前必须核对目标库位没有预占。预占未解除时不能完成整单确认。内部扣留说明不得向读者展开。'),
+  'claim_eb128569-8afa-4d77-8fea-d6f47126a08f': block('整单选定库位后确认时，必须重新校验目标库位。目标位已被占用或存在预占时，不能继续整单确认，也不能据此派上架。目标位被占时不能继续整单确认，也不能据此派上架。目标位已被占用或存在预占时不能继续整单确认。重新选定可用库位后再整单确认。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002': block('按收货明细签发上架任务时，若本仓来源数量仍充足且提交人有签发权限，其他普通库位被占本身不阻止签发。签发成功后任务待领取，实物尚未落位。来源数量充足且有签发权限时，其他普通库位被占不阻止签发。本仓来源数量仍充足。提交人有签发权限。签发后任务待领取，等待作业员领取后再现场落位。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003': block('能够打开收货单查看进度，只说明具有只读查询权限。只读候选权限不能当作提交整单确认或按明细签发的写入权限。只读查询权限不能当作提交写入权限。向权限管理员核对签发或整单确认所需的写入权限。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004': block('整单确认前必须核对目标库位没有预占。预占未解除时不能完成整单确认。必须核对目标库位没有预占。先解除或避开预占，再整单确认。内部扣留说明不得向读者展开。'),
 };
 const erpnextTexts = {
-  'claim_eb128569-8afa-4d77-8fea-d6f47126a08f': block('固定公开样例中，物料超收比例为非零时优先于全局超收比例。物料 5% 时按 5% 计算，不改用全局 10%。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002': block('订购 128 件且物料超收 5% 时，累计收货 134.412 件可以通过，134.413 件不能通过。判断时保留原问中的数字、单位、否定词和操作顺序。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003': block('只有物料超收比例为零或未设置时，才改用全局超收比例。例外不能覆盖非零物料比例。'),
-  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004': block('未提供实时物料超收比例、全局超收比例或数量精度时，不能猜测实值。须核对这些配置后再判断能否收货。'),
+  'claim_eb128569-8afa-4d77-8fea-d6f47126a08f': block('固定公开样例中，物料超收比例为非零时优先于全局超收比例。物料 5% 时按 5% 计算，不改用全局 10%。物料超收比例为非零时优先于全局超收比例。先核对该物料当前超收比例是否非零。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002': block('订购 128 件且物料超收 5% 时，累计收货 134.412 件可以通过，134.413 件不能通过。判断时保留原问中的数字、单位、否定词和操作顺序。订购 128 件且物料超收 5% 时，134.413 件不能通过。按物料比例和数量精度核对该笔收货数量。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003': block('只有物料超收比例为零或未设置时，才改用全局超收比例。例外不能覆盖非零物料比例。先确认物料比例是否为零或未设置。'),
+  'claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004': block('未提供实时物料超收比例、全局超收比例或数量精度时，不能猜测实值。须核对这些配置后再判断能否收货。未提供实时配置时不能猜测可收数量。须核对物料超收比例、全局超收比例或数量精度。先核对物料超收比例、全局超收比例和数量精度。'),
 };
 const texts = kind === 'warehouse' ? warehouseTexts : erpnextTexts;
 const documents = claims.map((claim, index) => ({
