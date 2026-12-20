@@ -4,7 +4,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
-import { ruleId, type Entry } from '../../core/rag/distribution.ts';
+import { entryDigest, ruleId, type Entry } from '../../core/rag/distribution.ts';
+import { planRagAnswer, readerItem } from '../../core/rag/query.ts';
 import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
 import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
@@ -30,7 +31,6 @@ export const ragReferenceTool = {
 const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const pageSize = 2;
-const retrieveBudget = 5;
 const denied = (): never => { throw new Error('当前查询授权不可用'); };
 
 function indexedRelease(value: unknown): value is IndexedRelease {
@@ -42,16 +42,7 @@ function readerEntry(value: unknown): value is Entry {
   return object(value) && typeof value.id === 'string' && /^rule-[a-f0-9]{32}$/.test(value.id) &&
     typeof value.title === 'string' && typeof value.text === 'string' && Array.isArray(value.questions) &&
     value.questions.every(q => typeof q === 'string') && value.reference === 'manual.md#' + value.id &&
-    value.content_digest === digest({ title: value.title, questions: value.questions, text: value.text });
-}
-
-function conditionsOf(text: string) {
-  return text.split(/[。；\n]/).map(part => part.trim()).filter(part =>
-    part.length > 0 && /必须|最多|上限|先选定|向下取整|暂缓|联系/.test(part));
-}
-
-function readerItem(entry: Entry) {
-  return { title: entry.title, text: entry.text, reference: entry.reference, conditions: conditionsOf(entry.text) };
+    value.content_digest === entryDigest(value as Entry);
 }
 
 async function readRagRelease(path: string) {
@@ -199,21 +190,27 @@ export async function ragReader(path: string) {
       throw new Error('请提供一个查询问题');
     }
     const started = await authorize(path, initial, subject);
-    const found = await retrieveRag(started.current.indexed, started.current.entries, args.question, retrieveBudget);
+    const planned = await planRagAnswer(started.current.entries, args.question, started.held, (query, limit) =>
+      retrieveRag(started.current.indexed, started.current.entries, query, limit));
     const { policy, current, held } = await authorize(path, initial, subject);
     if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
-    const allowed = new Map(current.entries.map(entry => [entry.reference, entry]));
-    const hits = found.flatMap(hit => {
-      const entry = allowed.get(hit.reference);
-      return entry && entry.title === hit.title && entry.text === hit.text ? [entry] : [];
+    const allowed = new Map(current.entries.filter(entry => !held.has(entry.id)).map(entry => [entry.id, entry]));
+    const items = planned.items.flatMap(entry => {
+      const currentEntry = allowed.get(entry.id);
+      return currentEntry && currentEntry.title === entry.title && currentEntry.text === entry.text ? [currentEntry] : [];
     });
-    const withheld = hits.some(entry => held.has(entry.id));
-    const items = hits.filter(entry => !held.has(entry.id));
     const offset = typeof args.cursor === 'string' ? decodeCursor(sessionKey, policy, current.indexed, args.question, args.cursor) : 0;
-    const page = items.slice(offset, offset + pageSize).map(readerItem);
-    const next = offset + page.length < items.length ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
-    const data = { status: withheld ? 'pending' : page.length ? 'completed' : 'unknown', knowledge_revision: current.indexed.knowledge_revision,
-      permission_version: policy.permissionVersion, items: page, ...(next ? { next_cursor: next } : {}) };
+    const page = planned.status === 'clarify' ? [] : items.slice(offset, offset + pageSize).map(readerItem);
+    const next = planned.status !== 'clarify' && offset + page.length < items.length
+      ? encodeCursor(sessionKey, policy, current.indexed, args.question, offset + page.length) : undefined;
+    const data = { status: planned.status === 'completed' && !page.length ? 'unknown' : planned.status,
+      question: planned.question, knowledge_revision: current.indexed.knowledge_revision,
+      permission_version: policy.permissionVersion, items: page,
+      ...(planned.clarify ? { clarify: planned.clarify } : {}),
+      ...(planned.check ? { check: planned.check } : {}),
+      ...(planned.conclusion ? { conclusion: planned.conclusion } : {}),
+      ...(planned.next_action ? { next_action: planned.next_action } : {}),
+      ...(next ? { next_cursor: next } : {}) };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
   };
   const reference = async (args: unknown) => {
