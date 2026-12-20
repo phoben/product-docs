@@ -279,6 +279,111 @@ test('锁归属未知时停止覆盖', async t => {
   assert.deepEqual(await readdir(join(root, 'receipt.json.write-lock')), ['not-an-owner']);
 });
 
+test('Windows 释放归属文件时的瞬时 unlink EPERM 可以收敛', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = await withTemp(t, '写锁归属unlink间隙-');
+  await mkdir(join(root, 'claim'));
+  const script = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { unlink } = fs;
+    let tripped = false;
+    fs.unlink = async path => {
+      if (!tripped && String(path).includes('receipt.json.write-lock') && String(path).includes('owner-')) {
+        tripped = true;
+        throw Object.assign(new Error("EPERM: operation not permitted, unlink '" + path + "'"), {
+          code: 'EPERM', syscall: 'unlink', path: String(path),
+        });
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+    const { withWriteOnceLock } = await import(${JSON.stringify(lockModule.href)});
+    const result = await withWriteOnceLock(process.cwd(), 'receipt.json', 'claim', 'owner-' + process.pid + '-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', async () => 'released');
+    console.log(JSON.stringify({ result, tripped, leftover: await fs.readdir('.') }));
+  `;
+  const ran = runLockScript(root, script);
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.result, 'released');
+  assert.equal(output.tripped, true);
+  assert.equal(output.leftover.includes('receipt.json.write-lock'), false);
+});
+
+test('Windows 释放归属文件时持续 unlink EPERM 仍停止', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = await withTemp(t, '写锁归属unlink持续-');
+  await mkdir(join(root, 'claim'));
+  const owner = 'owner-' + process.pid + '-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const script = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { unlink } = fs;
+    fs.unlink = async path => {
+      if (String(path).includes('receipt.json.write-lock') && String(path).includes('owner-')) {
+        throw Object.assign(new Error("EPERM: operation not permitted, unlink '" + path + "'"), {
+          code: 'EPERM', syscall: 'unlink', path: String(path),
+        });
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+    const { withWriteOnceLock } = await import(${JSON.stringify(lockModule.href)});
+    try {
+      await withWriteOnceLock(process.cwd(), 'receipt.json', 'claim', ${JSON.stringify(owner)}, async () => 'released');
+      console.log(JSON.stringify({ status: 'released' }));
+    } catch (error) {
+      console.log(JSON.stringify({ status: 'stopped', code: error.code, syscall: error.syscall, message: error.message }));
+    }
+  `;
+  const ran = runLockScript(root, script);
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.status, 'stopped');
+  assert.equal(output.code, 'EPERM');
+  assert.equal(output.syscall, 'unlink');
+  assert.deepEqual(await readdir(join(root, 'receipt.json.write-lock')), [owner]);
+});
+
+test('非 Windows 遇到归属文件 unlink EPERM 时立即停止', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await withTemp(t, '写锁归属unlink非Windows-');
+  await mkdir(join(root, 'claim'));
+  const owner = 'owner-' + process.pid + '-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const script = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { unlink } = fs;
+    let tripped = false;
+    fs.unlink = async path => {
+      if (!tripped && String(path).includes('receipt.json.write-lock') && String(path).includes('owner-')) {
+        tripped = true;
+        throw Object.assign(new Error("EPERM: operation not permitted, unlink '" + path + "'"), {
+          code: 'EPERM', syscall: 'unlink', path: String(path),
+        });
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+    const { withWriteOnceLock } = await import(${JSON.stringify(lockModule.href)});
+    try {
+      await withWriteOnceLock(process.cwd(), 'receipt.json', 'claim', ${JSON.stringify(owner)}, async () => 'released');
+      console.log(JSON.stringify({ status: 'released', tripped }));
+    } catch (error) {
+      console.log(JSON.stringify({ status: 'stopped', tripped, code: error.code, syscall: error.syscall }));
+    }
+  `;
+  const ran = runLockScript(root, script);
+  assert.equal(ran.status, 0, ran.stderr);
+  const output = JSON.parse(ran.stdout);
+  assert.equal(output.status, 'stopped');
+  assert.equal(output.tripped, true);
+  assert.equal(output.code, 'EPERM');
+});
+
 test('存活进程持锁时不抢占', async t => {
   const root = await withTemp(t, '写锁存活持有-');
   const owner = 'owner-' + process.pid + '-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';

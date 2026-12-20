@@ -63,8 +63,18 @@ async function removeEmpty(root: string, lock: string) {
 }
 
 async function removeOwner(root: string, lock: string, owner: string) {
-  try { await unlink(await canonicalLockPath(root, lock, lock + '/' + owner)); }
-  catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
+  // Windows 释放归属文件时，unlink 或确认该路径可能瞬时 EPERM；只在本锁归属上短重试。
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      await unlink(await canonicalLockPath(root, lock, lock + '/' + owner));
+      break;
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'ENOENT') break;
+      if (!windowsReleaseGap(code) || attempt === 7) throw error;
+      await setTimeout(25);
+    }
+  }
   await removeEmpty(root, lock);
 }
 
