@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -43,6 +44,7 @@ async function ragflow(t: TestContext) {
   const datasets = new Map<string, Map<string, Doc>>();
   const keys = new Map<string, Set<string>>([[maintainerKey, new Set(['*'])]]);
   let leak = false;
+  let holdRetrieval: (() => Promise<void>) | undefined;
   let next = 1;
   const allowed = (key: string | undefined, dataset: string) => {
     const token = key?.replace(/^Bearer /, '') ?? '';
@@ -95,6 +97,11 @@ async function ragflow(t: TestContext) {
       }
     }
     if (request.method === 'POST' && url.pathname === '/api/v1/retrieval') {
+      if (holdRetrieval) {
+        const hold = holdRetrieval;
+        holdRetrieval = undefined;
+        await hold();
+      }
       const requested = Array.isArray(body.dataset_ids) ? body.dataset_ids.map(String) : [];
       const documentIds = Array.isArray(body.document_ids) ? body.document_ids.map(String) : [];
       const own = (requested.length ? requested : [...datasets.keys()])
@@ -118,6 +125,7 @@ async function ragflow(t: TestContext) {
     endpoint: 'http://127.0.0.1:' + address.port,
     grant(key: string, dataset: string) { keys.set(key, new Set([dataset])); },
     setLeak(value: boolean) { leak = value; },
+    holdNextRetrieval(handler: () => Promise<void>) { holdRetrieval = handler; },
     remaining(dataset: string) {
       return [...(datasets.get(dataset)?.values() ?? [])].reduce((sum, doc) => sum + doc.chunks.length, 0);
     },
@@ -155,13 +163,18 @@ function warehouse(t: TestContext, endpoint: string, projectName: string, role: 
   });
   const original = read('.product-docs/selection-grants.json').grants[0];
   const { digest, items, records, ...binding } = original;
-  const grant = { ...binding, purpose: 'rag', digest, records, items: items.map((item: object) => ({ ...item, images: [] })) };
-  write('.product-docs/selection-grants.json', { grants: [original, grant] });
-  write('.product-docs/inputs/select.json', { ...binding, purpose: 'rag', targets: claims });
-  write('.product-docs/rag-distribution.json', {
-    version: 1, project: projectName, knowledge_digest: digest, endpoint, dataset,
-    items: claims.map(target => ({ target, title: titles[target], questions: [questions[target]] })),
-  });
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const authorize = (nextDigest = digest, nextItems = items, revision = binding.revision) => {
+    const grant = { ...binding, purpose: 'rag', revision, digest: nextDigest, records,
+      items: nextItems.map((item: object) => ({ ...item, images: [] })) };
+    write('.product-docs/selection-grants.json', { grants: [original, grant] });
+    write('.product-docs/inputs/select.json', { ...binding, purpose: 'rag', revision, targets: claims });
+    write('.product-docs/rag-distribution.json', {
+      version: 1, project: projectName, knowledge_digest: nextDigest, endpoint, dataset,
+      items: claims.map(target => ({ target, title: titles[target], questions: [questions[target]] })),
+    });
+  };
+  authorize();
   const publish = async () => {
     const exported = await cli(['rag', 'export']);
     assert.equal(exported.status, 'completed', JSON.stringify(exported));
@@ -169,7 +182,29 @@ function warehouse(t: TestContext, endpoint: string, projectName: string, role: 
     assert.equal(published.status, 'completed', JSON.stringify(published));
     return published as { receipt: string; directory: string };
   };
-  return { project, workspace: prepared.workspace as string, cli, publish, digest, role, projectName, dataset };
+  const republishText = async (target: string, text: string) => {
+    const current = await cli(['knowledge', 'read']);
+    const documents = current.documents.map((doc: { id: string; markdown: string }) => ({
+      id: doc.id, draft_path: null,
+      proposed: doc.id === items.find((item: { target: string }) => item.target === target).document ? text : doc.markdown,
+    }));
+    const submission = 'revise-' + target.slice(-4);
+    write('.product-docs/inputs/knowledge.json', {
+      schema_version: '2.0', project_id: current.project_id, base_digest: current.digest,
+      domains: current.domains ?? read('.product-docs/inputs/knowledge.json').domains,
+      inventory: current.inventory, records: current.records, submission_id: submission,
+      scopes: current.scopes, dependencies: current.dependencies ?? [], documents,
+    });
+    const submitted = await cli(['knowledge', 'submit']);
+    assert.equal(submitted.status, 'prepared', JSON.stringify(submitted));
+    const accepted = await cli(['knowledge', 'publish', submission]);
+    assert.ok(accepted.digest, JSON.stringify(accepted));
+    const nextItems = items.map((item: { target: string; document: string; sha256: string }) =>
+      item.target === target ? { ...item, sha256: sha(text) } : item);
+    authorize(accepted.digest, nextItems, accepted.revision);
+    return { digest: accepted.digest as string, revision: accepted.revision as number };
+  };
+  return { project, workspace: prepared.workspace as string, cli, publish, republishText, digest, role, projectName, dataset };
 }
 
 function policyFor(receipt: string, subject: string, permissionVersion = '1') {
@@ -181,6 +216,11 @@ function policyFor(receipt: string, subject: string, permissionVersion = '1') {
     language: manifest.language, product_version: manifest.product_version, knowledge_revision: indexed.knowledge_revision,
     releases: [{ seal: indexed.seal, manifest_digest: indexed.manifest_digest, dataset: indexed.dataset, document: indexed.document }],
   };
+}
+
+function withdrawnFor(receipt: string, subject: string, permissionVersion = '1') {
+  const current = policyFor(receipt, subject, permissionVersion);
+  return { ...current, releases: [], withdrawn: current.releases };
 }
 
 async function connect(t: TestContext, receipt: string, key: string, policyFile: string) {
@@ -321,13 +361,16 @@ test('撤权后旧连接、续页和旧引用立即失效，其他读者保持�
   const kept = await searchAll(mcpB, questions[claims[0]]);
   assert.match(texts(kept), /最多超收 8%/);
   assert.ok(remote.remaining('ds-a-clerk') > 0);
+  const emptyRead = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(emptyRead.code, 'RAG_CLEANUP_NOT_WITHDRAWN', texts(emptyRead));
+  writePolicy(policyA, withdrawnFor(receiptA, 'clerk-a', '8'));
   const pending = await clerkA.cli(['rag', 'status'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(pending.cleanup, 'pending', texts(pending));
   assert.equal(pending.access, 'revoked', texts(pending));
   assert.equal(pending.permission_version, '8');
   assert.doesNotMatch(texts(pending), /key-a-clerk|rg03-maintainer/);
   const crossed = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyB });
-  assert.equal(crossed.code, 'RAG_CLEANUP_TARGET_MISMATCH', texts(crossed));
+  assert.equal(crossed.code, 'RAG_CLEANUP_NOT_WITHDRAWN', texts(crossed));
   assert.ok(remote.remaining('ds-a-clerk') > 0);
   rmSync(policyA);
   const missing = await mcpA.call('ontowick_rag_search', { question: questions[claims[0]] });
@@ -338,7 +381,7 @@ test('撤权后旧连接、续页和旧引用立即失效，其他读者保持�
   const blockedCleanup = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(blockedCleanup.code, 'RAG_CLEANUP_UNCONFIRMED', texts(blockedCleanup));
   assert.ok(remote.remaining('ds-a-clerk') > 0);
-  writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '8'), releases: [] });
+  writePolicy(policyA, withdrawnFor(receiptA, 'clerk-a', '8'));
   remote.addUnmanaged('ds-a-clerk', '独立文档分块');
   const cleaned = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
   assert.equal(cleaned.remaining, 0, texts(cleaned));
@@ -375,4 +418,76 @@ test('省略宿主授权或冒用其他库凭据时不能启动或读到资料',
   const crossed = await connect(t, receiptA, 'key-b-clerk', policyA);
   const leaked = await crossed.call('ontowick_rag_search', { question: questions[claims[0]] });
   assert.doesNotMatch(texts(leaked), /最多超收 5%|最多超收 8%/);
+});
+
+test('清理只接受与当前回执精确匹配的明确撤回', { timeout: 180000 }, async t => {
+  const remote = await ragflow(t);
+  const clerkA = warehouse(t, remote.endpoint, 'warehouse-a', '仓管员', '5', 'ds-a-clerk');
+  const clerkOther = warehouse(t, remote.endpoint, 'warehouse-a', '仓管员', '5', 'ds-a-other');
+  remote.grant('key-a-clerk', 'ds-a-clerk');
+  remote.grant('key-a-other', 'ds-a-other');
+  const publishedA = await clerkA.publish();
+  const publishedOther = await clerkOther.publish();
+  const receiptA = join(clerkA.project, publishedA.receipt);
+  const receiptOther = join(clerkOther.project, publishedOther.receipt);
+  const policyA = join(clerkA.workspace, 'policy.json');
+  writePolicy(policyA, policyFor(receiptA, 'clerk-a'));
+  const allowed = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(allowed.code, 'RAG_CLEANUP_STILL_AUTHORIZED', texts(allowed));
+  writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '2'), withdrawn: policyFor(receiptA, 'clerk-a', '2').releases });
+  const stillAllowed = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(stillAllowed.code, 'RAG_CLEANUP_STILL_AUTHORIZED', texts(stillAllowed));
+  writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '2'), releases: [] });
+  const empty = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(empty.code, 'RAG_CLEANUP_NOT_WITHDRAWN', texts(empty));
+  writePolicy(policyA, { ...withdrawnFor(receiptA, 'clerk-a', '2'), withdrawn: withdrawnFor(receiptOther, 'clerk-a', '2').withdrawn });
+  const otherDataset = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(otherDataset.code, 'RAG_CLEANUP_NOT_WITHDRAWN', texts(otherDataset));
+  const oldWithdrawn = withdrawnFor(receiptA, 'clerk-a', '2');
+  const revised = '<!-- product-docs:begin body -->\n普通仓允许超收时，按订单累计数量验收，最多超收 6%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  const next = await clerkA.republishText(claims[0], revised);
+  assert.equal(next.revision, 2);
+  const republished = await clerkA.publish();
+  const receiptNext = join(clerkA.project, republished.receipt);
+  writePolicy(policyA, oldWithdrawn);
+  const later = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(later.code, 'RAG_CLEANUP_NOT_WITHDRAWN', texts(later));
+  assert.ok(remote.remaining('ds-a-clerk') > 0);
+  writePolicy(policyA, withdrawnFor(receiptNext, 'clerk-a', '3'));
+  const cleaned = await clerkA.cli(['rag', 'cleanup', '--yes'], { ONTOWICK_QUERY_POLICY_FILE: policyA });
+  assert.equal(cleaned.remaining, 0, texts(cleaned));
+  assert.ok(remote.remaining('ds-a-other') > 0);
+});
+
+test('检索期间授权变化时丢弃本次内容，合法读者保持正常', { timeout: 120000 }, async t => {
+  const remote = await ragflow(t);
+  const clerkA = warehouse(t, remote.endpoint, 'warehouse-a', '仓管员', '5', 'ds-a-clerk');
+  const clerkB = warehouse(t, remote.endpoint, 'warehouse-b', '仓管员', '8', 'ds-b-clerk');
+  remote.grant('key-a-clerk', 'ds-a-clerk');
+  remote.grant('key-b-clerk', 'ds-b-clerk');
+  const publishedA = await clerkA.publish();
+  const publishedB = await clerkB.publish();
+  const receiptA = join(clerkA.project, publishedA.receipt);
+  const receiptB = join(clerkB.project, publishedB.receipt);
+  const policyA = join(clerkA.workspace, 'policy.json');
+  const policyB = join(clerkB.workspace, 'policy.json');
+  writePolicy(policyA, policyFor(receiptA, 'clerk-a', '4'));
+  writePolicy(policyB, policyFor(receiptB, 'clerk-b', '3'));
+  const mcpA = await connect(t, receiptA, 'key-a-clerk', policyA);
+  const mcpB = await connect(t, receiptB, 'key-b-clerk', policyB);
+  let resume: (() => void) | undefined;
+  let started: (() => void) | undefined;
+  const began = new Promise<void>(resolve => { started = resolve; });
+  remote.holdNextRetrieval(async () => {
+    started!();
+    await new Promise<void>(resolve => { resume = resolve; });
+  });
+  const pending = mcpA.call('ontowick_rag_search', { question: questions[claims[0]] });
+  await began;
+  writePolicy(policyA, { ...policyFor(receiptA, 'clerk-a', '5'), releases: [] });
+  resume!();
+  const discarded = await pending;
+  assert.doesNotMatch(texts(discarded), /最多超收 5%/);
+  const kept = await searchAll(mcpB, questions[claims[0]]);
+  assert.match(texts(kept), /最多超收 8%/);
 });

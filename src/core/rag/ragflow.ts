@@ -462,19 +462,22 @@ async function remainingManaged(root: string, config: Backend) {
 }
 
 async function cleanupDecision(root: string, current: SyncState | undefined, release: Awaited<ReturnType<typeof readCurrentRelease>> | undefined) {
-  const { ragPolicyConfigured, readRagReaderPolicy, policyAllowsRelease, policyBindsTarget } = await import('./reader-policy.ts');
+  const { ragPolicyConfigured, readRagReaderPolicy, policyAllowsRelease, policyWithdrawsRelease } = await import('./reader-policy.ts');
   if (!current || !release) return { state: 'unconfirmed' as const, permission_version: null as string | null };
   if (!ragPolicyConfigured()) return { state: 'unconfirmed' as const, permission_version: null as string | null };
   try {
     const policy = await readRagReaderPolicy(root);
-    if (!policyBindsTarget(policy, release.manifest, { dataset: current.dataset, document: current.document })) {
-      return { state: 'mismatch' as const, permission_version: policy.permissionVersion };
-    }
-    if (policyAllowsRelease(policy, release.manifest, {
+    const indexed = {
       seal: current.seal, manifest_digest: current.manifest_digest, dataset: current.dataset,
       document: current.document, knowledge_revision: current.knowledge_revision,
-    })) return { state: 'authorized' as const, permission_version: policy.permissionVersion };
-    return { state: 'revoked' as const, permission_version: policy.permissionVersion };
+    };
+    if (policyAllowsRelease(policy, release.manifest, indexed)) {
+      return { state: 'authorized' as const, permission_version: policy.permissionVersion };
+    }
+    if (policyWithdrawsRelease(policy, release.manifest, indexed)) {
+      return { state: 'revoked' as const, permission_version: policy.permissionVersion };
+    }
+    return { state: 'mismatch' as const, permission_version: policy.permissionVersion };
   } catch {
     return { state: 'unconfirmed' as const, permission_version: null as string | null };
   }
@@ -503,7 +506,7 @@ export async function cleanupRag(root: string) {
       const permission = await cleanupDecision(root, current, release);
       if (permission.state === 'authorized') return blocked('RAG_CLEANUP_STILL_AUTHORIZED');
       if (permission.state === 'unconfirmed') return blocked('RAG_CLEANUP_UNCONFIRMED');
-      if (permission.state === 'mismatch') return blocked('RAG_CLEANUP_TARGET_MISMATCH');
+      if (permission.state === 'mismatch') return blocked('RAG_CLEANUP_NOT_WITHDRAWN');
       if (current && remaining.length) {
         const document = await documentById(config, current.document);
         if (document) {

@@ -137,8 +137,10 @@ export async function ragReader(path: string) {
         args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 800)) {
       throw new Error('请提供一个查询问题');
     }
+    const started = await authorize(path, initial, subject);
+    const found = await retrieveRag(started.current.indexed, started.current.entries, args.question, retrieveBudget);
     const { policy, current } = await authorize(path, initial, subject);
-    const found = await retrieveRag(current.indexed, current.entries, args.question, retrieveBudget);
+    if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
     const allowed = new Map(current.entries.map(entry => [entry.reference, entry]));
     const items = found.flatMap(hit => {
       const entry = allowed.get(hit.reference);
@@ -154,7 +156,9 @@ export async function ragReader(path: string) {
   const reference = async (args: unknown) => {
     if (!object(args) || Object.keys(args).length !== 1 || typeof args.reference !== 'string' ||
         !/^manual\.md#rule-[a-f0-9]{32}$/.test(args.reference)) throw new Error('请提供当前手册引用');
+    const started = await authorize(path, initial, subject);
     const { policy, current } = await authorize(path, initial, subject);
+    if (policy.permissionVersion !== started.policy.permissionVersion || current.seal !== started.current.seal) denied();
     const entry = current.entries.find(item => item.reference === args.reference);
     if (!entry) {
       const data = { status: 'unknown', knowledge_revision: current.indexed.knowledge_revision,
