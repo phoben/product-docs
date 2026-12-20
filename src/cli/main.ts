@@ -93,7 +93,7 @@ export async function run(args: string[]) {
       '流程判断：flows [名称或编号] --operation 场景JSON。',
       '来源影响：locate <来源位置> --impact-from <固定来源任务编号>。',
       '授权选集：select [export] | media <素材编号>，请求和授权格式见 docs/授权知识选集.md。',
-      '知识分发：rag export | rag publish | rag status | rag cleanup --yes，使用已获准的选集和本机 RAGFlow，支持增量同步、明确撤回、断网补发和撤权后的索引清理回读。',
+      '知识分发：rag export | rag publish | rag deploy | rag status | rag cleanup --yes，使用已获准的选集和本机 RAGFlow，支持增量同步、明确撤回、断网补发、按可信部署切换和撤权后的索引清理回读。',
       '用途与续查：--purpose development|delivery [--role 角色] [--max-tokens 预算] [--cursor 游标]。',
       '回放：knowledge replay <结论编号> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
       '阶段回放：knowledge replay <动作编号或名称> <阶段> [--valid-at 业务时点] [--known-at 记录时点] [--conditions 条件JSON]',
@@ -302,16 +302,19 @@ export async function run(args: string[]) {
           result = await cleanupRag(root);
           break;
         }
-        if (rest.length !== 1 || !['export', 'publish', 'status'].includes(rest[0])) {
-          throw new Error('请使用 rag export | rag publish | rag status | rag cleanup --yes');
+        if (rest.length !== 1 || !['export', 'publish', 'deploy', 'status'].includes(rest[0])) {
+          throw new Error('请使用 rag export | rag publish | rag deploy | rag status | rag cleanup --yes');
         }
-        if (used.has('--yes')) throw new Error('rag export、publish 和 status 不接受 --yes');
+        if (used.has('--yes')) throw new Error('rag export、publish、deploy 和 status 不接受 --yes');
         if (rest[0] === 'export') {
           const { exportRag } = await import('../core/rag/distribution.ts');
           result = await exportRag(root);
         } else if (rest[0] === 'status') {
           const { ragStatus } = await import('../core/rag/ragflow.ts');
           result = await ragStatus(root);
+        } else if (rest[0] === 'deploy') {
+          const { deployRag } = await import('../core/rag/deployment.ts');
+          result = await deployRag(root);
         } else {
           const { publishRag } = await import('../core/rag/ragflow.ts');
           result = await publishRag(root);
