@@ -2,20 +2,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  assertFreezeMatch, catalog, freezeDigest, freezeRecord, holdoutQuestions, indexQuestions,
+  assertFreezeMatch, catalog, holdoutQuestions, indexQuestions,
   loadHoldout, overlap, publicQuestions, readFreeze, root, writeJson,
 } from './lib.mjs';
 
 const data = catalog();
 const holdout = loadHoldout();
-const output = process.argv[2] ?? join(root, 'fixtures/rg-06/freeze.json');
+const output = process.argv[2];
+const frozen = readFreeze();
 
 if (!holdout) {
-  const frozen = readFreeze();
-  if (frozen.digest !== freezeDigest || frozen.holdout_count !== 13) {
-    console.error(JSON.stringify({ status: 'blocked', code: 'FREEZE_MISMATCH' }));
-    process.exit(1);
-  }
+
   console.log(JSON.stringify({
     status: 'frozen', digest: frozen.digest, holdout_count: frozen.holdout_count,
     frozen_at: frozen.frozen_at ?? 'unknown', recomputed: false,
@@ -42,10 +39,9 @@ if (new Set(questions).size !== questions.length) {
   process.exit(1);
 }
 
-const record = freezeRecord(holdout);
-assertFreezeMatch(holdout, readFreeze());
-writeJson(output, { ...record, frozen_at: 'unknown' });
+const record = assertFreezeMatch(holdout, frozen);
+if (output) writeJson(output, frozen);
 console.log(JSON.stringify({
   status: 'frozen', digest: record.digest, holdout_count: record.holdout_count,
-  frozen_at: 'unknown', recomputed: true, output,
+  frozen_at: frozen.frozen_at ?? 'unknown', recomputed: true, ...(output ? { output } : {}),
 }));

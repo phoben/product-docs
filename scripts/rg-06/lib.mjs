@@ -81,13 +81,20 @@ export function freezeRecord(holdout) {
   };
 }
 
-export function readFreeze() {
-  return readJson(freezePath);
+export function readFreeze(file = process.env.RG06_FREEZE_FILE) {
+  if (file && (!isAbsolute(file) || !outsideRoot(file))) throw new Error('复验冻结文件须为项目外绝对路径');
+  const frozen = readJson(file || freezePath);
+  if (frozen?.version !== 1 || frozen.baseline !== baseline || !Array.isArray(frozen.questions)
+      || frozen.holdout_count !== 13 || frozen.questions.length !== frozen.holdout_count
+      || frozen.digest !== sha(JSON.stringify(frozen.questions)) || (!file && frozen.digest !== freezeDigest)) {
+    throw new Error('冻结记录结构或摘要不一致');
+  }
+  return frozen;
 }
 
 export function assertFreezeMatch(holdout, frozen = readFreeze()) {
   const record = freezeRecord(holdout);
-  if (record.digest !== freezeDigest || frozen.digest !== freezeDigest) {
+  if (record.digest !== frozen.digest) {
     throw new Error('留出题摘要与固定冻结摘要不一致');
   }
   if (record.questions.length !== frozen.questions.length) throw new Error('留出题数量已变化');
@@ -109,7 +116,7 @@ export function readIndexDigest(file = join(root, 'build/rg-06/index-summary.jso
 export function validateSeal(seal, frozen = readFreeze(), indexDigest = readIndexDigest()) {
   if (!seal || seal.version !== 1 || seal.status !== 'sealed') throw new Error('独立评审封存结构无效');
   if (seal.baseline !== baseline || seal.baseline !== frozen.baseline) throw new Error('封存业务基线不一致');
-  if (seal.freeze_digest !== frozen.digest || seal.freeze_digest !== freezeDigest) throw new Error('封存问题摘要不一致');
+  if (seal.freeze_digest !== frozen.digest) throw new Error('封存问题摘要不一致');
   if (!Array.isArray(seal.question_digests) || seal.question_digests.length !== frozen.questions.length
       || seal.question_digests.some((item, index) => item !== frozen.questions[index].question_sha256)) {
     throw new Error('封存逐题摘要不一致');
