@@ -1,13 +1,13 @@
 // 零模型检索预检。默认只跑公开回归题；留出题须先有独立评审封存和项目外明文。
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { credentials } from './backend.mjs';
 import {
   assertFreezeMatch, assertHandbookAuth, catalog, classifyAccess, desensitizeReceipt, handbookHits,
-  loadHoldout, mergeReaderPages, outsideRoot, readFreeze, readJson, root, sha, usageUnknown,
+  loadHoldout, mergeReaderPages, outsideRoot, readFreeze, readIndexDigest, readJson, root, sha, usageUnknown,
   validateSeal, writeJson,
 } from './lib.mjs';
 import { retrieve, retrieveDetailed } from './ragflow.mjs';
@@ -31,7 +31,10 @@ function questions() {
   if (mode === 'holdout') {
     const sealFile = process.env.RG06_REVIEW_SEAL;
     if (!sealFile || !existsSync(sealFile)) throw new Error('留出题检索前须完成独立评审封存');
-    validateSeal(readJson(sealFile), freeze);
+    if (!outsideRoot(sealFile)) throw new Error('独立评审封存须放在项目外');
+    const indexDigest = readIndexDigest(join(dirname(sitesFile), 'index-summary.json'));
+    if (!indexDigest) throw new Error('无法读取封存索引摘要');
+    validateSeal(readJson(sealFile), freeze, indexDigest);
     const holdout = loadHoldout();
     if (!holdout) throw new Error('留出题检索须设置项目外 RG06_HOLDOUT_FILE');
     assertFreezeMatch(holdout, freeze);
@@ -81,7 +84,9 @@ async function searchHandbook(site, question) {
     latency_kind: 'request',
     request_ms: result.latency_ms,
     latency_ms: result.latency_ms,
-    evidence: result.chunks.slice(0, 5).map(chunk => String(chunk.content ?? chunk.text ?? '')),
+    evidence: result.chunks.slice(0, 5).map((chunk, index) => ({
+      ...top5[index], text: String(chunk.content ?? chunk.text ?? ''),
+    })),
   };
 }
 
@@ -128,6 +133,7 @@ async function searchEntries(site, question) {
   try {
     const pages = [];
     let payload = {};
+    let firstPayload;
     let cursor;
     let stop_reason = null;
     let pageCount = 0;
@@ -139,6 +145,7 @@ async function searchEntries(site, question) {
         break;
       }
       payload = reply.result?.structuredContent ?? {};
+      firstPayload ??= payload;
       const items = Array.isArray(payload.items) ? payload.items : [];
       pages.push(items);
       if (payload.status === 'clarify') {
@@ -163,8 +170,8 @@ async function searchEntries(site, question) {
     }));
     const query_ms = Date.now() - queryStarted;
     return {
-      status: payload.status ?? 'unknown',
-      clarify: payload.status === 'clarify',
+      status: stop_reason === 'mcp_error' ? 'error' : firstPayload?.status ?? 'unknown',
+      clarify: firstPayload?.status === 'clarify',
       items: collected.length,
       top5,
       top5_count: top5.length,
@@ -173,8 +180,12 @@ async function searchEntries(site, question) {
       stop_reason,
       latency_kind: 'session',
       query_ms,
-      check: Array.isArray(payload.check) ? payload.check.length : 0,
-      evidence: collected.slice(0, 5),
+      check: Array.isArray(firstPayload?.check) ? firstPayload.check.length : 0,
+      evidence: {
+        items: collected.slice(0, 5),
+        ...(firstPayload?.clarify ? { clarify: firstPayload.clarify } : {}),
+        ...(Array.isArray(firstPayload?.check) ? { checks: firstPayload.check } : {}),
+      },
     };
   } finally {
     await mcp.close();
@@ -242,12 +253,16 @@ for (const item of questions()) {
     record.a = record.cross.a;
     record.b = record.cross.b_mcp;
   } else {
-    const sessionStarted = Date.now();
     const handbook = await searchHandbook(site, item.question);
+    const sessionStarted = Date.now();
     const entries = await searchEntries(site, item.question);
     entries.session_ms = Date.now() - sessionStarted;
     entries.latency_ms = entries.session_ms;
-    saveEvidence(item.id, { id: item.id, question_sha256: record.question_sha256, a: handbook.evidence, b: entries.evidence });
+    saveEvidence(item.id, {
+      id: item.id, question_sha256: record.question_sha256,
+      a: { status: handbook.status, items: handbook.evidence },
+      b: { status: entries.status, ...entries.evidence },
+    });
     record.a = { ...handbook };
     record.b = { ...entries };
     delete record.a.evidence;
