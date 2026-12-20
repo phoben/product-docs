@@ -231,6 +231,11 @@ test('定量条件与固定样例不一致时保持待核并保留适用通则',
   assert.match(JSON.stringify(mismatch.items), /非零物料比例优先|零比例才用全局上限|缺少实时配置/);
   assert.doesNotMatch(JSON.stringify(mismatch), /134\.413 件不能通过|134\.412 件可以通过|订购 128 件且物料超收 5%/);
   assert.equal(mismatch.conclusion, undefined);
+  assert.ok((mismatch.excluded_examples ?? []).length > 0, JSON.stringify(mismatch));
+  assert.ok((mismatch.excluded_examples ?? []).every(item =>
+    item.reference === 'manual.md#rule-22222222222222222222222222222222' &&
+    item.unmatched_conditions.includes('128件') &&
+    Object.keys(item).sort().join() === 'reference,unmatched_conditions'), JSON.stringify(mismatch));
 
   const alt = await planRagAnswer(procurement, publicQuestions.qtyAlt, new Set(), retrieveBuy);
   assert.equal(alt.status, 'pending', JSON.stringify(alt));
@@ -246,6 +251,8 @@ test('定量条件与固定样例不一致时保持待核并保留适用通则',
   assert.equal(rule.status, 'completed', JSON.stringify(rule));
   assert.match(JSON.stringify(rule), /优先/);
   assert.doesNotMatch(JSON.stringify(rule), /134\.413 件不能通过/);
+  assert.equal(rule.excluded_examples, undefined, JSON.stringify(rule));
+  assert.equal(exact.excluded_examples, undefined, JSON.stringify(exact));
 });
 
 test('只读能力问法、已审操作线索和数量决策用公开正反例收口', async () => {
@@ -384,8 +391,19 @@ test('排除说明只出现在定量待核，且不把无关或门槛不合的�
   ];
   const mismatch = await planRagAnswer(noisy, publicQuestions.qtyMismatch, new Set(), retrieveNoisy);
   assert.equal(mismatch.status, 'pending', JSON.stringify(mismatch));
+  assert.ok((mismatch.check ?? []).length > 0, JSON.stringify(mismatch));
+  assert.ok((mismatch.excluded_examples ?? []).some(item =>
+    item.reference === 'manual.md#rule-22222222222222222222222222222222'), JSON.stringify(mismatch));
   assert.ok((mismatch.excluded_examples ?? []).every(item => item.reference !== unrelated.reference), JSON.stringify(mismatch));
-  assert.equal(mismatch.excluded_examples === undefined || mismatch.excluded_examples.length <= 2, true);
+  assert.ok((mismatch.excluded_examples ?? []).length <= 2, JSON.stringify(mismatch));
+
+  const unclear = await planRagAnswer(warehouse, publicQuestions.unclear, new Set(), retrieve);
+  assert.equal(unclear.status, 'clarify', JSON.stringify(unclear));
+  assert.equal(unclear.excluded_examples, undefined, JSON.stringify(unclear));
+
+  const unknown = await planRagAnswer(procurement, publicQuestions.qtyMismatch, new Set(), async () => []);
+  assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+  assert.equal(unknown.excluded_examples, undefined, JSON.stringify(unknown));
 
   const gatedGuide = procurement.map(entry => entry.id.endsWith('4'.repeat(32))
     ? { ...entry, applies: ['128件'] } : entry);
