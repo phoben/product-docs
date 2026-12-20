@@ -290,6 +290,7 @@ test('正式发布后可按范围对账，重复恢复不产生副本', { timeou
   assert.equal(released.report.pending, 0);
   assert.equal(released.report.confirmed, true);
   assert.ok(released.report.elapsed_ms >= 0);
+  assert.ok(Number.isFinite(released.report.release_to_query_ms) && released.report.release_to_query_ms >= 0);
   assert.equal(released.report.scope, 'receiving');
   const posted = remote.posted.length;
   await handleLifecycleEvent(f.project, {
@@ -333,6 +334,14 @@ test('同一合成库完成升级、撤权和失败恢复，未确认时不扩�
   assert.match(upgraded.items.map((item: { text: string }) => item.text).join('\n'), /最多超收 8%/);
   const receipt = receiptPath(f.project, recovered);
   const policy = readerPolicy(receipt, []);
+  const revoked = await f.cli(['rag', 'status'], { ONTOWICK_QUERY_POLICY_FILE: policy });
+  assert.equal(revoked.report.queryable, 0, JSON.stringify(revoked));
+  const exportsDir = '.product-docs/exports';
+  const reportName = readdirSync(join(f.project, exportsDir)).find(name => name.startsWith('rag-report-'));
+  assert.ok(reportName);
+  const persisted = f.read(exportsDir + '/' + reportName);
+  assert.equal(persisted.queryable, 0);
+  assert.equal(persisted.confirmed, false);
   const denied = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
     const child = spawn(process.execPath, [entry, 'mcp', '--rag-release', receipt], {
       env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey, ONTOWICK_QUERY_POLICY_FILE: policy, ONTOWICK_MCP_POLICY: undefined },

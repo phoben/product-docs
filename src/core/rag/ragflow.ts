@@ -15,7 +15,7 @@ type ItemReceipt = { id: string; send: 'skipped' | 'sent' | 'withdrawn' | 'pause
 type SyncState = {
   endpoint: string; dataset: string; document: string; receipt: string; directory: string;
   seal: string; manifest_digest: string; knowledge_revision: number; started_at: string;
-  items: ItemReceipt[];
+  confirmed_at?: string; items: ItemReceipt[];
 };
 type Ledger = {
   endpoint: string; dataset: string; document: string; manifest_digest: string; started_at: string; sent: string[];
@@ -121,7 +121,7 @@ function isSyncState(value: unknown, config: Backend): value is SyncState {
     backendId(value.document) && typeof value.receipt === 'string' && typeof value.directory === 'string' &&
     typeof value.seal === 'string' && typeof value.manifest_digest === 'string' &&
     Number.isSafeInteger(value.knowledge_revision) && typeof value.started_at === 'string' &&
-    Array.isArray(value.items);
+    (value.confirmed_at === undefined || typeof value.confirmed_at === 'string') && Array.isArray(value.items);
 }
 
 async function readSync(root: string, config: Backend): Promise<SyncState | undefined> {
@@ -253,7 +253,14 @@ async function withdrawOtherManaged(config: Backend, keep: Document, managed: Ma
   }
 }
 
-export async function publishRag(root: string, expected?: { seal: string; manifest_digest: string }) {
+type FormalPublication = {
+  seal: string;
+  manifest_digest: string;
+  prepare: (directory: string) => Promise<boolean>;
+  confirm: (directory: string, receipt: string) => Promise<void>;
+};
+
+export async function publishRag(root: string, expected?: FormalPublication) {
   if (await distributionPaused(root)) return blocked('RAG_DISTRIBUTION_PAUSED');
   const preview = await prepareRelease(root);
   if (preview.status !== 'ready') return preview;
@@ -273,6 +280,7 @@ export async function publishRag(root: string, expected?: { seal: string; manife
       const { config } = release;
       const directory = await saveRelease(root, release);
       await sameRelease(root, release);
+      if (expected && !await expected.prepare(directory)) return blocked('RAG_RELEASE_MANIFEST_CHANGED');
       const previous = await readSync(root, config);
       const ledger = await readLedger(root, config);
       const managed = await readManagedReceipts(root, config);
@@ -404,17 +412,20 @@ export async function publishRag(root: string, expected?: { seal: string; manife
           await writeJsonOnce(root, receiptPath, indexed, () => sameRelease(root, release));
           const saved = await readOptional(root, receiptPath);
           if (!saved || digest(JSON.parse(saved)) !== digest(indexed)) return blocked('RAGFLOW_RECEIPT_MISMATCH');
+          const confirmedAt = previous?.seal === indexed.seal && previous.confirmed_at
+            ? previous.confirmed_at : new Date().toISOString();
           const state: SyncState = { endpoint: config.endpoint, dataset: config.dataset, document: doc.id, receipt: receiptPath,
             directory, seal: indexed.seal, manifest_digest: indexed.manifest_digest,
-            knowledge_revision: indexed.knowledge_revision, started_at: started, items };
+            knowledge_revision: indexed.knowledge_revision, started_at: started, confirmed_at: confirmedAt, items };
           await sameRelease(root, release);
           const latest = await readSync(root, config);
           if (latest && latest.seal !== state.seal && latest.knowledge_revision > state.knowledge_revision) {
             return blocked('RAGFLOW_NOT_CONFIRMED');
           }
           await writeSync(root, currentPointerPath(config), state);
-          await writeSync(root, directory + '/ragflow-' + destKey(config) + '-items.json', { items, confirmed_at: new Date().toISOString() });
+          await writeSync(root, directory + '/ragflow-' + destKey(config) + '-items.json', { items, confirmed_at: confirmedAt });
           await persistLedger();
+          if (expected) await expected.confirm(directory, receiptPath);
           return { status: release.manifest.partial ? 'partial' : 'completed', directory, receipt: receiptPath,
             items: release.entries.length, knowledge_revision: indexed.knowledge_revision, targets: items };
         }
@@ -517,6 +528,10 @@ export async function inspectCurrentRelease(root: string) {
         receipt.document !== current.document || receipt.knowledge_revision !== current.knowledge_revision) {
       return blocked('RAGFLOW_RECEIPT_MISMATCH');
     }
+    const { ragPolicyConfigured } = await import('./reader-policy.ts');
+    if (ragPolicyConfigured() && (await cleanupDecision(root, current, loaded)).state !== 'authorized') {
+      return blocked('RAG_QUERY_UNAUTHORIZED');
+    }
     const entriesText = await readOptional(root, current.directory + '/entries.jsonl');
     if (entriesText === undefined) return blocked('RAGFLOW_NOT_CONFIRMED');
     const entries = entriesText.trim() ? entriesText.trimEnd().split('\n').map(row => JSON.parse(row) as Entry) : [];
@@ -541,9 +556,18 @@ export async function inspectCurrentRelease(root: string) {
     const planned = Array.isArray(loaded.manifest.withdrawn)
       ? loaded.manifest.withdrawn.filter((id): id is string => typeof id === 'string') : [];
     const leftover = new Set(chunks.map(chunk => chunkRuleId(chunk.content)));
-    for (const other of await listDocuments(config)) {
-      if (other.id === document.id) continue;
-      for (const chunk of await listChunks(config, other)) leftover.add(chunkRuleId(chunk.content));
+    if (planned.length) {
+      const managed = await readManagedReceipts(root, config);
+      const otherDocuments = new Map(managed.map(item => [item.document.id, item.document]));
+      otherDocuments.delete(document.id);
+      for (const other of otherDocuments.values()) {
+        for (const chunk of await listChunks(config, other)) leftover.add(chunkRuleId(chunk.content));
+      }
+    }
+    const latest = await readSync(root, config);
+    if (latest?.seal !== current.seal || latest.receipt !== current.receipt) return blocked('RAGFLOW_NOT_CONFIRMED');
+    if (ragPolicyConfigured() && (await cleanupDecision(root, current, loaded)).state !== 'authorized') {
+      return blocked('RAG_QUERY_UNAUTHORIZED');
     }
     const withdrawnConfirmed = planned.filter(id => !leftover.has(id));
     return {
@@ -551,6 +575,7 @@ export async function inspectCurrentRelease(root: string) {
       project: typeof loaded.manifest.project === 'string' ? loaded.manifest.project : '',
       seal: current.seal, manifest_digest: current.manifest_digest,
       knowledge_revision: current.knowledge_revision, items, withdrawnConfirmed,
+      started_at: current.started_at, confirmed_at: current.confirmed_at,
       withdrawnPending: planned.filter(id => leftover.has(id)),
     };
   } catch {
