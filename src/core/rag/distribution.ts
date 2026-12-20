@@ -14,12 +14,127 @@ const safeMetadata = (value: unknown): value is string => typeof value === 'stri
   value.trim() === value && value.length > 0 && !/[\x00-\x1f<>\[\]#\\/]/.test(value);
 const sha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
 
-type ApprovedItem = { target: string; title: string; questions: string[] };
+const itemKeys = ['target', 'title', 'questions', 'conclusion', 'conditions', 'next_action', 'entry', 'aliases',
+  'conflicts_with', 'relations', 'live_checks', 'applies', 'permission'] as const;
+const listField = (value: unknown, ids = false) => value === undefined || Array.isArray(value) && value.length <= 8 &&
+  value.every(item => ids ? identifier(item) : safeMetadata(item)) && new Set(value).size === value.length;
+
+export type ApprovedItem = {
+  target: string; title: string; questions: string[];
+  conclusion?: string; conditions?: string[]; next_action?: string; entry?: string; aliases?: string[];
+  conflicts_with?: string[]; relations?: string[]; live_checks?: string[]; applies?: string[];
+  permission?: 'read' | 'submit';
+};
 type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[]; withdrawn: string[] };
 
 function validItem(value: unknown): value is ApprovedItem {
-  return object(value) && Object.keys(value).length === 3 && identifier(value.target) && safeMetadata(value.title) &&
-    Array.isArray(value.questions) && value.questions.length <= 8 && value.questions.every(safeMetadata);
+  if (!object(value) || Object.keys(value).some(key => !itemKeys.includes(key as typeof itemKeys[number])) ||
+      !identifier(value.target) || !safeMetadata(value.title) ||
+      !Array.isArray(value.questions) || value.questions.length > 8 || !value.questions.every(safeMetadata)) return false;
+  if (value.conclusion !== undefined && !safeMetadata(value.conclusion)) return false;
+  if (value.next_action !== undefined && !safeMetadata(value.next_action)) return false;
+  if (value.entry !== undefined && !safeMetadata(value.entry)) return false;
+  if (value.permission !== undefined && value.permission !== 'read' && value.permission !== 'submit') return false;
+  return listField(value.conditions) && listField(value.aliases) && listField(value.conflicts_with) &&
+    listField(value.relations, true) && listField(value.live_checks) && listField(value.applies);
+}
+
+export function reviewedFields(item: ApprovedItem) {
+  return {
+    ...(item.conclusion ? { conclusion: item.conclusion } : {}),
+    ...(item.conditions ? { conditions: item.conditions } : {}),
+    ...(item.next_action ? { next_action: item.next_action } : {}),
+    ...(item.entry ? { entry: item.entry } : {}),
+    ...(item.aliases ? { aliases: item.aliases } : {}),
+    ...(item.conflicts_with ? { conflicts_with: item.conflicts_with } : {}),
+    ...(item.relations ? { relations: item.relations } : {}),
+    ...(item.live_checks ? { live_checks: item.live_checks } : {}),
+    ...(item.applies ? { applies: item.applies } : {}),
+    ...(item.permission ? { permission: item.permission } : {}),
+  };
+}
+
+export function entryDigest(entry: { title: string; questions: string[]; text: string } & Partial<ApprovedItem>) {
+  return digest({ title: entry.title, questions: entry.questions, text: entry.text, ...reviewedFields(entry as ApprovedItem) });
+}
+
+export function normalizeGate(text: string) {
+  return text.replace(/\s+/g, '').replace(/％/g, '%');
+}
+
+export function tokenPresent(text: string, token: string) {
+  const hay = normalizeGate(text);
+  const needle = normalizeGate(token);
+  if (!needle) return false;
+  let from = 0;
+  while (from <= hay.length) {
+    const index = hay.indexOf(needle, from);
+    if (index < 0) return false;
+    const before = index > 0 ? hay[index - 1] : '';
+    const after = hay[index + needle.length] ?? '';
+    const startOk = !/^\d/.test(needle) || !/[\d.]/.test(before);
+    const endOk = !/(\d|%)$/.test(needle) || !/\d/.test(after);
+    if (startOk && endOk) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
+function percentPhrase(token: string) {
+  const needle = normalizeGate(token);
+  const match = needle.match(/^(.*\D)(\d+(?:\.\d+)?%)$/);
+  return match ? { subject: match[1], percent: match[2] } : undefined;
+}
+
+function nearestSubject(window: string, subjects: string[]) {
+  let found = '';
+  let at = -1;
+  for (const subject of subjects) {
+    const index = window.lastIndexOf(subject);
+    if (index > at || index === at && subject.length > found.length) {
+      found = subject;
+      at = index;
+    }
+  }
+  return found;
+}
+
+function boundPercentPresent(hay: string, subject: string, percent: string, subjects: string[]) {
+  let from = 0;
+  while (from <= hay.length) {
+    const index = hay.indexOf(percent, from);
+    if (index < 0) return false;
+    const before = index > 0 ? hay[index - 1] : '';
+    const after = hay[index + percent.length] ?? '';
+    const startOk = !/[\d.]/.test(before);
+    const endOk = !/\d/.test(after);
+    if (startOk && endOk) {
+      const prefix = hay.slice(0, index);
+      const lastPercent = [...prefix.matchAll(/\d+(?:\.\d+)?%/g)].at(-1);
+      const window = prefix.slice(lastPercent ? lastPercent.index! + lastPercent[0].length : 0);
+      if (!/不是$/.test(window) && nearestSubject(window, subjects) === subject) return true;
+    }
+    from = index + 1;
+  }
+  return false;
+}
+
+export function appliesMatch(question: string, item: Pick<ApprovedItem, 'applies'>) {
+  const tokens = item.applies ?? [];
+  if (!tokens.length) return true;
+  const subjects = tokens.map(percentPhrase).flatMap(phrase => phrase ? [phrase.subject] : []);
+  return tokens.every(token => {
+    const phrase = percentPhrase(token);
+    return phrase ? boundPercentPresent(normalizeGate(question), phrase.subject, phrase.percent, subjects)
+      : tokenPresent(question, token);
+  });
+}
+
+export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action' | 'applies'>) {
+  if (item.conclusion && !text.includes(item.conclusion)) return false;
+  if (item.next_action && !text.includes(item.next_action)) return false;
+  if (item.conditions?.some(condition => !text.includes(condition))) return false;
+  return appliesMatch(text, item);
 }
 
 function destination(value: unknown): Destination | undefined {
@@ -42,7 +157,9 @@ function destination(value: unknown): Destination | undefined {
 export const ruleId = (project: string, scope: string, role: string, language: string, target: string) =>
   'rule-' + digest([project, scope, role, language, target]).slice(0, 32);
 
-export type Entry = { id: string; content_digest: string; title: string; questions: string[]; text: string; reference: string };
+export type Entry = {
+  id: string; content_digest: string; title: string; questions: string[]; text: string; reference: string;
+} & Omit<ApprovedItem, 'target' | 'title' | 'questions'>;
 
 export async function prepareRelease(root: string) {
   const selection = await runSelection(root, { export: false, rag: true });
@@ -60,8 +177,11 @@ export async function prepareRelease(root: string) {
       if (!meta) continue;
       const id = ruleId(config.project, scope, role, language, item.target);
       const { title, questions } = meta;
-      entries.push({ id, content_digest: digest({ title, questions, text: item.text }),
-        title, questions, text: item.text, reference: 'manual.md#' + id });
+      if (!factsBoundToText(item.text, meta)) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+      const reviewed = reviewedFields(meta);
+      const relations = meta.relations?.map(target => ruleId(config.project, scope, role, language, target));
+      const entry = { title, questions, text: item.text, ...reviewed, ...(relations ? { relations } : {}) };
+      entries.push({ id, content_digest: entryDigest(entry), ...entry, reference: 'manual.md#' + id });
     }
     const withdrawn = config.withdrawn.map(target => ruleId(config.project, scope, role, language, target)).sort();
     if (!entries.length && !withdrawn.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
