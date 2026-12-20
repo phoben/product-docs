@@ -80,8 +80,54 @@ export function tokenPresent(text: string, token: string) {
   return false;
 }
 
+function percentPhrase(token: string) {
+  const needle = normalizeGate(token);
+  const match = needle.match(/^(.*\D)(\d+(?:\.\d+)?%)$/);
+  return match ? { subject: match[1], percent: match[2] } : undefined;
+}
+
+function nearestSubject(window: string, subjects: string[]) {
+  let found = '';
+  let at = -1;
+  for (const subject of subjects) {
+    const index = window.lastIndexOf(subject);
+    if (index > at || index === at && subject.length > found.length) {
+      found = subject;
+      at = index;
+    }
+  }
+  return found;
+}
+
+function boundPercentPresent(hay: string, subject: string, percent: string, subjects: string[]) {
+  let from = 0;
+  while (from <= hay.length) {
+    const index = hay.indexOf(percent, from);
+    if (index < 0) return false;
+    const before = index > 0 ? hay[index - 1] : '';
+    const after = hay[index + percent.length] ?? '';
+    const startOk = !/[\d.]/.test(before);
+    const endOk = !/\d/.test(after);
+    if (startOk && endOk) {
+      const prefix = hay.slice(0, index);
+      const lastPercent = [...prefix.matchAll(/\d+(?:\.\d+)?%/g)].at(-1);
+      const window = prefix.slice(lastPercent ? lastPercent.index! + lastPercent[0].length : 0);
+      if (!/不是$/.test(window) && nearestSubject(window, subjects) === subject) return true;
+    }
+    from = index + 1;
+  }
+  return false;
+}
+
 export function appliesMatch(question: string, item: Pick<ApprovedItem, 'applies'>) {
-  return !item.applies?.length || item.applies.every(token => tokenPresent(question, token));
+  const tokens = item.applies ?? [];
+  if (!tokens.length) return true;
+  const subjects = tokens.map(percentPhrase).flatMap(phrase => phrase ? [phrase.subject] : []);
+  return tokens.every(token => {
+    const phrase = percentPhrase(token);
+    return phrase ? boundPercentPresent(normalizeGate(question), phrase.subject, phrase.percent, subjects)
+      : tokenPresent(question, token);
+  });
 }
 
 export function factsBoundToText(text: string, item: Pick<ApprovedItem, 'conclusion' | 'conditions' | 'next_action' | 'applies'>) {

@@ -72,7 +72,7 @@ const erpnextItems = [
     conditions: ['累计收货 134.412 件可以通过', '134.413 件不能通过'],
     next_action: '按物料比例和数量精度核对该笔收货数量。',
     live_checks: ['物料超收比例', '全局超收比例', '数量精度', '订购数量', '普通库存角色'],
-    applies: ['普通库存', '三位小数', '128件', '5%', '10%', '134.413件', '收货'],
+    applies: ['普通库存', '三位小数', '128件', '物料超收5%', '全局10%', '134.413件', '收货'],
   },
   {
     target: claims[2], title: '零比例才用全局上限',
@@ -546,6 +546,13 @@ test('订购量或精度与固定样例不一致时不套用旧数量结论', { 
   assert.notEqual(precisionMiss.status, 'completed', texts(precisionMiss));
   assert.doesNotMatch(texts(precisionMiss), /134\.412 件可以通过|134\.413 件不能通过|订购 128 件且物料超收 5%/);
   assert.ok((precisionMiss.check ?? []).length > 0 || precisionMiss.status === 'pending' || precisionMiss.status === 'unknown', texts(precisionMiss));
+
+  const swapped = '普通库存角色按三位小数收货，订了 128 件，物料 10%，全局 5%，先收货再改数量到 134.413 件，能不能过？';
+  const swappedMiss = await search(mcp, swapped);
+  assert.equal(swappedMiss.question, swapped);
+  assert.notEqual(swappedMiss.status, 'completed', texts(swappedMiss));
+  assert.doesNotMatch(texts(swappedMiss), /134\.412 件可以通过|134\.413 件不能通过|订购 128 件且物料超收 5%/);
+  assert.ok((swappedMiss.check ?? []).length > 0 || swappedMiss.status === 'pending' || swappedMiss.status === 'unknown', texts(swappedMiss));
 });
 
 test('结论条件和下一步必须落在已批准正文中，口语问法不写入结论', { timeout: 120000 }, async t => {
