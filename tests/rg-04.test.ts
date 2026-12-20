@@ -607,3 +607,47 @@ test('运行版本已切换但未给出待核范围时不放出旧规则', { tim
   const other = await searchAll(mcp, questions[claims[1]]);
   assert.doesNotMatch(texts(other), /必须先选定可用货架位置/);
 });
+
+test('部署身份 a-seen 不与其他客户历史文件冲突，待核列表须命中已确认回执', { timeout: 180000 }, async t => {
+  const remote = await ragflow(t);
+  const site = warehouse(t, remote.endpoint, 'warehouse-demo', 'ds-shared');
+  remote.grant('key-reader', 'ds-shared');
+  const publishedOld = await site.publish();
+  const receiptOld = join(site.project, publishedOld.receipt);
+  const noticeA = join(site.workspace, 'deploy-a.json');
+  writeJson(noticeA, deploymentNotice(receiptOld, 'a', 1));
+  assert.equal((await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: noticeA })).status, 'completed');
+  const noticeSeen = join(site.workspace, 'deploy-a-seen.json');
+  writeJson(noticeSeen, deploymentNotice(receiptOld, 'a-seen', 1));
+  const deployedSeen = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: noticeSeen });
+  assert.equal(deployedSeen.status, 'completed', texts(deployedSeen));
+  assert.equal(deployedSeen.deployment, 'a-seen');
+  const acceptedA = JSON.parse(readFileSync(join(site.project, '.product-docs/exports/rag-deploy-a.json'), 'utf8'));
+  assert.equal(acceptedA.deployment, 'a');
+  const policyA = join(site.workspace, 'policy-a.json');
+  writeJson(policyA, policyFor(receiptOld, 'clerk-a', 'a'));
+  const stillA = await connect(t, receiptOld, 'key-reader', policyA, noticeA);
+  const foundA = await searchAll(stillA, questions[claims[0]]);
+  assert.match(texts(foundA), /最多超收 5%/);
+
+  writeJson(noticeA, { ...deploymentNotice(receiptOld, 'a', 2), runtime_version: newVersion,
+    held: ['rule-ffffffffffffffffffffffffffffffff'] });
+  const bogus = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: noticeA });
+  assert.equal(bogus.status, 'blocked', texts(bogus));
+  const stillAccepted = JSON.parse(readFileSync(join(site.project, '.product-docs/exports/rag-deploy-a.json'), 'utf8'));
+  assert.equal(stillAccepted.sequence, 1);
+  writeJson(policyA, policyFor(receiptOld, 'clerk-a', 'a'));
+  const unchanged = await connect(t, receiptOld, 'key-reader', policyA, noticeA);
+  const found = await searchAll(unchanged, questions[claims[0]]);
+  assert.match(texts(found), /最多超收 5%/);
+
+  writeFileSync(join(site.project, '.product-docs/exports/rag-deploy-a.json'), JSON.stringify({
+    ...stillAccepted, runtime_version: newVersion, held: ['rule-ffffffffffffffffffffffffffffffff'],
+  }));
+  writeJson(noticeA, { ...deploymentNotice(receiptOld, 'a', 1), runtime_version: newVersion,
+    held: ['rule-ffffffffffffffffffffffffffffffff'] });
+  writeJson(policyA, { ...policyFor(receiptOld, 'clerk-a', 'a'), product_version: newVersion });
+  const leaked = await connect(t, receiptOld, 'key-reader', policyA, noticeA);
+  const heldMiss = await searchAll(leaked, questions[claims[0]]);
+  assert.doesNotMatch(texts(heldMiss), /最多超收 5%/);
+});

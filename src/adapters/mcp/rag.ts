@@ -96,10 +96,12 @@ async function currentlyWithdrawn(path: string, manifest: Record<string, unknown
 }
 
 function heldForRuntime(deployed: Awaited<ReturnType<typeof readAcceptedDeployment>>, entries: Entry[]) {
-  if (deployedRuntimeVersion(deployed) !== deployed.product_version && !(deployed.held && deployed.held.length)) {
+  const known = new Set(entries.map(entry => entry.id));
+  const scoped = (deployed.held ?? []).filter(id => known.has(id));
+  if (deployedRuntimeVersion(deployed) !== deployed.product_version && !scoped.length) {
     return new Set(entries.map(entry => entry.id));
   }
-  return new Set(deployed.held ?? []);
+  return new Set(scoped);
 }
 
 async function assertCurrentRelease(path: string, indexed: IndexedRelease, manifest: Record<string, unknown>) {

@@ -62,6 +62,29 @@ export function deployedRuntimeVersion(record: RagDeploymentRecord) {
   return record.runtime_version ?? record.product_version;
 }
 
+type AcceptedDeploymentState = { record: RagDeploymentRecord; seen: RagReleasePin[] };
+
+function checkedPins(value: unknown): RagReleasePin[] | undefined {
+  if (!Array.isArray(value) || !value.every(item => object(item) && digestValue(item.seal) && digestValue(item.manifest_digest) &&
+      backendId(item.dataset) && backendId(item.document))) return;
+  return value.map(item => ({ seal: item.seal, manifest_digest: item.manifest_digest, dataset: item.dataset, document: item.document }));
+}
+
+function pinOfRecord(record: RagDeploymentRecord): RagReleasePin {
+  return { seal: record.seal, manifest_digest: record.manifest_digest, dataset: record.dataset, document: record.document };
+}
+
+function checkedAcceptedState(value: unknown): AcceptedDeploymentState | undefined {
+  if (!object(value)) return;
+  const { seen, ...rest } = value;
+  const record = checkedRecord(rest);
+  if (!record) return;
+  if (seen === undefined) return { record, seen: [pinOfRecord(record)] };
+  const pins = checkedPins(seen);
+  if (!pins) return;
+  return { record, seen: pins };
+}
+
 function samePin(left: RagReleasePin, right: RagReleasePin) {
   return left.seal === right.seal && left.manifest_digest === right.manifest_digest &&
     left.dataset === right.dataset && left.document === right.document;
@@ -76,7 +99,7 @@ export async function readTrustedDeployment(root: string): Promise<RagDeployment
 export async function readAcceptedDeployment(root: string): Promise<RagDeploymentRecord> {
   const host = await readTrustedDeployment(root);
   const text = await readOptional(root, deploymentStatePath(host.deployment));
-  const accepted = text ? checkedRecord(JSON.parse(text)) : undefined;
+  const accepted = text ? checkedAcceptedState(JSON.parse(text))?.record : undefined;
   if (!accepted || accepted.project !== host.project || accepted.deployment !== host.deployment) {
     throw new Error('部署状态不可用');
   }
@@ -157,21 +180,6 @@ async function writeState(root: string, path: string, value: unknown) {
   }
 }
 
-function seenPath(deployment: string) {
-  return '.product-docs/exports/rag-deploy-' + deployment + '-seen.json';
-}
-
-async function readSeen(root: string, deployment: string): Promise<RagReleasePin[]> {
-  const text = await readOptional(root, seenPath(deployment));
-  if (!text) return [];
-  const value: unknown = JSON.parse(text);
-  if (!Array.isArray(value) || !value.every(item => object(item) && digestValue(item.seal) && digestValue(item.manifest_digest) &&
-      backendId(item.dataset) && backendId(item.document))) {
-    throw new Error('部署状态不可用');
-  }
-  return value.map(item => ({ seal: item.seal, manifest_digest: item.manifest_digest, dataset: item.dataset, document: item.document }));
-}
-
 async function withDeploymentLock<T>(root: string, deployment: string, operation: () => Promise<T>) {
   const parent = '.product-docs/exports';
   await mkdir(await canonicalProjectPath(root, parent), { recursive: true });
@@ -212,25 +220,27 @@ export async function deployRag(root: string) {
         return blocked('RAG_DEPLOYMENT_UNCONFIRMED');
       }
       if (!await confirmRetrieval(found.indexed, found.entries)) return blocked('RAG_DEPLOYMENT_UNCONFIRMED');
+      if (deployedRuntimeVersion(notice) !== notice.product_version && notice.held?.length &&
+          !notice.held.some(id => found.entries.some(entry => entry.id === id))) {
+        return blocked('RAG_DEPLOYMENT_UNCONFIRMED');
+      }
       const previousText = await readOptional(root, deploymentStatePath(notice.deployment));
-      const previous = previousText ? checkedRecord(JSON.parse(previousText)) : undefined;
+      const previousState = previousText ? checkedAcceptedState(JSON.parse(previousText)) : undefined;
+      if (previousText && !previousState) return blocked('RAG_DEPLOYMENT_UNCONFIRMED');
+      const previous = previousState?.record;
       if (previous) {
         if (previous.sequence === notice.sequence && digest(previous) === digest(notice)) return completed(notice);
         if (notice.sequence !== previous.sequence + 1) return blocked('RAG_DEPLOYMENT_STALE');
         if (notice.kind === 'activate') {
-          const seen = await readSeen(root, notice.deployment);
-          const returning = seen.some(pin => samePin(pin, notice)) && !samePin(previous, notice);
+          const returning = previousState.seen.some(pin => samePin(pin, notice)) && !samePin(previous, notice);
           if (returning || notice.knowledge_revision < previous.knowledge_revision) return blocked('RAG_ROLLBACK_REQUIRED');
         }
       } else if (notice.sequence !== 1) {
         return blocked('RAG_DEPLOYMENT_STALE');
       }
-      const seen = previous ? await readSeen(root, notice.deployment) : [];
-      if (!seen.some(pin => samePin(pin, notice))) seen.push({
-        seal: notice.seal, manifest_digest: notice.manifest_digest, dataset: notice.dataset, document: notice.document,
-      });
-      await writeState(root, deploymentStatePath(notice.deployment), notice);
-      await writeState(root, seenPath(notice.deployment), seen);
+      const seen = previousState ? [...previousState.seen] : [];
+      if (!seen.some(pin => samePin(pin, notice))) seen.push(pinOfRecord(notice));
+      await writeState(root, deploymentStatePath(notice.deployment), { ...notice, seen });
       return completed(notice);
     });
   } catch {
