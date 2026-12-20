@@ -28,6 +28,20 @@ export const ragReferenceTool = {
   }, required: ['reference'], additionalProperties: false },
 };
 
+export const ragFeedbackTool = {
+  name: 'ontowick_rag_feedback',
+  description: '在反馈已启用且当前读者获授权时，提交脱敏后的问题分类及必要业务关联。',
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  inputSchema: { type: 'object', properties: {
+    category: { type: 'string', enum: ['no_hit', 'repeated_clarification', 'correction'] },
+    question: { type: 'string', minLength: 1, maxLength: 600 },
+    association: { type: 'object', properties: {
+      target: { type: 'string', minLength: 1, maxLength: 96 },
+      reference: { type: 'string', minLength: 1, maxLength: 80 },
+    }, additionalProperties: false },
+  }, required: ['category', 'question'], additionalProperties: false },
+};
+
 const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const pageSize = 2;
@@ -178,7 +192,9 @@ export async function ragReader(path: string) {
   const tools = async () => {
     try {
       await authorize(path, initial, subject);
-      return [ragTool, ragReferenceTool];
+      const { feedbackEnabled } = await import('../../core/rag/feedback.ts');
+      return await feedbackEnabled(projectRootFromReceipt(path))
+        ? [ragTool, ragReferenceTool, ragFeedbackTool] : [ragTool, ragReferenceTool];
     } catch {
       return [];
     }
@@ -242,8 +258,15 @@ export async function ragReader(path: string) {
       permission_version: policy.permissionVersion, items: [readerItem(entry)] };
     return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
   };
+  const feedback = async (args: unknown) => {
+    await authorize(path, initial, subject);
+    const { submitRagFeedback } = await import('../../core/rag/feedback.ts');
+    const result = await submitRagFeedback(projectRootFromReceipt(path), args);
+    return { structuredContent: result, content: [{ type: 'text', text: JSON.stringify(result) }] };
+  };
   return {
     tools,
-    invoke: async (name: string, args: unknown) => name === ragReferenceTool.name ? reference(args) : search(args),
+    invoke: async (name: string, args: unknown) => name === ragReferenceTool.name ? reference(args)
+      : name === ragFeedbackTool.name ? feedback(args) : search(args),
   };
 }
