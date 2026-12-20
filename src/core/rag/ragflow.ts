@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, rename, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -426,4 +426,72 @@ export async function retrieveRag(indexed: IndexedRelease, entries: Entry[], que
     if (entry) results.set(entry.id, entry);
   }
   return [...results.values()].map(({ title, text, reference }) => ({ title, text, reference }));
+}
+
+async function currentDestination(root: string) {
+  const raw: unknown = JSON.parse(await readFile(await canonicalProjectPath(root, '.product-docs/rag-distribution.json'), 'utf8'));
+  if (!object(raw) || typeof raw.endpoint !== 'string' || !localEndpoint(raw.endpoint) || !backendId(raw.dataset)) {
+    throw new Error('知识分发目标不可用');
+  }
+  return { endpoint: raw.endpoint, dataset: raw.dataset };
+}
+
+async function remainingManaged(root: string, config: Backend) {
+  const current = await readSync(root, config);
+  if (!current) return { current, remaining: [] as string[] };
+  const document = await documentById(config, current.document);
+  if (!document) return { current, remaining: [] as string[] };
+  const chunks = await listChunks(config, document);
+  return { current, remaining: chunks.map(chunk => chunkRuleId(chunk.content)).filter(Boolean) };
+}
+
+async function currentPermission(root: string) {
+  try {
+    const { ragPolicyConfigured, readRagReaderPolicy, publicPolicyView } = await import('./reader-policy.ts');
+    if (!ragPolicyConfigured()) return { permission_version: null as string | null, authorized: false };
+    return publicPolicyView(await readRagReaderPolicy(root));
+  } catch {
+    return { permission_version: null as string | null, authorized: false };
+  }
+}
+
+export async function ragStatus(root: string) {
+  if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');
+  try {
+    const config = await currentDestination(root);
+    const { remaining } = await remainingManaged(root, config);
+    const permission = await currentPermission(root);
+    const cleanup = permission.authorized ? 'active' : remaining.length ? 'pending' : 'completed';
+    return { status: 'completed' as const, remaining: remaining.length, cleanup,
+      permission_version: permission.permission_version, knowledge_revision: (await readSync(root, config))?.knowledge_revision ?? null };
+  } catch {
+    return blocked('RAGFLOW_NOT_CONFIRMED');
+  }
+}
+
+export async function cleanupRag(root: string) {
+  if (!hasRagCredential()) return blocked('RAGFLOW_CREDENTIAL_REQUIRED');
+  try {
+    const config = await currentDestination(root);
+    return await withRagLock(root, config, async () => {
+      const { current, remaining } = await remainingManaged(root, config);
+      if (current && remaining.length) {
+        const document = await documentById(config, current.document);
+        if (document) {
+          const chunks = await listChunks(config, document);
+          if (chunks.length) {
+            await request(config.endpoint, 'DELETE', documentRoute(config.dataset) + '/' + document.id + '/chunks',
+              { chunk_ids: chunks.map(chunk => chunk.id) });
+          }
+        }
+      }
+      const after = await remainingManaged(root, config);
+      const permission = await currentPermission(root);
+      return { status: 'completed' as const, remaining: after.remaining.length,
+        cleanup: after.remaining.length ? 'pending' : 'completed',
+        permission_version: permission.permission_version };
+    });
+  } catch {
+    return blocked('RAGFLOW_NOT_CONFIRMED');
+  }
 }

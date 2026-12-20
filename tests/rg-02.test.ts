@@ -215,6 +215,19 @@ function warehouse(t: TestContext, endpoint: string) {
   return { project, prepared, cli, read, write, authorize, publish, exportPack, grantFor, original, binding, digest, items, republishText };
 }
 
+function readerPolicy(receipt: string) {
+  const directory = dirname(receipt);
+  const manifest = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'));
+  const indexed = JSON.parse(readFileSync(receipt, 'utf8'));
+  const policyFile = join(dirname(dirname(dirname(dirname(receipt)))), 'rag-policy.json');
+  writeFileSync(policyFile, JSON.stringify({
+    subject: 'rg02-reader', permissionVersion: '1', project: manifest.project, scope: manifest.scope, role: manifest.role,
+    language: manifest.language, product_version: manifest.product_version, knowledge_revision: indexed.knowledge_revision,
+    releases: [{ seal: indexed.seal, manifest_digest: indexed.manifest_digest, dataset: indexed.dataset, document: indexed.document }],
+  }));
+  return policyFile;
+}
+
 async function mcpSearch(receipt: string, question: string) {
   const sequence = [
     { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
@@ -225,7 +238,7 @@ async function mcpSearch(receipt: string, question: string) {
   const input = sequence.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n';
   const stdout = await new Promise<string>((resolve, reject) => {
     const child = spawn(process.execPath, [entry, 'mcp', '--rag-release', receipt], {
-      env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey },
+      env: { ...process.env, ONTOWICK_RAGFLOW_API_KEY: apiKey, ONTOWICK_QUERY_POLICY_FILE: readerPolicy(receipt), ONTOWICK_MCP_POLICY: undefined },
     });
     let out = '';
     let err = '';

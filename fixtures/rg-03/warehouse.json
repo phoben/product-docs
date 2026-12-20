@@ -1,0 +1,205 @@
+{
+  "schema_version": "2.0",
+  "project_id": "project_7b5f5845-e258-4937-9bee-da9d4aaa0bb9",
+  "base_digest": null,
+  "domains": [
+    {
+      "namespace": "wms",
+      "version": "1.2",
+      "requires": { "core": "1.0" },
+      "predicates": [
+        {
+          "id": "wms:max_overage",
+          "subject_kind": "action",
+          "range": "ratio",
+          "cardinality": { "min": 1, "max": 1 },
+          "units": ["percent", "ratio"],
+          "bases": ["ordered_quantity"],
+          "calculation": {
+            "aggregation": ["order_cumulative"],
+            "comparison": ["<="],
+            "quantity_unit": ["piece"],
+            "rounding": ["floor"]
+          },
+          "qualifiers": {
+            "warehouse": ["A"],
+            "warehouse_type": ["ordinary"],
+            "policy": ["allow_overage"],
+            "supplier": ["any"]
+          }
+        },
+        {
+          "id": "wms:require_slot",
+          "subject_kind": "action",
+          "range": "boolean",
+          "cardinality": { "min": 1, "max": 1 },
+          "qualifiers": {
+            "warehouse": ["A"],
+            "warehouse_type": ["ordinary"],
+            "policy": ["allow_overage"],
+            "supplier": ["any"]
+          }
+        },
+        {
+          "id": "wms:floor_piece",
+          "subject_kind": "action",
+          "range": "boolean",
+          "cardinality": { "min": 1, "max": 1 },
+          "qualifiers": {
+            "warehouse": ["A"],
+            "warehouse_type": ["ordinary"],
+            "policy": ["allow_overage"],
+            "supplier": ["any"]
+          }
+        },
+        {
+          "id": "wms:hold_over_limit",
+          "subject_kind": "action",
+          "range": "boolean",
+          "cardinality": { "min": 1, "max": 1 },
+          "qualifiers": {
+            "warehouse": ["A"],
+            "warehouse_type": ["ordinary"],
+            "policy": ["allow_overage"],
+            "supplier": ["any"]
+          }
+        }
+      ]
+    }
+  ],
+  "inventory": [
+    { "key": "warehouse-A-overage", "id": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f", "kind": "claim" },
+    { "key": "warehouse-A-slot", "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002", "kind": "claim" },
+    { "key": "warehouse-A-floor", "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003", "kind": "claim" },
+    { "key": "warehouse-A-hold", "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004", "kind": "claim" }
+  ],
+  "records": [
+    {
+      "schema_version": "2.0",
+      "kind": "action",
+      "id": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "name": "确认入库",
+      "revision": 1,
+      "lifecycle": "active"
+    },
+    {
+      "schema_version": "2.0",
+      "kind": "evidence",
+      "id": "evidence_103aac56-8303-4128-adca-d1c19861c864",
+      "name": "收货约定 v2",
+      "revision": 1,
+      "lifecycle": "active",
+      "source_id": "warehouse-agreement",
+      "source_version": "2",
+      "path": "agreement.md",
+      "locator": "普通 A 仓收货约定",
+      "sha256": "f2c574fc963ac87396380511d6c3497e10ac245fe85090ff6bb1fb5584ecc2e0",
+      "supports": [
+        "claim_eb128569-8afa-4d77-8fea-d6f47126a08f",
+        "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002",
+        "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003",
+        "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004"
+      ],
+      "collected_at": "2026-12-05T09:00:00+08:00",
+      "method": "fixture"
+    },
+    {
+      "schema_version": "2.0",
+      "kind": "claim",
+      "id": "claim_eb128569-8afa-4d77-8fea-d6f47126a08f",
+      "name": "普通 A 仓超收上限",
+      "revision": 1,
+      "lifecycle": "active",
+      "key": "warehouse-A-overage",
+      "subject": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "predicate": "wms:max_overage",
+      "model_versions": { "core": "1.0", "wms": "1.2" },
+      "value": { "amount": "5", "unit": "percent", "base": "ordered_quantity" },
+      "calculation": {
+        "aggregation": "order_cumulative",
+        "comparison": "<=",
+        "quantity_unit": "piece",
+        "rounding": "floor"
+      },
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": { "mode": "any" }
+      },
+      "perspective": "required",
+      "valid_time": { "from": "2026-12-01T00:00:00+08:00", "to": "2027-01-01T00:00:00+08:00" },
+      "record_time": { "from": "2026-12-05T09:00:00+08:00", "to": null },
+      "evidence_ids": ["evidence_103aac56-8303-4128-adca-d1c19861c864"]
+    },
+    {
+      "schema_version": "2.0",
+      "kind": "claim",
+      "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002",
+      "name": "签发上架须先选货位",
+      "revision": 1,
+      "lifecycle": "active",
+      "key": "warehouse-A-slot",
+      "subject": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "predicate": "wms:require_slot",
+      "model_versions": { "core": "1.0", "wms": "1.2" },
+      "value": true,
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": { "mode": "any" }
+      },
+      "perspective": "required",
+      "valid_time": { "from": "2026-12-01T00:00:00+08:00", "to": "2027-01-01T00:00:00+08:00" },
+      "record_time": { "from": "2026-12-05T09:00:00+08:00", "to": null },
+      "evidence_ids": ["evidence_103aac56-8303-4128-adca-d1c19861c864"]
+    },
+    {
+      "schema_version": "2.0",
+      "kind": "claim",
+      "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003",
+      "name": "收货数量按件向下取整",
+      "revision": 1,
+      "lifecycle": "active",
+      "key": "warehouse-A-floor",
+      "subject": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "predicate": "wms:floor_piece",
+      "model_versions": { "core": "1.0", "wms": "1.2" },
+      "value": true,
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": { "mode": "any" }
+      },
+      "perspective": "required",
+      "valid_time": { "from": "2026-12-01T00:00:00+08:00", "to": "2027-01-01T00:00:00+08:00" },
+      "record_time": { "from": "2026-12-05T09:00:00+08:00", "to": null },
+      "evidence_ids": ["evidence_103aac56-8303-4128-adca-d1c19861c864"]
+    },
+    {
+      "schema_version": "2.0",
+      "kind": "claim",
+      "id": "claim_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004",
+      "name": "超上限暂缓确认",
+      "revision": 1,
+      "lifecycle": "active",
+      "key": "warehouse-A-hold",
+      "subject": "action_03dd3207-61ea-4af9-b21d-73f31538435d",
+      "predicate": "wms:hold_over_limit",
+      "model_versions": { "core": "1.0", "wms": "1.2" },
+      "value": true,
+      "conditions": {
+        "warehouse": "A",
+        "warehouse_type": "ordinary",
+        "policy": "allow_overage",
+        "supplier": { "mode": "any" }
+      },
+      "perspective": "required",
+      "valid_time": { "from": "2026-12-01T00:00:00+08:00", "to": "2027-01-01T00:00:00+08:00" },
+      "record_time": { "from": "2026-12-05T09:00:00+08:00", "to": null },
+      "evidence_ids": ["evidence_103aac56-8303-4128-adca-d1c19861c864"]
+    }
+  ]
+}
