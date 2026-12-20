@@ -353,3 +353,51 @@ test('缺入口、通则默认规则、只读证据和受审复合别名保持�
   const legacyLine = await planRagAnswer(legacy, publicQuestions.lineApproved, new Set(), retrieveLegacy);
   assert.equal(legacyLine.status, 'completed', JSON.stringify(legacyLine));
 });
+
+test('排除说明只出现在定量待核，且不把无关或门槛不合的条目写入正文', async () => {
+  const matchedOther: Entry = {
+    id: 'rule-55555555555555555555555555555555', content_digest: '5'.repeat(64),
+    title: '特别仓抽检上限', questions: ['特别仓抽检能不能过？'],
+    text: '特别仓抽检按单独上限核对，不套用普通库存收货样例。',
+    reference: 'manual.md#rule-55555555555555555555555555555555',
+    conclusion: '特别仓抽检按单独上限核对。',
+    live_checks: ['特别仓抽检上限'],
+    applies: ['特别仓', '抽检'],
+  };
+  const unrelated: Entry = {
+    id: 'rule-66666666666666666666666666666666', content_digest: '6'.repeat(64),
+    title: '月台预约须知', questions: ['月台如何预约？'],
+    text: '月台预约只记录车牌与时段。',
+    reference: 'manual.md#rule-66666666666666666666666666666666',
+    applies: ['月台预约'],
+  };
+  const both = [...procurement, matchedOther];
+  const retrieveBoth = retrieveFrom(both);
+  const exact = await planRagAnswer(both, publicQuestions.qtyExact, new Set(), retrieveBoth);
+  assert.equal(exact.status, 'completed', JSON.stringify(exact));
+  assert.equal(exact.excluded_examples, undefined, JSON.stringify(exact));
+
+  const noisy = [...procurement, unrelated];
+  const retrieveNoisy = async (question: string) => [
+    ...await retrieveFrom(noisy)(question),
+    { title: unrelated.title, text: unrelated.text, reference: unrelated.reference },
+  ];
+  const mismatch = await planRagAnswer(noisy, publicQuestions.qtyMismatch, new Set(), retrieveNoisy);
+  assert.equal(mismatch.status, 'pending', JSON.stringify(mismatch));
+  assert.ok((mismatch.excluded_examples ?? []).every(item => item.reference !== unrelated.reference), JSON.stringify(mismatch));
+  assert.equal(mismatch.excluded_examples === undefined || mismatch.excluded_examples.length <= 2, true);
+
+  const gatedGuide = procurement.map(entry => entry.id.endsWith('4'.repeat(32))
+    ? { ...entry, applies: ['128件'] } : entry);
+  const retrieveGuide = retrieveFrom(gatedGuide);
+  const pending = await planRagAnswer(gatedGuide, publicQuestions.qtyMismatch, new Set(), retrieveGuide);
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.doesNotMatch(JSON.stringify(pending.items), /不能猜测可收数量|缺少实时配置时先核对/);
+
+  const relatedGuide = procurement.map(entry => entry.id.endsWith('4'.repeat(32))
+    ? { ...entry, relations: ['rule-77777777777777777777777777777777'] } : entry);
+  const retrieveRelated = retrieveFrom(relatedGuide);
+  const blocked = await planRagAnswer(relatedGuide, publicQuestions.qtyMismatch, new Set(), retrieveRelated);
+  assert.equal(blocked.status, 'pending', JSON.stringify(blocked));
+  assert.doesNotMatch(JSON.stringify(blocked.items), /不能猜测可收数量|缺少实时配置时先核对/);
+});
