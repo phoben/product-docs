@@ -507,3 +507,103 @@ test('授权回滚切回旧规则，并按当前权限排除已撤回正文', { 
   const revoked = await mcpA.call('ontowick_rag_search', { question: questions[claims[0]] });
   assert.doesNotMatch(texts(revoked), /最多超收 5%/);
 });
+
+test('同一可信通知文件换入未确认或过期通知后读者仍只使用已接受部署', { timeout: 180000 }, async t => {
+  const remote = await ragflow(t);
+  const site = warehouse(t, remote.endpoint, 'warehouse-demo', 'ds-shared');
+  remote.grant('key-reader', 'ds-shared');
+  const publishedOld = await site.publish();
+  const receiptOld = join(site.project, publishedOld.receipt);
+  const notice = join(site.workspace, 'deploy-live.json');
+  writeJson(notice, deploymentNotice(receiptOld, 'customer-a', 1));
+  const deployedOld = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice });
+  assert.equal(deployedOld.status, 'completed', texts(deployedOld));
+
+  const revised = '<!-- product-docs:begin body -->\n普通仓允许超收时，按订单累计数量验收，最多超收 10%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  await site.republishVersion(claims[0], revised, newVersion);
+  const publishedNew = await site.publish();
+  const receiptNew = join(site.project, publishedNew.receipt);
+
+  writeJson(notice, deploymentNotice(receiptNew, 'customer-a', 2));
+  const policyNew = join(site.workspace, 'policy-unconfirmed.json');
+  writeJson(policyNew, policyFor(receiptNew, 'clerk-a', 'customer-a'));
+  const leaked = await connect(t, receiptNew, 'key-reader', policyNew, notice)
+    .then(mcp => mcp.call('ontowick_rag_search', { question: questions[claims[0]] }))
+    .catch((error: Error) => ({ error: error.message }));
+  assert.doesNotMatch(texts(leaked), /最多超收 10%/);
+
+  const policyOld = join(site.workspace, 'policy-old.json');
+  writeJson(policyOld, policyFor(receiptOld, 'clerk-a', 'customer-a'));
+  const kept = await connect(t, receiptOld, 'key-reader', policyOld, notice);
+  const foundOld = await searchAll(kept, questions[claims[0]]);
+  assert.match(texts(foundOld), /最多超收 5%/);
+  assert.doesNotMatch(texts(foundOld), /最多超收 10%/);
+
+  writeJson(notice, deploymentNotice(receiptNew, 'customer-a', 2));
+  const deployedNew = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice });
+  assert.equal(deployedNew.status, 'completed', texts(deployedNew));
+  writeJson(notice, deploymentNotice(receiptOld, 'customer-a', 1));
+  writeJson(policyOld, policyFor(receiptOld, 'clerk-a', 'customer-a'));
+  const rolledBack = await connect(t, receiptOld, 'key-reader', policyOld, notice)
+    .then(mcp => mcp.call('ontowick_rag_search', { question: questions[claims[0]] }))
+    .catch((error: Error) => ({ error: error.message }));
+  assert.doesNotMatch(texts(rolledBack), /最多超收 5%/);
+});
+
+test('未单独授权时 activate 不能回到过去版本，撤回清单异常时失败关闭', { timeout: 180000 }, async t => {
+  const remote = await ragflow(t);
+  const site = warehouse(t, remote.endpoint, 'warehouse-demo', 'ds-shared');
+  remote.grant('key-reader', 'ds-shared');
+  const publishedOld = await site.publish();
+  const receiptOld = join(site.project, publishedOld.receipt);
+  const notice = join(site.workspace, 'deploy-live.json');
+  writeJson(notice, deploymentNotice(receiptOld, 'customer-a', 1));
+  assert.equal((await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice })).status, 'completed');
+
+  const revised = '<!-- product-docs:begin body -->\n普通仓允许超收时，按订单累计数量验收，最多超收 10%，按件向下取整。\n<!-- product-docs:end body -->\n';
+  await site.republishVersion(claims[0], revised, newVersion);
+  const publishedNew = await site.publish();
+  const receiptNew = join(site.project, publishedNew.receipt);
+  writeJson(notice, deploymentNotice(receiptNew, 'customer-a', 2));
+  assert.equal((await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice })).status, 'completed');
+
+  writeJson(notice, deploymentNotice(receiptOld, 'customer-a', 3));
+  const sneaky = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice });
+  assert.equal(sneaky.status, 'blocked', texts(sneaky));
+  writeJson(notice, deploymentNotice(receiptNew, 'customer-a', 2));
+
+  const policy = join(site.workspace, 'policy-a.json');
+  writeJson(policy, policyFor(receiptNew, 'clerk-a', 'customer-a'));
+  const distribution = JSON.parse(readFileSync(join(site.project, '.product-docs/rag-distribution.json'), 'utf8'));
+  writeFileSync(join(site.project, '.product-docs/rag-distribution.json'), '{');
+  const broken = await connect(t, receiptNew, 'key-reader', policy, notice)
+    .then(mcp => mcp.call('ontowick_rag_search', { question: questions[claims[0]] }))
+    .catch((error: Error) => ({ error: error.message }));
+  assert.doesNotMatch(texts(broken), /最多超收 10%/);
+  writeFileSync(join(site.project, '.product-docs/rag-distribution.json'), JSON.stringify({ ...distribution, withdrawn: 'bad' }));
+  const malformed = await connect(t, receiptNew, 'key-reader', policy, notice)
+    .then(mcp => mcp.call('ontowick_rag_search', { question: questions[claims[0]] }))
+    .catch((error: Error) => ({ error: error.message }));
+  assert.doesNotMatch(texts(malformed), /最多超收 10%/);
+});
+
+test('运行版本已切换但未给出待核范围时不放出旧规则', { timeout: 180000 }, async t => {
+  const remote = await ragflow(t);
+  const site = warehouse(t, remote.endpoint, 'warehouse-demo', 'ds-shared');
+  remote.grant('key-reader', 'ds-shared');
+  const publishedOld = await site.publish();
+  const receiptOld = join(site.project, publishedOld.receipt);
+  const notice = join(site.workspace, 'deploy-live.json');
+  writeJson(notice, deploymentNotice(receiptOld, 'customer-a', 1));
+  assert.equal((await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice })).status, 'completed');
+  writeJson(notice, { ...deploymentNotice(receiptOld, 'customer-a', 2), runtime_version: newVersion });
+  const upgraded = await site.cli(['rag', 'deploy'], { ONTOWICK_RAG_DEPLOYMENT_FILE: notice });
+  assert.equal(upgraded.status, 'completed', texts(upgraded));
+  const policy = join(site.workspace, 'policy-a.json');
+  writeJson(policy, { ...policyFor(receiptOld, 'clerk-a', 'customer-a'), product_version: newVersion });
+  const mcp = await connect(t, receiptOld, 'key-reader', policy, notice);
+  const found = await searchAll(mcp, questions[claims[0]]);
+  assert.doesNotMatch(texts(found), /最多超收 5%/);
+  const other = await searchAll(mcp, questions[claims[1]]);
+  assert.doesNotMatch(texts(other), /必须先选定可用货架位置/);
+});

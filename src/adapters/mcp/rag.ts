@@ -6,7 +6,7 @@ import { canonicalPath, canonicalProjectPath } from '../../core/paths.ts';
 import { backendId, hasRagCredential, localEndpoint, retrieveRag, type IndexedRelease } from '../../core/rag/ragflow.ts';
 import { ruleId, type Entry } from '../../core/rag/distribution.ts';
 import { policyAllowsDeployedRelease, policyAllowsRelease, ragPolicyConfigured, readRagReaderPolicy, type RagReaderPolicy } from '../../core/rag/reader-policy.ts';
-import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readTrustedDeployment } from '../../core/rag/deployment.ts';
+import { deployedRuntimeVersion, deploymentPinsRelease, ragDeploymentConfigured, readAcceptedDeployment } from '../../core/rag/deployment.ts';
 
 export const ragTool = {
   name: 'ontowick_rag_search',
@@ -77,23 +77,34 @@ function projectRootFromReceipt(path: string) {
   return dirname(dirname(dirname(dirname(path))));
 }
 
-async function currentlyWithdrawn(path: string, manifest: Record<string, unknown>) {
+async function currentlyWithdrawn(path: string, manifest: Record<string, unknown>, indexed: IndexedRelease) {
+  if (typeof manifest.project !== 'string' || typeof manifest.scope !== 'string' ||
+      typeof manifest.role !== 'string' || typeof manifest.language !== 'string') denied();
+  let raw: unknown;
   try {
-    const raw: unknown = JSON.parse(await readFile(join(projectRootFromReceipt(path), '.product-docs/rag-distribution.json'), 'utf8'));
-    if (!object(raw) || !Array.isArray(raw.withdrawn) || typeof manifest.project !== 'string' ||
-        typeof manifest.scope !== 'string' || typeof manifest.role !== 'string' || typeof manifest.language !== 'string') {
-      return [] as string[];
-    }
-    return raw.withdrawn.filter((target): target is string => typeof target === 'string')
-      .map(target => ruleId(manifest.project as string, manifest.scope as string, manifest.role as string, manifest.language as string, target));
+    raw = JSON.parse(await readFile(join(projectRootFromReceipt(path), '.product-docs/rag-distribution.json'), 'utf8'));
   } catch {
-    return [] as string[];
+    denied();
   }
+  if (!object(raw) || raw.project !== manifest.project || raw.dataset !== indexed.dataset) denied();
+  const distribution = raw as Record<string, unknown>;
+  if (distribution.withdrawn === undefined) return [] as string[];
+  if (!Array.isArray(distribution.withdrawn) ||
+      !distribution.withdrawn.every(target => typeof target === 'string' && target.length > 0)) denied();
+  return (distribution.withdrawn as string[]).map(target =>
+    ruleId(manifest.project as string, manifest.scope as string, manifest.role as string, manifest.language as string, target));
+}
+
+function heldForRuntime(deployed: Awaited<ReturnType<typeof readAcceptedDeployment>>, entries: Entry[]) {
+  if (deployedRuntimeVersion(deployed) !== deployed.product_version && !(deployed.held && deployed.held.length)) {
+    return new Set(entries.map(entry => entry.id));
+  }
+  return new Set(deployed.held ?? []);
 }
 
 async function assertCurrentRelease(path: string, indexed: IndexedRelease, manifest: Record<string, unknown>) {
   if (ragDeploymentConfigured()) {
-    const deployed = await readTrustedDeployment(projectRootFromReceipt(path));
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (!deploymentPinsRelease(deployed, manifest, indexed)) throw new Error('知识分发版本已变化');
     return;
   }
@@ -136,14 +147,15 @@ async function authorize(path: string, initial: Awaited<ReturnType<typeof readRa
   if (current.seal !== initial.seal) throw new Error('知识分发版本已变化');
   await assertCurrentRelease(path, current.indexed, current.manifest);
   if (ragDeploymentConfigured()) {
-    const deployed = await readTrustedDeployment(projectRootFromReceipt(path));
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (policy.deployment !== deployed.deployment || policy.project !== deployed.project ||
         policy.product_version !== deployedRuntimeVersion(deployed) ||
         !deploymentPinsRelease(deployed, current.manifest, current.indexed) ||
         !policyAllowsDeployedRelease(policy, current.manifest, current.indexed, deployedRuntimeVersion(deployed))) {
       denied();
     }
-    return { policy, current, held: new Set([...(deployed.held ?? []), ...await currentlyWithdrawn(path, current.manifest)]) };
+    return { policy, current, held: new Set([...heldForRuntime(deployed, current.entries),
+      ...await currentlyWithdrawn(path, current.manifest, current.indexed)]) };
   }
   if (!policyAllowsRelease(policy, current.manifest, current.indexed)) denied();
   return { policy, current, held: new Set<string>() };
@@ -154,7 +166,7 @@ export async function ragReader(path: string) {
   const initial = await readRagRelease(path);
   const started = await readRagReaderPolicy(initial.directory);
   if (ragDeploymentConfigured()) {
-    const deployed = await readTrustedDeployment(projectRootFromReceipt(path));
+    const deployed = await readAcceptedDeployment(projectRootFromReceipt(path));
     if (started.deployment !== deployed.deployment || started.project !== deployed.project ||
         started.product_version !== deployedRuntimeVersion(deployed) ||
         !deploymentPinsRelease(deployed, initial.manifest, initial.indexed) ||
