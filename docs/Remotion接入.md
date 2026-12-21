@@ -13,12 +13,12 @@ Product Docs 只提供适配代码。Remotion 的软件许可独立于本仓库 
 | 位置 | 用途 |
 | --- | --- |
 | `.product-docs/tools/remotion/` | 独立 package.json、完整 package-lock.json、node_modules 和实际版本记录 |
-| `.product-docs/remotion-host/` | 通过 npx skills 安装的项目级 Codex 技能及 skills-lock.json |
+| `.product-docs/remotion-host/` | 旧版隔离验收留下的技能目录及 skills-lock.json |
 | 业务项目 `.product-docs/render-jobs/remotion/<编号>/` | 当前使用者的 React composition、参数、打包缓存和渲染脚本；不写进借用的 SDK |
 
 Remotion、@remotion/bundler、@remotion/renderer 固定为 4.0.549，React 与 react-dom 固定为 19.0.0。third-party/locks 保存版本清单和不含本机路径的完整依赖锁，准备时使用 npm ci 并检查实际版本。兼容环境直接复用，保留已下载的浏览器。运行时依赖按 npm 安全审计默认行为处理，安装脚本通过 ignore-scripts 禁用。
 
-官方技能采用 remotion-dev/skills 的提交 `95b307d6c8b2de01548b5c8f8a1e396c18c83bbd`。已通过 skills 1.10.1 的 help 和 list 确认 GitHub tree 地址可固定提交。安装命令在隔离目录执行。
+历史试验采用 remotion-dev/skills 的提交 `95b307d6c8b2de01548b5c8f8a1e396c18c83bbd`。已通过 skills 1.10.1 的 help 和 list 确认 GitHub tree 地址可固定提交。以下是当次在隔离目录执行的安装命令。当前 `deps prepare video` 只准备运行环境，用户需要编写分镜技能时可独立安装。
 
 ```powershell
 npx --yes skills@1.10.1 add https://github.com/remotion-dev/skills/tree/95b307d6c8b2de01548b5c8f8a1e396c18c83bbd -s remotion-best-practices -a codex -y --json
@@ -32,7 +32,7 @@ npx --yes skills@1.10.1 add https://github.com/remotion-dev/skills/tree/95b307d6
 
 React composition 使用 Series.Sequence 按 30 fps 确定场景边界，并把步骤正文作为画面字幕。渲染通过官方 bundle、selectComposition 和 renderMedia 接口完成，输出 H.264 MP4。准备时探测已有 Playwright Chromium，记录路径和实际版本，渲染通过公开 browserExecutable 参数复用。包探测不代表渲染通过。没有可复用浏览器时，构建明确报错，不在借用环境自动下载；先准备配套 Playwright 浏览器，再使用 `deps repair video` 重建记录，或在 API 中明确指定既有浏览器路径。当前不生成旁白，字幕按实际帧数同步输出 VTT，模板 1.2 保留完整字幕条目和代码字面值。
 
-成品保存到 `build/product-docs/remotion/<编号>/`，包括 MP4、字幕、分镜和 publication.json。清单登记正文、步骤、素材、依赖锁哈希、官方技能提交及实际视频哈希。分镜和资料变动后可沿这些输入追踪过期场景。
+成品保存到 `build/product-docs/remotion/<编号>/`，包括 MP4、字幕、分镜和 publication.json。清单登记正文、步骤、素材、运行时锁摘要及实际视频摘要。历史运行记录有官方技能提交时，旧成品仍可带上该引用。分镜和资料变动后可沿这些输入追踪过期场景。
 
 ## 真实渲染验证
 

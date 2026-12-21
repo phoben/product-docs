@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalPath, canonicalProjectPath } from '../core/paths.ts';
 import { sitePython, prepareSiteInProject, probeInstalledSiteEnvironment } from './site.ts';
-import { REMOTION_VERSION, REMOTION_SKILL_COMMIT, prepareRemotionInProject, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
+import { REMOTION_VERSION, prepareRemotionInProject, probeInstalledRemotionEnvironment, resolveRemotionLicenseUse, type RemotionLicenseUse } from './remotion.ts';
 import { adoptExternalEnvironment, inspectEnvironment, prepareEnvironment, repairEnvironment, rollbackEnvironment, uninstallEnvironment, recoverEnvironment, restoreCachedEnvironment, type EnvironmentCapability, type ProbeEnvironment } from './environments.ts';
 import { assertRuntimePin, dependencyHash, dependencyFile, optionalDependencyFile, portableRuntimeLock, readProjectDependencyLock, withProjectDependencyLock, writeDependencyFile, type RuntimePin } from './project-lock.ts';
 
@@ -84,8 +84,7 @@ async function runtimePin(runtimeProject: string, capability: EnvironmentCapabil
   const text = portableRuntimeLock(capability, await readFile(await canonicalProjectPath(runtimeProject, capability === 'site' ? '.product-docs/tools/site-requirements.txt' : '.product-docs/tools/remotion/package-lock.json'), 'utf8'));
   const version = capability === 'site' ? text.match(/^mkdocs==([0-9.]+)/m)?.[1] ?? ''
     : JSON.parse(text).packages?.['']?.dependencies?.remotion;
-  const pin = { version, source: capability === 'site' ? 'https://pypi.org/simple' : 'https://registry.npmjs.org', lock_text: text, sha256: dependencyHash(text),
-    ...(capability === 'remotion' ? { official_skill_commit: REMOTION_SKILL_COMMIT } : {}) };
+  const pin = { version, source: capability === 'site' ? 'https://pypi.org/simple' : 'https://registry.npmjs.org', lock_text: text, sha256: dependencyHash(text) };
   assertRuntimePin(capability, pin);
   return pin;
 }
@@ -112,7 +111,7 @@ async function recipe(project: string, capability: EnvironmentCapability, option
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const license = resolveRemotionLicenseUse(options.licenseUse, previous);
   const lock = pin?.lock_text ?? await readFile(fileURLToPath(new URL('../../third-party/locks/remotion-package-lock.json', import.meta.url)), 'utf8');
-  const lock_hash = createHash('sha256').update(lock).update(REMOTION_SKILL_COMMIT).update(license).digest('hex');
+  const lock_hash = createHash('sha256').update(lock).update(license).digest('hex');
   return { version: pin?.version ?? REMOTION_VERSION, lock_hash, build: (root: string) => prepareRemotionInProject(root, { pin, ...(license === 'unconfirmed' ? {} : { licenseUse: license }) }),
     probe: async (root: string) => {
       const result = await probeInstalledRemotionEnvironment(root);
@@ -159,8 +158,7 @@ async function nextSharedLock(project: string, capability: EnvironmentCapability
   // 另一台机器复用同一组合时不把其本机探测版本覆盖进共享历史。
   if (previous?.version === pin.version && previous.sha256 === pin.sha256 && previous.verification) pin.verification = previous.verification;
   const entries = capability === 'site' ? [{ id: 'mkdocs', kind: 'runtime', source: pin.source, resolved_version: pin.version, integrity: pin.sha256, license: 'BSD-2-Clause' }]
-    : [{ id: 'remotion-runtime', kind: 'runtime', source: pin.source, resolved_version: pin.version, integrity: pin.sha256, license: 'Remotion 许可' },
-      { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', resolved_version: REMOTION_SKILL_COMMIT, integrity: null, license: '上游未提供明确再分发许可，不随包分发' }];
+    : [{ id: 'remotion-runtime', kind: 'runtime', source: pin.source, resolved_version: pin.version, integrity: pin.sha256, license: 'Remotion 许可' }];
   const ids = new Set(entries.map(entry => entry.id));
   const recorded = new Set<string>();
   const dependencies = value.dependencies.map(entry => {

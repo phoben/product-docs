@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { buildRemotionVideo } from '../src/adapters/renderers/remotion.ts';
-import { remotionPackage, REMOTION_SKILL_COMMIT, REMOTION_VERSION, resolveRemotionLicenseUse } from '../src/dependencies/remotion.ts';
+import { prepareRemotionInProject, probeInstalledRemotionEnvironment, remotionPackage, REMOTION_VERSION, resolveRemotionLicenseUse } from '../src/dependencies/remotion.ts';
 import { serveSite } from '../src/adapters/renderers/serve.ts';
 
 async function storyboard() {
@@ -22,8 +22,32 @@ test('Remotion版本固定且缺少隔离运行时不宣称已渲染', async () 
   try {
     assert.equal(REMOTION_VERSION, '4.0.549');
     assert.equal(remotionPackage.dependencies.remotion, remotionPackage.dependencies['@remotion/renderer']);
-    assert.match(REMOTION_SKILL_COMMIT, /^[a-f0-9]{40}$/);
     await assert.rejects(buildRemotionVideo(root, 'examples/generated-web', await storyboard()), /尚未准备/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Remotion 复用已固定的运行包时无需安装或修改宿主技能', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdocs-remotion-runtime-'));
+  try {
+    const runtime = join(root, '.product-docs/tools/remotion');
+    await mkdir(runtime, { recursive: true });
+    const lock = await readFile(new URL('../third-party/locks/remotion-package-lock.json', import.meta.url), 'utf8');
+    await writeFile(join(runtime, 'package.json'), JSON.stringify(remotionPackage, null, 2) + '\n');
+    await writeFile(join(runtime, 'package-lock.json'), lock);
+    await writeFile(join(runtime, 'prepared.json'), JSON.stringify({
+      package_lock_sha256: createHash('sha256').update(lock).digest('hex'),
+    }));
+    for (const [dependency, version] of Object.entries(remotionPackage.dependencies)) {
+      const folder = join(runtime, 'node_modules', dependency);
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, 'package.json'), JSON.stringify({ name: dependency, version }));
+    }
+    const external = join(root, '.product-docs/remotion-host');
+    await writeFile(external, '原有外部入口归用户管理');
+    const prepared = await prepareRemotionInProject(root);
+    assert.equal(prepared.strategy, 'reused');
+    assert.equal((await probeInstalledRemotionEnvironment(root)).status, 'ready');
+    assert.equal(await readFile(external, 'utf8'), '原有外部入口归用户管理');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

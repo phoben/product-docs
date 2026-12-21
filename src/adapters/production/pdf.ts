@@ -10,7 +10,7 @@ export const pdfMaker: Maker = {
   version: 'ontowick-print-1.0.0',
   allow: path => path === 'manual.pdf',
   async render(title, material, options) {
-    const { renderPdf }: PrintSkill = await import(new URL('../../../skills/ontowick-print/print.mjs', import.meta.url).href);
+    const { renderPdf }: PrintSkill = await import(new URL('../../../renderers/ontowick-print/print.mjs', import.meta.url).href);
     try {
       const { bytes, materialPages } = await renderPdf(title, material, options);
       return { entry: 'manual.pdf', files: [{ path: 'manual.pdf', bytes }], materialPages };

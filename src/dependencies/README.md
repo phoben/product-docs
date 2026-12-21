@@ -12,7 +12,7 @@ environments 管理 site 与 Remotion 的独立代际。新代直接在最终路
 
 卸载前先保存可恢复的删除登记和原始清单，再解除当前选择，逐项复核后删除。中断后可重试，新增、修改、被接管或未登记的目录保留。内部链接只校验链接项，不遍历或删除借用目标。Python 缓存及明确的 Remotion 运行缓存不计入不可变内容，其余内容都参加校验。外部引用保持只读与未知文件完整性，Windows 跨盘绝对位置仅存在本机清单中。
 
-项目共享锁 product-docs.lock.json 保存 site 与 Remotion 的固定锁内容、完整性、官方技能提交及实际包探测记录，不保存本机路径、删除权或用户的许可资格声明。uv 生成注释里的本机路径不进入共享记录。机器自己的代际、指纹和归属仍在 .product-docs。首次初始化、宿主升级和卸载都保留已有共享锁。
+项目共享锁 product-docs.lock.json 保存 site 与 Remotion 的固定运行时锁内容、完整性及实际包探测记录，不保存本机路径、删除权或用户的许可资格声明。uv 生成注释里的本机路径不进入共享记录。机器自己的代际、指纹和归属仍在 .product-docs。首次初始化、宿主升级和卸载都保留已有共享锁。
 
 普通 prepare 和 repair 遵循共享目标；upgrade 才改用本工具当前固定组合。rollback 把共享目标同步为实际选中的历史版本。共享锁不匹配时不继续构建；另一台机器可按携带的完整锁重新准备环境。当前允许 npm 官方注册表及原固定组合使用的 npmmirror 下载地址，安装仍校验包完整性，不接受未知下载源或额外安装指令。
 
@@ -22,6 +22,6 @@ Windows 的 Python 包与主题读取适配扩展路径，临时 Jinja 加载器
 
 doctor 优先探测本项目已准备的网页 Python 环境，尚未准备时探测系统 Python，分别列出工具包和浏览器文件的状态。项目卸载仅移除哈希仍匹配的受管入口，会保留 Node.js、Python、共享浏览器、用户级官方技能、项目工具缓存与历史备份，并在结果 retained_external 中说明这些残留。需要清理缓存时应按单独的归属及共享使用情况处理。
 
-能力目录将 pdf、slides、video-subtitles 和 video-remotion 分开解析。video 默认指当前 Playwright 字幕录制路径，使用 Node、Playwright 和配套浏览器。Remotion 模式单独登记官方技能与运行时，不能把字幕模式成功视为 Remotion 已准备。doctor 的 ego 诊断只读取技能与 CLI 指南，不自动创建浏览器任务空间。
+能力目录将 pdf、slides、video-subtitles 和 video-remotion 分开解析。video 默认指当前 Playwright 字幕录制路径，使用 Node、Playwright 和配套浏览器。Remotion 模式独立准备运行时，现有外部技能可分开探测。字幕模式成功后仍需核对 Remotion 的实际运行环境。doctor 的 ego 诊断只读取技能与 CLI 指南，不自动创建浏览器任务空间。
 
-officialSkillCommand 仅为已登记官方仓库生成项目级 npx skills 命令，调用方必须给定固定提交和宿主。prepareOfficialSkill 才会实际执行安装，保留 skills 默认审计。当前测试只验证参数构造，没有下载安装第三方技能，也未验证安装后的宿主加载。
+技能由用户通过 npx skills 单独选择和安装。CLI 按需探测既有技能与外部工具。

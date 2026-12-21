@@ -1,3 +1,4 @@
+import { seedLegacySkills } from './helpers/legacy-skills.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm, symlink, mkdir, realpath } from 'node:fs/promises';
@@ -104,14 +105,14 @@ test('已有配置和错误标记不会被覆盖', async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('两种宿主安装共存，转换角色并保持各自原有规则与重复安装幂等', async () => {
+test('两种宿主接入共存，保持原有规则和幂等性，技能独立于安装', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-hosts-'));
   try {
     await writeFile(join(root, 'AGENTS.md'), '# Codex 原规则\n');
     await writeFile(join(root, 'CLAUDE.md'), '# Claude 原规则\n');
-    await initialize(root, { host: 'codex', artifactSkills: true });
+    await initialize(root, { host: 'codex' });
     const codexRules = await readFile(join(root, 'AGENTS.md'), 'utf8');
-    await initialize(root, { host: 'claude', artifactSkills: true });
+    await initialize(root, { host: 'claude' });
     assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), codexRules);
     const claudeRules = await readFile(join(root, 'CLAUDE.md'), 'utf8');
     assert.match(claudeRules, /Claude 原规则/);
@@ -120,10 +121,8 @@ test('两种宿主安装共存，转换角色并保持各自原有规则与重�
     const config = JSON.parse(await readFile(join(root, 'product-docs.config.json'), 'utf8'));
     assert.equal(config.host, 'codex');
     assert.deepEqual(config.hosts, ['codex', 'claude']);
-    assert.match(await readFile(join(root, '.agents/skills/manual-generate/SKILL.md'), 'utf8'), /name: manual-generate/);
-    assert.match(await readFile(join(root, '.claude/skills/manual-generate/SKILL.md'), 'utf8'), /name: manual-generate/);
-    assert.match(await readFile(join(root, '.codex/agents/feature-discovery.toml'), 'utf8'), /developer_instructions/);
-    assert.match(await readFile(join(root, '.claude/agents/feature-discovery.md'), 'utf8'), /name: "feature-discovery"/);
+    await assert.rejects(readFile(join(root, '.agents/skills/manual-generate/SKILL.md')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(root, '.claude/skills/manual-generate/SKILL.md')), { code: 'ENOENT' });
     const diagnostic = await doctor(root);
     assert.equal(diagnostic.host.name, 'codex');
     assert.equal(diagnostic.host.loading, 'not_verified');
@@ -140,7 +139,8 @@ test('卸载保留用户接管技能、已有规则、正文与图片', async ()
   const root = await mkdtemp(join(tmpdir(), 'pdocs-uninstall-'));
   try {
     await writeFile(join(root, 'AGENTS.md'), '# 用户规则\n');
-    await initialize(root, { artifactSkills: true });
+    await initialize(root);
+    await seedLegacySkills(root, { '.agents/skills/manual-site/SKILL.md': '旧版网页技能' });
     const skill = join(root, '.agents/skills/manual-site/SKILL.md');
     await writeFile(skill, '用户接管的技能');
     await mkdir(join(root, 'docs/product'), {recursive:true});
@@ -196,7 +196,8 @@ test('卸载计划形成后接管技能不会被删除，恢复时明确报告�
   const root = await mkdtemp(join(tmpdir(), 'pdocs-uninstall-cas-'));
   let watcher: ReturnType<typeof watch> | undefined;
   try {
-    await initialize(root, { artifactSkills: true });
+    await initialize(root);
+    await seedLegacySkills(root, { '.agents/skills/manual-video/SKILL.md': '旧版视频技能' });
     const path = join(root, '.agents/skills/manual-video/SKILL.md');
     let edited = false;
     watcher = watch(await realpath(join(root, '.product-docs')), (_event, filename) => {

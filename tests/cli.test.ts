@@ -1,3 +1,4 @@
+import { seedLegacySkills } from './helpers/legacy-skills.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, access, rm, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
@@ -23,9 +24,11 @@ test('非交互需要固定明确选择；初始化、全平台更新、局部�
     await assert.rejects(access(join(root, '.product-docs')));
     await input(root, 'init', { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true });
     assert.deepEqual((await cli(root, 'init', '--yes')).registered_platforms, ['codex', 'claude']);
+    for (const dir of ['.agents/skills', '.claude/skills']) await assert.rejects(access(join(root, dir)), { code: 'ENOENT' });
+    await seedLegacySkills(root, { '.claude/skills/manual-site/SKILL.md': '旧版技能' });
     await rm(join(root, '.claude/skills/manual-site/SKILL.md'));
     assert.deepEqual((await cli(root, 'upgrade')).updated_platforms, ['codex', 'claude']);
-    await access(join(root, '.claude/skills/manual-site/SKILL.md'));
+    await assert.rejects(access(join(root, '.claude/skills/manual-site/SKILL.md')), { code: 'ENOENT' });
     await assert.rejects(cli(root, 'uninstall'), /交互终端/);
     await input(root, 'uninstall', { hosts: ['claude'] });
     assert.deepEqual((await cli(root, 'uninstall', '--yes')).registered_platforms, ['codex']);

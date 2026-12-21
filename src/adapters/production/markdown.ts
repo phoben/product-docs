@@ -1,4 +1,4 @@
-import { allowMarkdown, buildMarkdown, inspectMarkdown } from '../../../skills/ontowick-markdown/markdown.mjs';
+import { allowMarkdown, buildMarkdown, inspectMarkdown } from '../../../renderers/ontowick-markdown/markdown.mjs';
 import type { Maker, Material, ReaderFile, Diagnostic, Work } from './types.ts';
 
 const make: (title: string, material: Material, restricted: string[]) => Work = buildMarkdown;

@@ -1,13 +1,13 @@
+import { seedLegacySkills } from './helpers/legacy-skills.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, access, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { initialize, registeredPlatforms, uninstall, upgrade, recoverInstallation, manageProjectHooks } from '../src/core/install.ts';
 import { installClaudeHooks } from '../src/adapters/hosts/hook-install.ts';
 import { initializePrompt, uninstallPrompt, type PromptIO } from '../src/cli/interactive.ts';
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 function prompts(answers: string[]) {
   const output: string[] = [];
   const io: PromptIO = { question: async text => { output.push(text); assert.ok(answers.length, '提问超出预期'); return answers.shift()!; }, write: text => output.push(text), close: () => {} };
@@ -106,24 +106,20 @@ test('多平台入口与Hook的中断事务使用同一恢复日志还原，不�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('一次更新全部平台及已启用Hook，修复旧资产并保留其他处理器', async () => {
+test('一次更新全部平台及已启用Hook，保留旧技能和其他处理器', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-update-all-'));
   try {
     await mkdir(join(root, '.claude'));
     await writeFile(join(root, '.claude/settings.json'), '{"env":{"TEAM":"保留"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"team-hook"}]}]}}');
-    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true, cliEntry: resolve('old/index.js') });
-    const manifestFile = join(root, '.product-docs/install-manifest.json');
-    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
-    for (const name of ['.agents', '.claude']) {
-      const path = `${name}/skills/manual-site/SKILL.md`, old = '旧发行的技能内容';
-      await writeFile(join(root, path), old);
-      manifest.files.find((file: { path: string }) => file.path === path).hash = hash(old);
-    }
-    await writeFile(manifestFile, JSON.stringify(manifest));
+    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, cliEntry: resolve('old/index.js') });
+    await seedLegacySkills(root, {
+      '.agents/skills/manual-site/SKILL.md': '旧发行的技能内容',
+      '.claude/skills/manual-site/SKILL.md': '旧发行的技能内容',
+    });
     const result = await upgrade(root, { cliEntry: resolve('new/index.js') });
     assert.deepEqual(result.updated_platforms, ['codex', 'claude']);
     assert.deepEqual(result.hooks_review_required, ['codex', 'claude']);
-    for (const path of ['.agents', '.claude']) assert.match(await readFile(join(root, path, 'skills/manual-site/SKILL.md'), 'utf8'), /name: manual-site/);
+    for (const path of ['.agents', '.claude']) assert.equal(await readFile(join(root, path, 'skills/manual-site/SKILL.md'), 'utf8'), '旧发行的技能内容');
     for (const name of ['codex', 'claude']) assert.equal(JSON.parse(await readFile(join(root, `.product-docs/${name}-hooks.json`), 'utf8')).cli_entry, resolve('new/index.js'));
     const settings = await readFile(join(root, '.claude/settings.json'), 'utf8');
     assert.match(settings, /team-hook/); assert.match(settings, /保留/);
@@ -133,7 +129,8 @@ test('一次更新全部平台及已启用Hook，修复旧资产并保留其他�
 test('部分卸载自动解除自己的Hook，保留另一平台；最终卸载保留资料、锁和接管技能', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pdocs-remove-selected-'));
   try {
-    await initialize(root, { hosts: ['codex', 'claude'], hooks: true, artifactSkills: true });
+    await initialize(root, { hosts: ['codex', 'claude'], hooks: true });
+    await seedLegacySkills(root, { '.claude/skills/manual-site/SKILL.md': '旧版网页技能' });
     const codex = await readFile(join(root, '.codex/hooks.json'), 'utf8');
     await mkdir(join(root, 'docs/product'), { recursive: true });
     await writeFile(join(root, 'docs/product/note.md'), '用户资料');

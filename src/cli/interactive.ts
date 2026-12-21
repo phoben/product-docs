@@ -25,7 +25,8 @@ export function initRequest(value: unknown): InitializeOptions {
     || request.hooks !== undefined && typeof request.hooks !== 'boolean'
     || request.artifactSkills !== undefined && typeof request.artifactSkills !== 'boolean'
     || request.sources !== undefined && (!Array.isArray(request.sources) || request.sources.some(path => typeof path !== 'string'))) throw new Error('初始化配置字段类型无效');
-  return { ...request, hosts: platforms(request.hosts) } as InitializeOptions;
+  const { artifactSkills: _legacy, ...settings } = request;
+  return { ...settings, hosts: platforms(settings.hosts) } as InitializeOptions;
 }
 export function uninstallRequest(value: unknown): HostName[] {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => key !== 'hosts')) throw new Error('卸载配置只接受明确的 hosts 平台列表');

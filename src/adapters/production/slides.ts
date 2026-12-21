@@ -56,7 +56,7 @@ export async function findSlides(root: string, title?: string, business?: string
 
 export async function prepareSlides(root: string, id: string | undefined, title: string, options: SlideOptions,
   material: Material, source: object) {
-  const { ruleChunks, textHash } = await import('../../../skills/manual-slides/deck.mjs');
+  const { ruleChunks, textHash } = await import('../../../renderers/manual-slides/deck.mjs');
   if (!object(source)) throw new Error('课件选集信息不可用');
   const targets = Array.isArray(source.items) ? source.items.map(item => String(item.target)) : [];
   const scope = [source.scope, source.role, source.purpose, source.language].filter((item): item is string => typeof item === 'string');
@@ -90,14 +90,14 @@ export async function prepareSlides(root: string, id: string | undefined, title:
 }
 
 export async function renderSlides(title: string, material: Material, update?: SlideUpdate, teaching?: unknown): Promise<Work> {
-  const { makeDeck, teachingOptions } = await import('../../../skills/manual-slides/deck.mjs');
+  const { makeDeck, teachingOptions } = await import('../../../renderers/manual-slides/deck.mjs');
   const images = new Map(material.images.map(image => [image.path, image]));
   const sections = material.sections?.map(section => ({
     text: section.text,
     images: section.images.map(({ path }) => images.get(path)!),
   })) ?? [{ text: material.text, images: material.images }];
   const { bytes, pages } = update
-    ? await (await import('../../../skills/manual-slides/inspect.mjs')).reviseDeck(update.bytes, update.originalHashes, sections.map(section => section.text))
+    ? await (await import('../../../renderers/manual-slides/inspect.mjs')).reviseDeck(update.bytes, update.originalHashes, sections.map(section => section.text))
     : await makeDeck(title, sections, teachingOptions(teaching));
   return { entry: filename, files: [{ path: filename, bytes }], sectionPages: pages };
 }
@@ -109,7 +109,7 @@ export const slidesMaker: Maker = {
   selectionSections: true,
   render: (title, material) => renderSlides(title, material),
   async inspect(file, _paths, restricted) {
-    const { inspectDeck } = await import('../../../skills/manual-slides/inspect.mjs');
+    const { inspectDeck } = await import('../../../renderers/manual-slides/inspect.mjs');
     return (await inspectDeck(file.bytes, restricted)).map(item => ({ file: file.path, ...item }));
   },
 };

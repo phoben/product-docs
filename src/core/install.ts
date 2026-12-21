@@ -13,24 +13,26 @@ import { hookAssetPlans } from '../adapters/hosts/hook-install.ts';
 
 const begin = '<!-- product-docs:begin -->';
 const end = '<!-- product-docs:end -->';
-const skillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
+// 旧路径只用于理解现有项目的安装归属。
+const legacySkillNames = ['manual-generate', 'manual-site', 'manual-update', 'manual-audit', 'manual-pdf', 'manual-slides', 'manual-video'];
 const skillPath = (host: HostName, skill: string, file = 'SKILL.md') => `${hosts[host].skills_directory}/${skill}/${file}`;
 const siteScriptPath = (host: HostName) => skillPath(host, 'manual-site', 'site.mjs');
 const videoSupport = ['make-video.mjs', 'storyboard.example.json', 'review.md'];
 const rolePath = (host: HostName) => `${hosts[host].roles_directory}/feature-discovery.${host === 'claude' ? 'md' : 'toml'}`;
-export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md', ...Object.values(hosts).flatMap(host => [
-  ...skillNames.map(name => skillPath(host.name, name)),
+const legacySkillFiles = Object.values(hosts).flatMap(host => [
+  ...legacySkillNames.map(name => skillPath(host.name, name)),
   siteScriptPath(host.name),
   ...videoSupport.map(file => skillPath(host.name, 'manual-video', file)),
-  rolePath(host.name),
-])];
+]);
+export const managedFiles = ['product-docs.config.json', 'product-docs.lock.json', '.product-docs/checkpoint-guide.md', '.product-docs/inputs/README.md',
+  ...legacySkillFiles, ...Object.values(hosts).map(host => rolePath(host.name))];
 const hookFiles = ['.codex/hooks.json', '.claude/settings.json', '.product-docs/codex-hooks.json', '.product-docs/claude-hooks.json'];
 const hookRecoveryFiles = ['codex', 'claude'].flatMap(name => [`.product-docs/${name}-hooks-journal.json`, `.product-docs/${name}-hooks.lock`]);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 interface Owned { path: string; hash: string }
 interface Manifest { schema_version: string; files: Owned[]; block_hash: string; rules_hashes?: Record<string, string>; hosts?: HostName[] }
 interface Journal { schema_version: '1.0'; status: 'prepared' | 'committed'; changes: { path: string; original: string | null; intended: string | null }[]; backup: string }
-export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; defaultLanguage?: 'zh-CN' | 'en'; sources?: string[]; hooks?: boolean; artifactSkills?: boolean; cliEntry?: string }
+export interface InitializeOptions { host?: HostName; hosts?: HostName[]; docsDir?: string; language?: string; defaultLanguage?: 'zh-CN' | 'en'; sources?: string[]; hooks?: boolean; cliEntry?: string }
 function platformList(value: unknown): HostName[] {
   if (!Array.isArray(value) || !value.length || value.some(host => typeof host !== 'string' || !Object.hasOwn(hosts, host)) || new Set(value).size !== value.length) throw new Error('请选择至少一个有效平台，且不能重复');
   return value;
@@ -250,18 +252,7 @@ async function initializeFiles(directory: string, options: InitializeOptions = {
       const entry = `${begin}\n${rules.content}${end}`;
       changes.set(rules.path, managed ? agents.slice(0, managed.start) + entry + agents.slice(managed.end) : agents + (agents.endsWith('\n') || !agents ? '' : '\n') + entry + '\n');
       originals.set(rules.path, originalAgents); ruleHashes[rules.path] = hash(entry);
-      for (const skill of skillNames) {
-        const path = skillPath(name, skill);
-        if (options.artifactSkills || owned.has(path)) {
-          for (const file of skill === 'manual-video' ? ['SKILL.md', ...videoSupport] : ['SKILL.md']) {
-            inputs.push([skillPath(name, skill, file), await readFile(new URL(`../../skills/${skill}/${file}`, import.meta.url), 'utf8')]);
-          }
-        }
-      }
-      if (options.artifactSkills || owned.has(skillPath(name, 'manual-site'))) {
-        inputs.push([siteScriptPath(name), await readFile(new URL('../../skills/manual-site/site.mjs', import.meta.url), 'utf8')]);
-      }
-      if (options.artifactSkills || owned.has(rolePath(name))) {
+      if (owned.has(rolePath(name))) {
         const role = convertRole(name, { name: 'feature-discovery', description: '从固定来源发现用户功能并返回有依据的资料', instructions: await readFile(new URL('../../agents/feature-discovery.md', import.meta.url), 'utf8') });
         inputs.push([role.path, role.content]);
       }
@@ -465,12 +456,8 @@ export async function doctor(directory: string, options: { host?: HostName } = {
       if (ownership.schema_version !== '1.0' || !Array.isArray(ownership.files) || typeof ownership.block_hash !== 'string') throw new Error('格式错误');
       for (const item of ownership.files) {
         if (!managedFiles.includes(item.path)) throw new Error('归属路径未知');
-        if (item.path === 'product-docs.lock.json') continue;
+        if (item.path === 'product-docs.lock.json' || legacySkillFiles.includes(item.path)) continue;
         if (hash(await text(await safe(root, item.path)) ?? '') !== item.hash) issues.push(`受管文件已变化 ${item.path}`);
-        else {
-          const skill = skillNames.find(name => skillPath(selected, name) === item.path);
-          if (skill) skills.push(skill);
-        }
       }
       for (const [file, expected] of Object.entries(ownership.rules_hashes ?? { 'AGENTS.md': ownership.block_hash })) {
         if (!['AGENTS.md', 'CLAUDE.md'].includes(file)) throw new Error('规则归属路径未知');

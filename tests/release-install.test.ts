@@ -1,3 +1,4 @@
+import { seedLegacySkills } from './helpers/legacy-skills.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -49,18 +50,21 @@ for (const host of ['codex', 'claude'] as const) test(`${host} 与 Trellis、Mat
       await mkdir(join(root, file, '..'), { recursive: true });
       await writeFile(join(root, file), text);
     }
-    await initialize(root, { host, artifactSkills: true });
+    await initialize(root, { host });
     const rules = host === 'codex' ? 'AGENTS.md' : 'CLAUDE.md';
     const directory = host === 'codex' ? '.agents' : '.claude';
     const installedRules = await readFile(join(root, rules), 'utf8');
     await initialize(root, { host });
     await upgrade(root, { host });
     assert.equal(await readFile(join(root, rules), 'utf8'), installedRules);
+    await seedLegacySkills(root, {
+      [`${directory}/skills/manual-site/SKILL.md`]: '旧版网页技能',
+      [`${directory}/skills/manual-video/SKILL.md`]: '旧版视频技能',
+    });
     const missingSkill = join(root, directory, 'skills/manual-site/SKILL.md');
-    const skillBytes = await readFile(missingSkill);
     await rm(missingSkill);
     await upgrade(root, { host });
-    assert.deepEqual(await readFile(missingSkill), skillBytes);
+    await assert.rejects(readFile(missingSkill), { code: 'ENOENT' });
     const paths = [rules, 'product-docs.config.json', '.product-docs/install-manifest.json'];
     const changes = await Promise.all(paths.map(async path => {
       const text = await readFile(join(root, path), 'utf8');
@@ -75,7 +79,8 @@ for (const host of ['codex', 'claude'] as const) test(`${host} 与 Trellis、Mat
     assert.equal(await readFile(join(root, rules), 'utf8'), installedRules);
     const taken = join(root, directory, 'skills/manual-video/SKILL.md');
     await writeFile(taken, (await readFile(taken, 'utf8')) + '\n用户接管：保留这项培训约定。\n');
-    await assert.rejects(upgrade(root, { host }), /停止覆盖/);
+    await upgrade(root, { host });
+    assert.match(await readFile(taken, 'utf8'), /用户接管/);
     await uninstall(root);
     assert.match(await readFile(taken, 'utf8'), /用户接管/);
     for (const [file, text] of Object.entries(original)) assert.equal((await readFile(join(root, file), 'utf8')).trimEnd(), text.trimEnd(), file);

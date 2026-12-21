@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { reviewImages } from './helpers/image-review.ts';
 
 const core = process.env.OW36_CORE_ENTRY ?? fileURLToPath(new URL('../src/index.ts', import.meta.url));
-const skill = fileURLToPath(new URL('../skills/manual-site/', import.meta.url));
+const skill = fileURLToPath(new URL('../renderers/manual-site/', import.meta.url));
 const screenshot = fileURLToPath(new URL('../fixtures/ow-22/receipt.png', import.meta.url));
 
 function temp(t: TestContext) {

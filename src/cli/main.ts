@@ -47,7 +47,7 @@ export async function run(args: string[]) {
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
     console.log(['用法：ontowick <命令>（兼容入口：pdocs）',
       'Product Docs：项目命令使用当前目录，不接受路径参数。接入和任务首查可从当前目录识别项目根。',
-      '项目：init（默认仅安装知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
+      '项目：init（接入项目知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '接入：onboard [目标] [--host codex|claude] [--language zh-CN|en] [--yes]，从当前目录识别项目；--yes 确认接入该项目。',
       '用户级发现：discovery install|status|upgrade|remove|recover [--host codex|claude]；修改须 --yes，install --workspace 授权从当前目录识别子项目。',

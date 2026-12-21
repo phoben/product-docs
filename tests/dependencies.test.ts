@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm, mkdir, symlink, readdir } from 'node:
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { chooseInstallation, resolveCapability, probeDependencies, officialSkillCommand, createDependencyLock,
+import { chooseInstallation, resolveCapability, probeDependencies, createDependencyLock,
   installManagedFiles, rollbackManaged, repairManaged, uninstallManaged, inspectManaged, recoverManaged } from '../src/dependencies/index.ts';
 
 test('能力解析去重，复用环境不接管归属，未核对的技能需要复核', () => {
@@ -15,18 +15,11 @@ test('能力解析去重，复用环境不接管归属，未核对的技能需�
   assert.equal(chooseInstallation({ id: 'python', kind: 'runtime', status: 'compatible' }).owned, false);
   assert.throws(() => resolveCapability(['not-real']), /未知能力/);
   assert.deepEqual(resolveCapability(['video-subtitles']).map(item => item.id), ['node', 'playwright', 'chromium']);
-  assert.ok(resolveCapability(['video-remotion']).some(item => item.id === 'remotion-skill'));
+  assert.deepEqual(resolveCapability(['video-remotion']).map(item => item.id), ['node', 'remotion-runtime']);
   assert.deepEqual(resolveCapability(['slides']).map(item => item.id), ['node', 'pptxgenjs']);
   const lock = createDependencyLock(['site'], [{ id: 'node', kind: 'runtime', status: 'compatible', version: 'v24.19.0' }]);
   assert.equal(lock.status, 'blocked');
   assert.equal(lock.dependencies.find(item => item.id === 'mkdocs')?.resolved_version, null);
-});
-
-test('官方技能命令固定来源提交、项目范围及审计，不执行网络安装', () => {
-  const plan = officialSkillCommand({ id: 'ego-skill', commit: 'a'.repeat(40), skill: 'ego-browser', host: 'codex' });
-  assert.deepEqual(plan.args, ['skills', 'add', 'https://github.com/citrolabs/ego-lite/tree/' + 'a'.repeat(40), '-s', 'ego-browser', '-a', 'codex', '-y']);
-  assert.equal(plan.audit, 'enabled');
-  assert.throws(() => officialSkillCommand({ id: 'ego-skill', commit: 'main', skill: 'ego-browser', host: 'codex' }), /固定提交/);
 });
 
 test('真实环境分别探测工具包、浏览器和技能，版本输出不会冒充实际加载', async () => {

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 
-const skill = fileURLToPath(new URL('../skills/manual-video', import.meta.url));
+const skill = fileURLToPath(new URL('../renderers/manual-video', import.meta.url));
 const screenshot = fileURLToPath(new URL('../fixtures/ow-22/receipt.png', import.meta.url));
 const cli = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const skillRun = (cwd: string, executable: string, ...args: string[]) =>

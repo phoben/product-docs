@@ -329,7 +329,7 @@ test('受控选集必须依当前交付用途判断，暂停后扣留成品，�
   assert.equal(cli('select').code, 'SELECTION_EMPTY');
   const external = join(dirname(root), 'external');
   mkdirSync(external);
-  cpSync(new URL('../skills/ontowick-markdown/', import.meta.url), join(external, 'skill'), { recursive: true });
+  cpSync(new URL('../renderers/ontowick-markdown/', import.meta.url), join(external, 'skill'), { recursive: true });
   writeFileSync(join(external, 'handbook.md'), '# 通用操作\n\n交班前核对交接单。\n');
   writeFileSync(join(external, 'input.json'), JSON.stringify({ version: 'v1', text: 'handbook.md', output: 'delivery', images: [] }));
   const standalone = spawnSync(process.execPath, ['skill/build.mjs', 'input.json'], { cwd: external, encoding: 'utf8', timeout: 30000 });
