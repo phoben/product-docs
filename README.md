@@ -84,6 +84,10 @@ ontowick doctor --json
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
+### 导出独立知识包
+
+准备获准的检索选集后，运行 `ontowick knowledge export --json`。把返回的 Markdown、结构化条目和版本清单交给自己的存储或检索流水线。见[知识包导出](docs/知识分发.md#独立导出)。
+
 ### 从选集制作一页作品
 
 在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览。带图或复用课件设计的批次需记录当前受众下的图片复核结论，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。见[制作与复核流程](skills/ontowick-produce/SKILL.md)和 [OW-34 验收](docs/validation/OW-34.md)。

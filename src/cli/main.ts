@@ -84,6 +84,7 @@ export async function run(args: string[]) {
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
       '维护候选：knowledge review-maintenance <范围> <查证回执> --yes | knowledge maintenance-status <查证回执>',
+      '知识包：knowledge export 从获准选集生成本地 Markdown、结构化条目和版本清单。',
       '证据模式：knowledge evidence-mode 查看当前协议及模式。',
       '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
@@ -400,6 +401,13 @@ export async function run(args: string[]) {
         break;
       }
       case 'knowledge': {
+        if (rest[0] === 'export') {
+          if (rest.length !== 1) throw new Error('请使用 knowledge export');
+          assertFlags([]);
+          const { exportKnowledge } = await import('../core/rag/distribution.ts');
+          result = await exportKnowledge(root);
+          break;
+        }
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags(rest[0] === 'review-maintenance' ? ['--yes'] : []);
         else assertFlags(['--valid-at', '--known-at', '--conditions']);

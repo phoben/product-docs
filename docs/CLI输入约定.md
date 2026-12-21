@@ -38,6 +38,7 @@
 | batch finish 批次 项 token | batch-result.json | 本项执行结果 |
 | checkpoint save | checkpoint.json | 完整来源向量、范围和有依据的维护建议 |
 | knowledge save | knowledge.json | 2.0 项目、领域定义、独立应检清单、对象和候选所基于的项目摘要 |
+| knowledge export | select.json、可选 knowledge-export.json | 依据获准的检索选集导出 `manual.md`、`entries.jsonl` 和 `manifest.json`。独立元数据请求和发布规则见[知识分发](知识分发.md#独立导出) |
 | knowledge submit | knowledge.json | 2.0 知识候选、候选编号、三类依赖声明、范围进度和可选 Markdown 建议稿 |
 | knowledge create / knowledge prioritize / knowledge retry | investigation.json | 调查计划、紧急范围或单题补查 |
 | knowledge claim 宿主 / knowledge renew 范围 令牌 | 无 | 认领下一项可执行的调查范围或续约 |
