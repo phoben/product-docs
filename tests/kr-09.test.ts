@@ -24,11 +24,11 @@ const reportFile = 'docs/knowledge/reliability/0000000000000001.json';
 const indexFile = '.product-docs/cache/knowledge.sqlite';
 const fixedClock = 'data:text/javascript,' + encodeURIComponent(`
   globalThis.Date = class extends Date { constructor(...args) { super(...(args.length ? args : ['2026-12-13T12:00:00Z'])); } };
-  performance.now = () => 1;
+  Object.defineProperty(performance, 'now', { configurable: true, writable: true, value: () => 1 });
 `);
 const exhaustedClock = 'data:text/javascript,' + encodeURIComponent(`
   let ticks = 0;
-  performance.now = () => (ticks += 500);
+  Object.defineProperty(performance, 'now', { configurable: true, writable: true, value: () => (ticks += 500) });
 `);
 const conditions = { warehouse: 'A', warehouse_type: 'ordinary', policy: 'allow_overage', supplier: '样例供应商' };
 const questions = [
@@ -104,11 +104,13 @@ function retryTimeoutFault(root: string) {
     const fs = createRequire(import.meta.url)('node:fs/promises');
     const rename = fs.rename;
     let injected = 0;
-    let ticks = 10000;
     fs.rename = async (from, to) => {
       if (String(to).endsWith('knowledge.sqlite') && injected === 0) {
         injected += 1;
-        performance.now = () => (ticks += 3000);
+        setTimeout(() => {
+          let ticks = 10000;
+          Object.defineProperty(performance, 'now', { configurable: true, writable: true, value: () => (ticks += 3000) });
+        }, 10);
         throw Object.assign(new Error('index replace busy'), { code: 'EPERM', syscall: 'rename' });
       }
       return rename(from, to);
