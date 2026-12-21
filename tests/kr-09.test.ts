@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { digest } from '../src/schema/knowledge.ts';
@@ -43,11 +43,7 @@ function project(t: TestContext) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(data));
   };
-  const cli = (...args: string[]) => {
-    const result = spawnSync(process.execPath, ['--import', fixedClock, entry, ...args, '--json'],
-      { cwd: root, encoding: 'utf8', timeout: 30000 });
-    return JSON.parse(result.stdout || result.stderr);
-  };
+  const cli = (...args: string[]) => invoke(root, undefined, ...args);
   cpSync(new URL('../examples/knowledge-reliability/receipt-rule.ts', import.meta.url), join(root, 'receipt-rule.ts'));
   write('.product-docs/inputs/knowledge.json', knowledge);
   const saved = cli('knowledge', 'save');
@@ -60,6 +56,33 @@ function project(t: TestContext) {
     items: [...report.items, { check: emptyCheck.id, status: 'uninvestigated', reason: '待核对占用条件' }] })] }));
   write('.product-docs/inputs/task-confirm.json', { questions });
   return { root, cli, write, saved, context: (...args: string[]) => cli('context', goal, '--task-id', 'confirm', ...args) };
+}
+
+function invoke(root: string, preload: string | undefined, ...args: string[]) {
+  const imports = ['--import', fixedClock];
+  if (preload) imports.push('--import', preload);
+  const result = spawnSync(process.execPath, [...imports, entry, ...args, '--json'],
+    { cwd: root, encoding: 'utf8', timeout: 30000 });
+  return JSON.parse(result.stdout || result.stderr);
+}
+
+function renameFault(root: string, mode: 'once' | 'always') {
+  const preload = join(root, '.product-docs', 'rename-fault.mjs');
+  writeFileSync(preload, `
+    import { createRequire, syncBuiltinESMExports } from 'node:module';
+    const fs = createRequire(import.meta.url)('node:fs/promises');
+    const rename = fs.rename;
+    let injected = 0;
+    fs.rename = async (from, to) => {
+      if (String(to).endsWith('knowledge.sqlite') && (${JSON.stringify(mode)} === 'always' || injected === 0)) {
+        injected += 1;
+        throw Object.assign(new Error('index replace busy'), { code: 'EPERM', syscall: 'rename' });
+      }
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  return pathToFileURL(preload).href;
 }
 
 test('V06 低预算优先送达必要规则及原始引用，逐页补齐其余项', t => {
@@ -165,6 +188,47 @@ test('V06 原件缺失记为未取，索引缺行时本地重建和受限降级�
   assert.deepEqual(restored.results, first.results);
   const restoredFinal = context('--cursor', restored.next_cursor);
   assert.deepEqual(restoredFinal.results, final.results);
+});
+
+test('Windows 索引切换首次遇到瞬时 EPERM 后仍恢复同一引用及顺序', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, context } = project(t);
+  const first = context('--max-tokens', '1150');
+  const final = context('--cursor', first.next_cursor);
+  const db = new DatabaseSync(join(root, indexFile));
+  try { db.exec('DELETE FROM fields'); } finally { db.close(); }
+  const rebuilt = invoke(root, renameFault(root, 'once'), 'context', goal, '--task-id', 'confirm', '--cursor', first.next_cursor);
+  assert.equal(rebuilt.index.recovery.status, 'recovered');
+  assert.deepEqual(rebuilt.results, final.results);
+  assert.deepEqual(rebuilt.questions, final.questions);
+});
+
+test('非 Windows 索引切换遇到 EPERM 时立即降级并保留引用及顺序', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { root, context } = project(t);
+  const first = context('--max-tokens', '1150');
+  const final = context('--cursor', first.next_cursor);
+  const db = new DatabaseSync(join(root, indexFile));
+  try { db.exec('DELETE FROM fields'); } finally { db.close(); }
+  const deferred = invoke(root, renameFault(root, 'once'), 'context', goal, '--task-id', 'confirm', '--cursor', first.next_cursor);
+  assert.equal(deferred.index.recovery.status, 'deferred');
+  assert.deepEqual(deferred.results, final.results);
+  assert.deepEqual(deferred.questions, final.questions);
+});
+
+test('索引切换持续失败时一次尝试后降级并保留引用及顺序', async t => {
+  const { root, context } = project(t);
+  const first = context('--max-tokens', '1150');
+  const final = context('--cursor', first.next_cursor);
+  const db = new DatabaseSync(join(root, indexFile));
+  try { db.exec('DELETE FROM fields'); } finally { db.close(); }
+  const deferred = invoke(root, renameFault(root, 'always'), 'context', goal, '--task-id', 'confirm', '--cursor', first.next_cursor);
+  assert.equal(deferred.index.status, 'degraded');
+  assert.deepEqual(deferred.index.recovery, { attempts: 1, status: 'deferred', reason: 'unavailable' });
+  assert.deepEqual(deferred.results, final.results);
+  assert.deepEqual(deferred.questions, final.questions);
 });
 
 test('预算连发出一条所需的空间也不足时保留起点，增加预算可以重试', t => {
