@@ -63,7 +63,17 @@ ontowick doctor --json
 
 自动化使用 `init --yes`、`uninstall --yes`，必须预先在 `.product-docs/inputs/init.json` 或 `uninstall.json` 明确平台选择。没有交互终端且没有明确输入时停止，不默认卸载全部。完整固定文件表见 [CLI 输入约定](docs/CLI输入约定.md)。
 
-初始化默认只装知识核心。新会话的项目指引会要求先用 `ontowick context "业务关键词" --json` 查询，再沿引用调查。需要自带制品技能时，在 `init.json` 设置 `"artifactSkills":true`。用户接管的入口在升级时报告冲突，卸载时保留。
+初始化接入知识核心。新会话的项目指引会要求先用 `ontowick context "业务关键词" --json` 查询，再沿引用调查。技能在仓库中单独分发，已有技能文件由用户继续维护。
+
+### 可选的 OntoWick 指导技能
+
+[ontowick-guide](skills/ontowick-guide/SKILL.md) 教 Agent 查询、追溯、维护和按权限取材，也可指导用户编写客户手册、培训课件或面向特定 RAG 的制作技能。在要使用技能的项目目录执行以下命令，源可用 OntoWick 仓库的本地路径。
+
+```powershell
+npx skills add <OntoWick仓库路径> -s ontowick-guide -a codex
+```
+
+Claude Code 使用 `-a claude-code`。旧版十个技能的原文件存放在[备份归档](archive/legacy-ontowick-skills.zip)，对应提交 `07b13a8`。既有 CLI 安装记录仍可读，升级遇到旧技能时保留现场；显式卸载只处理仍能确认归属的旧文件。
 
 资料位置通过配置的 `docs_dir` 调整。正文、证据和生成基线跟随资料包保存。临时任务和独立工具环境放在 `.product-docs/`。实际运行版本不明或与目标不一致时，核验保留为受阻。
 
@@ -84,11 +94,15 @@ ontowick doctor --json
 
 个人研究可先执行 `deps prepare video --license-use individual-research`，再给视频构建命令增加 `--renderer remotion` 输出 MP4。组织使用须按对应许可声明实际使用情境。
 
+### 导出独立知识包
+
+准备获准的检索选集后，运行 `ontowick knowledge export --json`。把返回的 Markdown、结构化条目和版本清单交给自己的存储或检索流水线。见[知识包导出](docs/知识分发.md#独立导出)。
+
 ### 从选集制作一页作品
 
-在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览。带图或复用课件设计的批次需记录当前受众下的图片复核结论，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。见[制作与复核流程](skills/ontowick-produce/SKILL.md)和 [OW-34 验收](docs/validation/OW-34.md)。
+在当前项目运行 `ontowick produce install` 启用可选连接层。准备 `.product-docs/inputs/production/<批次>.json` 后，用 `produce preview <批次> --json` 打开预览。带图或复用课件设计的批次需记录当前受众下的图片复核结论，再用 `produce publish <批次> --json` 得到离线读者入口和经过展开复核的 `reader.tar.gz`。发布使用本机 `tar`，预览只需要 Node.js。见 [OW-34 制作与复核验收](docs/validation/OW-34.md)。
 
-宿主可加载 [制作技能](skills/ontowick-produce/SKILL.md) 按岗位取用授权选集。也可以通过 `select export` 把普通材料交给自选技能。用 `produce uninstall` 停用连接层后，仍可使用知识查询、选集和通用作品登记，已经交付的文件可以继续打开。
+宿主可通过 `select export` 把按岗位授权的材料交给自选技能。用 `produce uninstall` 停用连接层后，仍可使用知识查询、选集和通用作品登记，已经交付的文件可以继续打开。
 
 构建使用当前项目配置的资料位置。`run submit <编号>` 自动读取任务固定的暂存目录，其他业务请求从 `.product-docs/inputs/` 读取。完整命令见 `ontowick --help`。构建成功只说明产物生成，业务核验、分页和讲解节奏分别检查。
 

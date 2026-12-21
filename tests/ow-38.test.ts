@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 
 const entry = fileURLToPath(new URL('../src/index.ts', import.meta.url));
-const skill = fileURLToPath(new URL('../skills/manual-slides/make.mjs', import.meta.url));
+const skill = fileURLToPath(new URL('../renderers/manual-slides/make.mjs', import.meta.url));
 const setup = fileURLToPath(new URL('../fixtures/ow-22/prepare.mjs', import.meta.url));
 const image = fileURLToPath(new URL('../fixtures/ow-22/receipt.png', import.meta.url));
 const rule = '提交后进入待审核，审核通过后才增加库存。';

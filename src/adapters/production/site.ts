@@ -1,4 +1,4 @@
-import { renderSite, siteFileAllowed } from '../../../skills/manual-site/site.mjs';
+import { renderSite, siteFileAllowed } from '../../../renderers/manual-site/site.mjs';
 import type { Maker } from './types.ts';
 
 export const siteMaker: Maker = {

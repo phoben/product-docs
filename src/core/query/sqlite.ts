@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, toNamespacedPath } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { digest, type KnowledgeRecord } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -98,6 +99,24 @@ export async function openQueryIndex(root: string, expected: PublishedRevision[]
   }
 }
 
+const windowsReplaceBusy = (code?: string) =>
+  process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '');
+
+async function renameQueryIndex(temporary: string, path: string, beforeCutover?: () => Promise<void>, checkBudget?: () => void) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await beforeCutover?.();
+    checkBudget?.();
+    try {
+      await rename(temporary, path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!windowsReplaceBusy(code) || attempt === 7) throw error;
+      await setTimeout(25);
+    }
+  }
+}
+
 export async function replaceQueryIndex(root: string, generations: { snapshot: PublishedRevision; projection: Projection }[],
   beforeCutover?: () => Promise<void>, checkBudget?: () => void) {
   const path = await canonicalProjectPath(root, cachePath);
@@ -148,10 +167,8 @@ export async function replaceQueryIndex(root: string, generations: { snapshot: P
     if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('SQLite 索引校验失败');
     db.close();
     db = undefined;
-    await beforeCutover?.();
-    checkBudget?.();
     // 只切换已结束事务且关闭的库。中断留下的临时文件不会成为读取入口。
-    await rename(temporary, path);
+    await renameQueryIndex(temporary, path, beforeCutover, checkBudget);
   } finally {
     db?.close();
     await unlink(temporary).catch(error => {

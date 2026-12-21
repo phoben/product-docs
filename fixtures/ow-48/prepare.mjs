@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -47,6 +48,7 @@ const observed = [
   `「${receipt.share.entry}」打开「${receipt.share.dialog}」。已确认可以关闭预览。原生保存路径、对外发送和接收没有验证。`,
 ].join('\n') + '\n';
 
+const legacySkills = await JSZip.loadAsync(readFileSync(new URL('../../archive/legacy-ontowick-skills.zip', import.meta.url)), { checkCRC32: true });
 for (const host of ['codex', 'claude']) {
   for (const scenario of ['pdf', 'external', 'course', 'auto', 'manual']) {
     const root = join(workspace, `${host}-${scenario}`);
@@ -60,11 +62,12 @@ for (const host of ['codex', 'claude']) {
     write(join(root, '桌面操作观察.md'), observed);
     const skillDirectory = host === 'codex' ? '.agents/skills' : '.claude/skills';
     if (scenario === 'pdf') {
-      const printSkill = new URL('../../skills/ontowick-print/', import.meta.url);
       for (const file of ['SKILL.md', 'package.json', 'package-lock.json', 'print.mjs', 'layout.mjs']) {
         const target = join(root, skillDirectory, 'ontowick-print', file);
         mkdirSync(dirname(target), { recursive: true });
-        cpSync(new URL(file, printSkill), target);
+        const archived = legacySkills.file('skills/ontowick-print/' + file);
+        if (!archived) throw new Error('旧打印技能备份缺少 ' + file);
+        writeFileSync(target, await archived.async('nodebuffer'));
       }
     }
     if (scenario === 'external') cpSync(externalSkill, join(root, skillDirectory, 'frontend-design'), { recursive: true });

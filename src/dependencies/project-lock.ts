@@ -43,7 +43,7 @@ export function assertRuntimePin(id: EnvironmentCapability, pin: RuntimePin) {
     }
   } else {
     if (!['4.0.548', '4.0.549'].includes(pin.version) || pin.source !== 'https://registry.npmjs.org'
-      || pin.official_skill_commit !== '95b307d6c8b2de01548b5c8f8a1e396c18c83bbd') throw new Error('共享视频版本锁不受支持');
+      || (pin.official_skill_commit !== undefined && pin.official_skill_commit !== '95b307d6c8b2de01548b5c8f8a1e396c18c83bbd')) throw new Error('共享视频版本锁不受支持');
     const lock = JSON.parse(pin.lock_text);
     const expected = { '@remotion/bundler': pin.version, '@remotion/renderer': pin.version, remotion: pin.version, react: '19.0.0', 'react-dom': '19.0.0' };
     if (lock.lockfileVersion !== 3 || JSON.stringify(Object.entries(lock.packages?.['']?.dependencies ?? {}).sort()) !== JSON.stringify(Object.entries(expected).sort())) throw new Error('共享视频锁的运行包组合不匹配');

@@ -211,7 +211,7 @@ async function select(root: string, mode: Mode) {
   const reader = mode.export ? { reader_directory: await exportReader(root, text, readerImages) } :
     { reader: { text, images: readerImages, ...(mode.sections ? { sections } : {}) } };
   return { status: diagnostics.length ? 'partial' : 'completed', ...reader,
-    ...(mode.rag ? { ragItems } : {}),
+    ...(mode.rag ? { ragItems, ragProject: raw.project_id } : {}),
     ...(mode.production ? { referenceTexts } : {}),
     ...('production' in mode ? { authorizationSeal: knowledgeDigest(authorized) } : {}),
     internal: { ...request.binding, digest, inventory_revision: scope.inventory_revision, models, items, diagnostics,

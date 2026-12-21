@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 import { detectCjkFont } from '../src/adapters/renderers/pdf.ts';
 
 const file = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-const skill = process.env.OW37_PRINT_ENTRY ?? file('../skills/ontowick-print/print.mjs');
+const skill = process.env.OW37_PRINT_ENTRY ?? file('../renderers/ontowick-print/print.mjs');
 const entry = process.env.OW37_CORE_ENTRY ?? file('../src/index.ts');
 const evidence = process.env.OW37_EVIDENCE_DIR;
 const hasChineseFont = (await detectCjkFont()).status === 'ready';

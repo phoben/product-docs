@@ -47,7 +47,7 @@ export async function run(args: string[]) {
   if (!command || command === '--help' || command === '-h' || command === 'help' || rawRest.includes('--help')) {
     console.log(['用法：ontowick <命令>（兼容入口：pdocs）',
       'Product Docs：项目命令使用当前目录，不接受路径参数。接入和任务首查可从当前目录识别项目根。',
-      '项目：init（默认仅安装知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
+      '项目：init（接入项目知识核心） | upgrade（更新全部已登记平台） | uninstall（交互多选卸载） | doctor | recover',
       '自动化：init/uninstall --yes 从 .product-docs/inputs/init.json 或 uninstall.json 读取明确选择。',
       '接入：onboard [目标] [--host codex|claude] [--language zh-CN|en] [--yes]，从当前目录识别项目；--yes 确认接入该项目。',
       '用户级发现：discovery install|status|upgrade|remove|recover [--host codex|claude]；修改须 --yes，install --workspace 授权从当前目录识别子项目。',
@@ -84,6 +84,7 @@ export async function run(args: string[]) {
       '领域调查：knowledge create|prioritize|pause|resume | knowledge claim <宿主> | knowledge renew <范围> <令牌> | knowledge submit <范围> <令牌> | knowledge investigation [范围]',
       '范围审核：knowledge check <范围> | knowledge retry <范围> <问题> | knowledge publish-scope <范围> | knowledge released <范围>',
       '维护候选：knowledge review-maintenance <范围> <查证回执> --yes | knowledge maintenance-status <查证回执>',
+      '知识包：knowledge export 从获准选集生成本地 Markdown、结构化条目和版本清单。',
       '证据模式：knowledge evidence-mode 查看当前协议及模式。',
       '开发检查：knowledge quality 读取约定的知识输入，返回当前检查集和补查入口。',
       '查询：knowledge read [对象编号] | knowledge trace <流程编号> | knowledge derive <结论编号> <规则@版本>',
@@ -400,6 +401,13 @@ export async function run(args: string[]) {
         break;
       }
       case 'knowledge': {
+        if (rest[0] === 'export') {
+          if (rest.length !== 1) throw new Error('请使用 knowledge export');
+          assertFlags([]);
+          const { exportKnowledge } = await import('../core/rag/distribution.ts');
+          result = await exportKnowledge(root);
+          break;
+        }
         const { readKnowledge, saveKnowledge, submitKnowledge, recoverKnowledge, replayKnowledge } = await import('../core/knowledge/store.ts');
         if (rest[0] !== 'replay') assertFlags(rest[0] === 'review-maintenance' ? ['--yes'] : []);
         else assertFlags(['--valid-at', '--known-at', '--conditions']);

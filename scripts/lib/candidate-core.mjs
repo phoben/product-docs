@@ -106,11 +106,8 @@ async function upgradeLegacyProject({ output, legacy, run, installedCommand }) {
   const original = await readFile(join(project, taken), 'utf8');
   const takeover = original + '\n人工接管，保留本项目的培训约定。\n';
   await writeFile(join(project, taken), takeover);
-  await assert.rejects(candidate('ontowick', ['upgrade']), error => {
-    assert.equal(error.code, 1);
-    assert.match(error.stdout + error.stderr, /停止覆盖/);
-    return true;
-  });
+  await candidate('ontowick', ['upgrade']);
+  assert.equal(await readFile(join(project, taken), 'utf8'), takeover);
   await writeFile(join(project, '.product-docs/inputs/uninstall.json'), '{"hosts":["claude"]}\n');
   assert.deepEqual((await candidate('pdocs', ['uninstall', '--yes'])).registered_platforms, ['codex']);
   assert.equal(await readFile(join(project, taken), 'utf8'), takeover);
@@ -120,7 +117,7 @@ async function upgradeLegacyProject({ output, legacy, run, installedCommand }) {
   assert.equal(sha(await readFile(join(project, revisionFile))), files[revisionFile]);
   return { migration: { input_sha256: receipt.original_sha256, knowledge_sha256: receipt.revision_digest,
     legacy_valid_before_and_after: true, both_aliases_same_receipt: true, pending_legacy_runs: archive.pending.runs.length },
-  selective_uninstall: { remaining_platforms: ['codex'], user_takeover_preserved: true, upgrade_rejected_user_edit: true,
+  selective_uninstall: { remaining_platforms: ['codex'], user_takeover_preserved: true, upgrade_preserved_user_edit: true,
     original_host_rules_and_project_lock_preserved: true }, local_handoff: localHandoff };
 }
 

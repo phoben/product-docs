@@ -16,7 +16,7 @@ export const capabilityCatalog: Record<string, string[]> = {
   markdown: ['node'], site: ['node', 'python', 'mkdocs'], web: ['node', 'playwright', 'chromium'],
   pdf: ['node', 'python', 'mkdocs', 'playwright', 'chromium'], slides: ['node', 'pptxgenjs'],
   video: ['node', 'playwright', 'chromium'], 'video-subtitles': ['node', 'playwright', 'chromium'],
-  'video-remotion': ['node', 'remotion-skill', 'remotion-runtime'], ego: ['ego-skill', 'ego-runtime'],
+  'video-remotion': ['node', 'remotion-runtime'], ego: ['ego-skill', 'ego-runtime'],
 };
 export const dependencyCatalog: Record<string, DependencyDefinition> = {
   node: { id: 'node', kind: 'runtime', source: 'https://nodejs.org/', version: '24.x', license: 'MIT', required: true },
@@ -27,7 +27,7 @@ export const dependencyCatalog: Record<string, DependencyDefinition> = {
   pptxgenjs: { id: 'pptxgenjs', kind: 'runtime', source: 'https://gitbrent.github.io/PptxGenJS/', version: '4.0.1', license: 'MIT', required: true },
   'ego-skill': { id: 'ego-skill', kind: 'skill', source: 'https://github.com/citrolabs/ego-lite', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: false },
   'ego-runtime': { id: 'ego-runtime', kind: 'runtime', source: 'https://github.com/citrolabs/ego-lite', version: '独立探测应用版本', license: '应用分发许可需独立核对', required: false },
-  'remotion-skill': { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: true },
+  'remotion-skill': { id: 'remotion-skill', kind: 'skill', source: 'https://github.com/remotion-dev/skills', version: '显式固定提交后解析', license: '安装前核对所选提交许可', required: false },
   'remotion-runtime': { id: 'remotion-runtime', kind: 'runtime', source: 'https://www.remotion.dev/', version: REMOTION_VERSION, license: 'Remotion 许可', required: true },
 };
 export function resolveCapability(capabilities: string[]): DependencyDefinition[] {
@@ -120,19 +120,4 @@ export function createDependencyLock(capabilities: string[], probes: ProbeResult
       const actual = probes.find(probe => probe.id === definition.id);
       return actual && ['ready', 'compatible'].includes(actual.status);
     }) ? 'compatible' : 'blocked' };
-}
-
-export function officialSkillCommand(options: { id: 'ego-skill' | 'remotion-skill'; commit: string; skill: string; host: 'codex' | 'claude-code' }) {
-  if (!['ego-skill', 'remotion-skill'].includes(options.id) || !/^[0-9a-f]{40}$/.test(options.commit)
-    || !/^[a-z0-9][a-z0-9-]*$/.test(options.skill) || !['codex', 'claude-code'].includes(options.host)) throw new Error('官方技能需明确来源、固定提交、技能名和宿主');
-  const source = dependencyCatalog[options.id].source + '/tree/' + options.commit;
-  return { command: 'npx', args: ['skills', 'add', source, '-s', options.skill, '-a', options.host, '-y'], scope: 'project', audit: 'enabled' };
-}
-export async function prepareOfficialSkill(root: string, options: Parameters<typeof officialSkillCommand>[0]) {
-  const plan = officialSkillCommand(options);
-  const result = process.platform === 'win32'
-    ? spawnSync('cmd.exe', ['/d', '/s', '/c', `${plan.command} ${plan.args.join(' ')}`], { cwd: root, encoding: 'utf8', timeout: 180000, windowsHide: true })
-    : spawnSync(plan.command, plan.args, { cwd: root, encoding: 'utf8', timeout: 180000, windowsHide: true });
-  if (result.status !== 0) throw new Error('官方技能准备失败，请查看 skills 审计和安装结果');
-  return { ...plan, status: 'installed', loading: 'not_verified', output: result.stdout };
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest, object } from '../../schema/knowledge.ts';
 import { canonicalProjectPath } from '../paths.ts';
@@ -7,6 +7,7 @@ import { runSelection } from '../selection/index.ts';
 import { readSelectionJson } from '../selection/request.ts';
 
 const configFile = '.product-docs/rag-distribution.json';
+const exportInput = '.product-docs/inputs/knowledge-export.json';
 const exportRoot = '.product-docs/exports';
 export const blocked = (code: string) => ({ status: 'blocked' as const, code });
 const identifier = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,95}$/.test(value);
@@ -25,7 +26,8 @@ export type ApprovedItem = {
   conflicts_with?: string[]; relations?: string[]; live_checks?: string[]; applies?: string[];
   permission?: 'read' | 'submit';
 };
-type Destination = { project: string; endpoint: string; dataset: string; knowledge_digest: string; items: ApprovedItem[]; withdrawn: string[] };
+type PackageMetadata = { project: string; items: ApprovedItem[]; withdrawn: string[] };
+type Destination = PackageMetadata & { endpoint: string; dataset: string; knowledge_digest: string };
 
 function validItem(value: unknown): value is ApprovedItem {
   if (!object(value) || Object.keys(value).some(key => !itemKeys.includes(key as typeof itemKeys[number])) ||
@@ -169,6 +171,37 @@ export type Entry = {
   id: string; content_digest: string; title: string; questions: string[]; text: string; reference: string;
 } & Omit<ApprovedItem, 'target' | 'title' | 'questions'>;
 
+type Selection = Extract<Awaited<ReturnType<typeof runSelection>>, { internal: object }>;
+
+function knowledgePackage(selection: Selection, config: PackageMetadata) {
+  const { scope, role, language, product_version, revision, digest: knowledgeDigest } = selection.internal;
+  const entries: Entry[] = [];
+  const approved = new Map(config.items.map(item => [item.target, item]));
+  for (const item of selection.ragItems ?? []) {
+    const meta = approved.get(item.target);
+    if (!meta) continue;
+    const id = ruleId(config.project, scope, role, language, item.target);
+    const { title, questions } = meta;
+    if (!factsBoundToText(item.text, meta)) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+    const reviewed = reviewedFields(meta);
+    const relations = meta.relations?.map(target => ruleId(config.project, scope, role, language, target));
+    const entry = { title, questions, text: item.text, ...reviewed, ...(relations ? { relations } : {}) };
+    entries.push({ id, content_digest: entryDigest(entry), ...entry, reference: 'manual.md#' + id });
+  }
+  const withdrawn = config.withdrawn.map(target => ruleId(config.project, scope, role, language, target)).sort();
+  if (!entries.length && !withdrawn.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+  entries.sort((a, b) => a.id.localeCompare(b.id));
+  const manual = entries.map(item => `<a id="${item.id}"></a>\n\n## ${item.title}\n\n${item.text}\n`).join('\n');
+  const jsonl = entries.map(item => JSON.stringify(item)).join('\n') + (entries.length ? '\n' : '');
+  const gaps = selection.internal.items.length !== entries.length || selection.status === 'partial';
+  const manifest = { schema_version: 1, project: config.project, scope, role, language, product_version, purpose: 'rag',
+    knowledge_revision: revision, knowledge_digest: knowledgeDigest, partial: gaps, withdrawn,
+    files: { 'manual.md': sha(manual), 'entries.jsonl': sha(jsonl) },
+    items: entries.map(({ id, content_digest, reference }) => ({ id, content_digest, reference })) };
+  return { status: 'ready' as const, manifest, entries,
+    files: { 'manual.md': manual, 'entries.jsonl': jsonl, 'manifest.json': JSON.stringify(manifest, null, 2) + '\n' } };
+}
+
 export async function prepareRelease(root: string) {
   const selection = await runSelection(root, { export: false, rag: true });
   if (!('internal' in selection) || !selection.internal || !selection.ragItems) {
@@ -176,33 +209,9 @@ export async function prepareRelease(root: string) {
   }
   try {
     const config = destination(await readSelectionJson(root, configFile));
-    const { scope, role, language, product_version, revision, digest: knowledgeDigest } = selection.internal;
-    if (!config || config.knowledge_digest !== knowledgeDigest) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
-    const entries: Entry[] = [];
-    const approved = new Map(config.items.map(item => [item.target, item]));
-    for (const item of selection.ragItems) {
-      const meta = approved.get(item.target);
-      if (!meta) continue;
-      const id = ruleId(config.project, scope, role, language, item.target);
-      const { title, questions } = meta;
-      if (!factsBoundToText(item.text, meta)) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
-      const reviewed = reviewedFields(meta);
-      const relations = meta.relations?.map(target => ruleId(config.project, scope, role, language, target));
-      const entry = { title, questions, text: item.text, ...reviewed, ...(relations ? { relations } : {}) };
-      entries.push({ id, content_digest: entryDigest(entry), ...entry, reference: 'manual.md#' + id });
-    }
-    const withdrawn = config.withdrawn.map(target => ruleId(config.project, scope, role, language, target)).sort();
-    if (!entries.length && !withdrawn.length) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
-    entries.sort((a, b) => a.id.localeCompare(b.id));
-    const manual = entries.map(item => `<a id="${item.id}"></a>\n\n## ${item.title}\n\n${item.text}\n`).join('\n');
-    const jsonl = entries.map(item => JSON.stringify(item)).join('\n') + (entries.length ? '\n' : '');
-    const gaps = selection.internal.items.length !== entries.length || selection.status === 'partial';
-    const manifest = { schema_version: 1, project: config.project, scope, role, language, product_version, purpose: 'rag',
-      knowledge_revision: revision, knowledge_digest: knowledgeDigest, partial: gaps, withdrawn,
-      files: { 'manual.md': sha(manual), 'entries.jsonl': sha(jsonl) },
-      items: entries.map(({ id, content_digest, reference }) => ({ id, content_digest, reference })) };
-    return { status: 'ready' as const, config, manifest, entries, seal: digest([manifest, config]),
-      files: { 'manual.md': manual, 'entries.jsonl': jsonl, 'manifest.json': JSON.stringify(manifest, null, 2) + '\n' } };
+    if (!config || config.knowledge_digest !== selection.internal.digest) return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+    const pack = knowledgePackage(selection, config);
+    return pack.status === 'ready' ? { ...pack, config, seal: digest([pack.manifest, config]) } : pack;
   } catch {
     return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
   }
@@ -210,7 +219,7 @@ export async function prepareRelease(root: string) {
 
 export type Release = Extract<Awaited<ReturnType<typeof prepareRelease>>, { status: 'ready' }>;
 
-export async function saveRelease(root: string, release: Release) {
+export async function saveRelease(root: string, release: Pick<Release, 'manifest' | 'files'>) {
   const parent = await canonicalProjectPath(root, exportRoot);
   await mkdir(parent, { recursive: true });
   const relativePath = exportRoot + '/rag-' + digest(release.manifest);
@@ -231,9 +240,56 @@ export async function saveRelease(root: string, release: Release) {
 }
 
 export async function exportRag(root: string) {
+  try {
+    await lstat(await canonicalProjectPath(root, configFile));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return exportKnowledge(root);
+    return blocked('RAG_DISTRIBUTION_NOT_AUTHORIZED');
+  }
   const release = await prepareRelease(root);
   if (release.status !== 'ready') return release;
+  return exportPackage(root, release);
+}
+
+async function exportPackage(root: string, release: Pick<Release, 'manifest' | 'entries' | 'files'>) {
   const directory = await saveRelease(root, release);
   return { status: release.manifest.partial ? 'partial' : 'completed', directory, items: release.entries.length,
     knowledge_revision: release.manifest.knowledge_revision };
+}
+
+async function readExportMetadata(root: string): Promise<Omit<PackageMetadata, 'project'> & { project?: string } | undefined> {
+  let raw: unknown;
+  try {
+    raw = await readSelectionJson(root, exportInput);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { items: [], withdrawn: [] };
+    return;
+  }
+  if (!object(raw) || raw.version !== 1 || Object.keys(raw).some(key => !['version', 'project', 'items', 'withdrawn'].includes(key))) return;
+  const project = raw.project;
+  if (project !== undefined && !identifier(project)) return;
+  const items = raw.items === undefined ? [] : raw.items;
+  const withdrawn = raw.withdrawn === undefined ? [] : raw.withdrawn;
+  if (!Array.isArray(items) || !items.every(validItem) || new Set(items.map(item => item.target)).size !== items.length ||
+      !Array.isArray(withdrawn) || !withdrawn.every(identifier) || new Set(withdrawn).size !== withdrawn.length) return;
+  return { project, items, withdrawn };
+}
+
+export async function exportKnowledge(root: string) {
+  const selection = await runSelection(root, { export: false, rag: true });
+  if (!('internal' in selection) || !selection.internal || !selection.ragItems || !identifier(selection.ragProject)) {
+    return blocked('RAG_SELECTION_NOT_AUTHORIZED');
+  }
+  const metadata = await readExportMetadata(root);
+  if (!metadata) return blocked('INVALID_KNOWLEDGE_EXPORT');
+  const selected = new Set(selection.internal.items.map(item => item.target));
+  if (metadata.withdrawn.some(id => selected.has(id))) return blocked('INVALID_KNOWLEDGE_EXPORT');
+  const reviewed = new Map(metadata.items.map(item => [item.target, item]));
+  const items = selection.ragItems.map(item => {
+    const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/m.exec(item.text)?.[1]?.trim();
+    return reviewed.get(item.target) ??
+      { target: item.target, title: safeMetadata(heading) ? heading : '已审核知识', questions: [] };
+  });
+  const pack = knowledgePackage(selection, { project: metadata.project ?? selection.ragProject, items, withdrawn: metadata.withdrawn });
+  return pack.status === 'ready' ? exportPackage(root, pack) : pack;
 }

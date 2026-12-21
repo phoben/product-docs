@@ -1,3 +1,4 @@
+import { seedLegacySkills } from './helpers/legacy-skills.ts';
 import { windowsShortPath } from './helpers/short-path.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -24,7 +25,12 @@ async function fixture(t: import('node:test').TestContext, parent: string) {
   const root = await mkdtemp(join(tmpdir(), parent));
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, '旧 项目');
-  await initialize(project, { docsDir: docs, sources: ['本地 来源', '共同 仓库'], hosts: ['codex', 'claude'], artifactSkills: true });
+  await initialize(project, { docsDir: docs, sources: ['本地 来源', '共同 仓库'], hosts: ['codex', 'claude'] });
+  await seedLegacySkills(project, {
+    '.agents/skills/manual-generate/SKILL.md': '旧 Codex 资料技能',
+    '.claude/skills/manual-generate/SKILL.md': '旧 Claude 资料技能',
+    '.claude/skills/manual-site/SKILL.md': '旧 Claude 网页技能',
+  });
   await cp(example, join(project, docs), { recursive: true });
   return { root, project };
 }

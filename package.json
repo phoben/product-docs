@@ -40,7 +40,7 @@
   "files": [
     "dist",
     "schemas",
-    "skills",
+    "renderers",
     "agents",
     "README.md",
     "LICENSE",

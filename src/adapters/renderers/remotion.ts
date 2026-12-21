@@ -99,7 +99,9 @@ export async function buildRemotionVideo(project: string, packageDirectory: stri
   const publication = { schema_version: '1.0', format: 'video', renderer: `remotion-${selectedRuntime.version}`, template_version: 'frame-caption-1.2',
     documentation_version: manifest.documentation_version, input_ids: [...inputIds], input_files: [...inputFiles], input_hashes: inputHashes,
     output_files: ['training.mp4', 'captions.vtt', 'storyboard.json'], output_hashes: { 'training.mp4': hash(await readFile(join(output, 'training.mp4'))) },
-    runtime_lock_sha256: prepared.package_lock_sha256, official_skill_commit: prepared.official_skill.commit, scenes: storyboard.scenes, audience: storyboard.audience,
+    runtime_lock_sha256: prepared.package_lock_sha256,
+    ...(prepared.official_skill?.commit ? { official_skill_commit: prepared.official_skill.commit } : {}),
+    scenes: storyboard.scenes, audience: storyboard.audience,
     fps: frameRate, duration_in_frames: totalFrames, mode: 'subtitles', license_use: licenseUse, browser: { executable: browserExecutable ?? 'remotion-managed', version: options.browserExecutable ? 'explicit_path' : prepared.browser?.version ?? null, compatibility: 'rendered' } };
   await writeFile(join(output, 'publication.json'), JSON.stringify(publication, null, 2));
   return { status: 'completed', output, publication, ...(recovery ? { recovery } : {}),

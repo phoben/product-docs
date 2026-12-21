@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const skill = fileURLToPath(new URL('../skills/ontowick-markdown/', import.meta.url));
+const skill = fileURLToPath(new URL('../renderers/ontowick-markdown/', import.meta.url));
 const image = fileURLToPath(new URL('../fixtures/ow-22/receipt.png', import.meta.url));
 const core = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 

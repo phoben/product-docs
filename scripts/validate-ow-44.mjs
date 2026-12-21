@@ -58,10 +58,22 @@ const configs = [
   ['manual-slides', 'make.mjs', '51203e6', 'pptx'],
   ['manual-video', 'make-video.mjs', '51203e6', 'video'],
 ];
-function archive(skill, rev, label) {
+async function archive(skill, rev, label) {
   const file = join(archives, `${skill}-${label}.zip`);
-  if (!process.env.OW44_ARCHIVES && !existsSync(file)) {
-    command(repo, 'git', ['archive', '--format=zip', '--prefix=' + skill + '/', '-o', file, rev + ':skills/' + skill]);
+  if (process.env.OW44_ARCHIVES || existsSync(file)) return file;
+  const tree = rev + ':skills/' + skill;
+  const exists = command(repo, 'git', ['cat-file', '-e', tree], { acceptFailure: true }).status === 0;
+  if (exists) {
+    command(repo, 'git', ['archive', '--format=zip', '--prefix=' + skill + '/', '-o', file, tree]);
+  } else {
+    assert.equal(label, 'candidate', '无法找到历史技能的固定来源');
+    const saved = await JSZip.loadAsync(readFileSync(join(repo, 'archive/legacy-ontowick-skills.zip')), { checkCRC32: true });
+    const zip = new JSZip();
+    const prefix = 'skills/' + skill + '/';
+    const files = Object.values(saved.files).filter(item => !item.dir && item.name.startsWith(prefix));
+    assert.ok(files.some(item => item.name === prefix + 'SKILL.md'), '备份缺少独立技能');
+    for (const member of files) zip.file(member.name.slice('skills/'.length), await member.async('nodebuffer'));
+    write(file, await zip.generateAsync({ type: 'nodebuffer' }));
   }
   return file;
 }
@@ -168,7 +180,7 @@ async function standalone([skill, name, previous, format]) {
   const entry = join(installed, name);
   const item = results.packages[skill] = { previous, status: 'incomplete' };
   try {
-    const current = archive(skill, commit, 'candidate');
+    const current = await archive(skill, commit, 'candidate');
     item.sha256 = sha(current);
     standaloneInputs(cwd);
     const coreProbe = command(cwd, process.platform === 'win32' ? 'where.exe' : 'sh',
@@ -177,7 +189,7 @@ async function standalone([skill, name, previous, format]) {
     assert.equal(coreProbe.status, 1, coreProbe.stdout);
     assert.ok(!existsSync(join(cwd, '.product-docs')));
     if (previous) {
-      const old = archive(skill, previous, 'previous');
+      const old = await archive(skill, previous, 'previous');
       item.previous_sha256 = sha(old);
       await installArchive(old, host, skill);
       item.previous_has_entry = existsSync(entry);
@@ -244,7 +256,7 @@ async function connected() {
       const lock = join(installed, 'package-lock.json');
       // npm 主包省略子包开发锁。已校验过的同批独立 ZIP 提供相同技能的锁。
       if (!existsSync(lock)) {
-        const zip = await JSZip.loadAsync(readFileSync(archive(skill, commit, 'candidate')), { checkCRC32: true });
+        const zip = await JSZip.loadAsync(readFileSync(await archive(skill, commit, 'candidate')), { checkCRC32: true });
         write(lock, await zip.file(skill + '/package-lock.json').async('nodebuffer'));
       }
       npm(installed, 'ci', '--omit=dev', '--ignore-scripts');

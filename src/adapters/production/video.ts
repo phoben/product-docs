@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { renderVideo, videoPlan, type VideoPlan } from '../../../skills/manual-video/make-video.mjs';
+import { renderVideo, videoPlan, type VideoPlan } from '../../../renderers/manual-video/make-video.mjs';
 import { object } from '../../schema/knowledge.ts';
 import { checkReader, sha } from './reader.ts';
 import { MakerBlocked, type Maker } from './types.ts';
